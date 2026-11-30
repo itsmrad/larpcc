@@ -96,13 +96,17 @@ fn enable_mcp(registry: &Registry) {
 
 #[test]
 fn stage04_delete_recovery_stage07_mcp_cleanup() {
-    use crate::share::mcp::cli::McpAction;
+    use crate::{
+        registry::{catalog, catalog_sharing::Kind},
+        share::mcp::cli::McpAction,
+    };
     use serde_json::{Value, json};
 
     for phase in [
         None,
         Some("delete mcp render"),
         Some("delete mcp manifest"),
+        Some("delete mcp catalog"),
         Some("delete mcp"),
         Some("delete registry"),
     ] {
@@ -111,6 +115,11 @@ fn stage04_delete_recovery_stage07_mcp_cleanup() {
         let profile = registry.add(label.clone(), Provider::Claude).unwrap();
         let keep = registry.add(name("codex-45"), Provider::Codex).unwrap();
         enable_mcp(&registry);
+        assert!(
+            catalog::share(&registry, Kind::Mcp, &name("files"), true)
+                .unwrap()
+                .0
+        );
         let root = registry.root();
         let catalog = root.join("mcp.json");
         let before: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
@@ -145,6 +154,8 @@ fn stage04_delete_recovery_stage07_mcp_cleanup() {
             after["servers"][0]["switches"],
             json!([{"profile_id":2,"enabled":true}])
         );
+        let (_, listing) = catalog::list(&registry, Kind::Mcp).unwrap();
+        assert_eq!(listing["entries"][0]["all_machines"], true);
         let matrix = registry.mcp(McpAction::Matrix).unwrap();
         assert_eq!(matrix["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(matrix["profiles"][0]["name"], "codex-45");

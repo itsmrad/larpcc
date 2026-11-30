@@ -148,7 +148,7 @@ fn write(root: &Path, name: &str, value: &impl Serialize, limit: usize) -> Resul
     paths::sync(root)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Change {
     kind: Kind,
@@ -198,13 +198,25 @@ impl Change {
             || !self.after.valid()
             || !self.before.bound(before)
             || !self.after.bound(after)
-            || self.after.names.iter().any(|name| {
-                self.before.names.binary_search(name).is_err() || !retained.contains(name)
-            })
+            || self.after.names.iter().ne(self
+                .before
+                .names
+                .iter()
+                .filter(|name| retained.contains(name)))
         {
             return Err(Error::RecoveryRequired);
         }
         Ok(())
+    }
+
+    pub(super) fn verify_state(&self, root: &Path, before: bool, after: bool) -> Result<(), Error> {
+        let flags = Sharing::load(root)?;
+        let current = flags.state(self.kind);
+        if (before && current == &self.before) || (after && current == &self.after) {
+            Ok(())
+        } else {
+            Err(Error::Conflict)
+        }
     }
 
     pub(super) fn apply(&self, root: &Path) -> Result<(), Error> {

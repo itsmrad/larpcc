@@ -1382,6 +1382,8 @@ pub(super) struct ProfileCleanup {
     catalog: Catalog,
     before_manifest: Manifest,
     manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<super::catalog_sharing::Change>,
 }
 pub(super) fn prepare_profile_cleanup(
     root: &Path,
@@ -1394,8 +1396,15 @@ pub(super) fn prepare_profile_cleanup(
     {
         return Err(Error::Drift);
     }
-    let cleanup = cleanup_plan(before_catalog, before_manifest, id)?;
-    if let Some(cleanup) = &cleanup {
+    let mut cleanup = cleanup_plan(before_catalog, before_manifest, id)?;
+    if let Some(cleanup) = &mut cleanup {
+        cleanup.sharing = super::catalog_sharing::Change::for_catalog(
+            root,
+            super::catalog_sharing::Kind::Mcp,
+            cleanup.before_catalog.revision,
+            cleanup.catalog.revision,
+            cleanup.catalog.servers.iter().map(|server| &server.name),
+        )?;
         cleanup.check_metadata(root, false)?;
         bounded(&cleanup.catalog, model::MAX_CATALOG_BYTES)?;
         bounded(&cleanup.manifest, store::LIMIT)?;
@@ -1424,6 +1433,7 @@ fn cleanup_plan(
         catalog,
         before_manifest,
         manifest,
+        sharing: None,
     }))
 }
 
@@ -1443,15 +1453,21 @@ pub(super) fn validate_profile_cleanup(
         };
     };
     validate(&cleanup.before_catalog, &cleanup.before_manifest, data)?;
-    if cleanup_plan(
+    let Some(mut expected) = cleanup_plan(
         cleanup.before_catalog.clone(),
         cleanup.before_manifest.clone(),
         id,
     )?
-    .as_ref()
-        != Some(cleanup)
-    {
+    else {
         return Err(Error::RecoveryRequired);
+    };
+    expected.sharing = cleanup.sharing.clone();
+    if &expected != cleanup {
+        return Err(Error::RecoveryRequired);
+    }
+    if let Some(sharing) = &cleanup.sharing {
+        cleanup.validate_sharing(sharing)?;
+        sharing.verify_state(root, true, resuming)?;
     }
     cleanup.check_metadata(root, resuming)?;
     if let Some(owned) = cleanup.before_manifest.find(id)
@@ -1485,6 +1501,15 @@ fn cleanup_metadata<T: Serialize>(
 }
 
 impl ProfileCleanup {
+    fn validate_sharing(&self, sharing: &super::catalog_sharing::Change) -> Result<(), Error> {
+        sharing.validate_catalog(
+            super::catalog_sharing::Kind::Mcp,
+            self.before_catalog.revision,
+            self.catalog.revision,
+            self.catalog.servers.iter().map(|server| &server.name),
+        )
+    }
+
     fn check_metadata(&self, root: &Path, resuming: bool) -> Result<(bool, bool), Error> {
         let manifest = cleanup_metadata(
             root,
@@ -1515,6 +1540,10 @@ impl ProfileCleanup {
             None,
             Some(&self.catalog),
         )?;
+        if let Some(sharing) = &self.sharing {
+            self.validate_sharing(sharing)?;
+            sharing.verify_state(root, false, true)?;
+        }
         if self.before_manifest.find(id).is_some() {
             let directory = render_dir(root, id);
             let _ancestors = platform::anchor(&directory)?;
@@ -1543,6 +1572,10 @@ pub(super) fn apply_profile_cleanup(root: &Path, cleanup: &ProfileCleanup) -> Re
             CATALOG,
             &bounded(&cleanup.catalog, model::MAX_CATALOG_BYTES)?,
         )?;
+        super::delete::fault("delete mcp catalog")?;
+    }
+    if let Some(sharing) = &cleanup.sharing {
+        sharing.apply(root)?;
     }
     Ok(())
 }
