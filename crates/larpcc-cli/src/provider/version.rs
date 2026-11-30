@@ -789,6 +789,20 @@ fn read_bounded(reader: &mut impl std::io::Read, sink: &mut Vec<u8>, used: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn private_tempdir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = std::env::var_os("LARPCC_TEST_PARENT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)
+            .unwrap()
+    }
+
     /// Always offers more bytes than asked and records the largest request.
     struct Flood(usize);
     impl std::io::Read for Flood {
@@ -829,7 +843,7 @@ mod tests {
     #[test]
     fn stage08_overlapping_probes_keep_the_checked_parent() {
         use crate::platform::{self, ObjectKind};
-        let root = tempfile::tempdir().unwrap();
+        let root = private_tempdir();
         let acquire = || {
             let dir = platform::inspect(root.path(), ObjectKind::Directory)
                 .unwrap()
@@ -863,7 +877,7 @@ mod tests {
     #[test]
     fn stage08_cleanup_refuses_a_directory_with_another_identity() {
         use crate::platform::{self, ObjectKind};
-        let root = tempfile::tempdir().unwrap();
+        let root = private_tempdir();
         let dir = platform::inspect(root.path(), ObjectKind::Directory)
             .unwrap()
             .unwrap();
@@ -893,13 +907,7 @@ mod tests {
             return;
         }
 
-        let parent = std::env::var_os("LARPCC_TEST_PARENT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
-        let temp = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(parent)
-            .unwrap();
+        let temp = private_tempdir();
         let source = temp.path().join("synthetic-probe");
         fs::copy(std::env::current_exe().unwrap(), &source).unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
