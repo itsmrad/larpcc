@@ -156,10 +156,9 @@ window shape. Stage 11 merged second and widened `usage` to the selected
 profile's stage 11 LOCAL usage row (or null); see
 [stage 11](11-usage.md#account-status-stage-14).
 
-Profile extras JSON (display name, launch arguments) is **not** frozen here.
-Adding fields to `profile` changes every profile-bearing envelope, so it lands
-as its own amendment with the registry v4 bump in the profile-extras
-implementation PR.
+The [registry v4 profile extras amendment](#registry-v4-profile-extras)
+defines an opt-in inspection envelope and leaves the shared `profile` shape
+intact.
 
 ### Admission and dispatch
 
@@ -385,34 +384,209 @@ None of these needs a real account.
   checked identity and current SHA-256, and rechecked on lookup, replacement
   and rebind. Stage 3 forbids persisting digests, so there is no on-disk
   version cache. A failed or unsupported probe reports unknown.
-- **Display name.** `profile display-name NAME LABEL` sets a label.
-  `profile display-name NAME --clear` removes it. 1–64 printable ASCII, no
-  leading/trailing space, no `@`. The optional registry field `display_name`
-  belongs to the immutable profile ID. Labels can repeat. An absent label
-  shows the command name. Rename changes the command name only, and keeps
-  aliases and the label on the ID. Never accept a provider-derived label.
-- **Default launch arguments.** `profile launch-args NAME -- ARGS...` sets the
-  whole vector. `profile launch-args NAME --clear` clears it. Stored as
-  optional `launch_args`. At most 16 nonempty UTF-8 tokens of at most 128 bytes,
-  no control characters, no `--` token. Only literal flags or bounded enum
-  values from the exact reviewed interactive-run row grammar are accepted. At
-  freeze that grammar admits only the empty vector, so the feature is inert
-  until a run row widens it. Never prompts, free values, credentials, env
-  assignments, paths, backend/auth overrides or isolation-affecting options.
-  Invalid edits are refused without echo or partial write. `profile show`
-  displays the vector with argument boundaries intact. `run NAME` uses the
-  saved vector. `run NAME -- ARGS...` replaces it for that invocation. A bare
-  `--` suppresses it. Each run validates the selected vector against the
-  current exact row, including after rebind. Stale defaults that no longer
-  qualify refuse until cleared or replaced. Defaults never apply to native
-  auth, desktop or alias forwarding.
-- **Registry.** One strict schema bump (v3 → v4) coordinated by CORE.
-  Migrate v3 records under the existing registry lock and atomic writer, with
-  null label and empty arguments. Metadata only: no profile-home reads or
-  moves. Malformed or future schemas are refused without rewriting. IDs,
-  aliases, surfaces and tombstones are preserved. Revision bumps once per real
-  edit, `--expected-revision` applies, and clear/no-change is idempotent.
-  The registry never holds an account result.
+
+### Registry v4 profile extras
+
+This amendment freezes the local CLI under D27 and D28. Implementation
+requires the merged plan, Stage 11, and a separate CORE grant.
+
+#### Commands and validation
+
+```text
+larp cc profile display-name NAME LABEL
+larp cc profile display-name NAME -- LABEL
+larp cc profile display-name NAME --clear
+larp cc profile launch-args NAME -- ARG [ARG ...]
+larp cc profile launch-args NAME --clear
+larp cc profile show NAME --extras --json
+```
+
+Both edits accept global `--json`. Edits and inspection accept
+`--expected-revision REV` using the existing canonical decimal u64 grammar.
+Place global options before `--`. The literal-label form takes exactly one
+token after `--`, so `profile display-name NAME -- --clear` sets the label
+`--clear`. The extras operations are local only.
+The `--extras` flag is accepted only on `profile show` with `--json`.
+Reject extras requests on a remote route or receiver before SSH or registry
+I/O, using the existing remote command refusal.
+
+- The label is one user-entered string of 1–64 printable ASCII bytes
+  (0x20–0x7e), with no leading or trailing space and no `@`. Labels may
+  repeat. Routing and lookup use the command name. The human account header
+  uses the label when present and the command name otherwise.
+- Setting launch arguments replaces the whole ordered vector. It takes 1–16
+  nonempty UTF-8 tokens, each at most 128 bytes, excluding Unicode control
+  characters and the token `--`. With no arguments, use `--clear`. In
+  particular, `profile launch-args NAME --` is a usage error. Accepted tokens
+  must form a complete vector admitted by the exact reviewed interactive
+  Run row. The grammar may admit literal flags and bounded enum values.
+  Prompts, free values, credentials, environment assignments, paths,
+  backend/auth overrides and options that affect isolation are excluded.
+- For a nonempty vector, check the current CLI binding's trusted path and
+  checked artifact against the Run table for this provider, platform and
+  exact build/digest, and apply that row's grammar. Editing starts no
+  provider or version probe. Clearing needs no binding, artifact or matching
+  row. The grammar at freeze admits only an empty vector, so every nonempty
+  set fails. The Run table remains closed in production.
+- Set and clear are mutually exclusive. Grammar failures exit 2, with a
+  `parse`/`usage` envelope for parser failures and a command-specific
+  `usage` error for parsed values outside the documented format. An exact
+  row declining a proposed vector returns command-specific `usage` (exit 2).
+  A closed Run table for the provider/platform returns
+  `qualification_pending`. Missing profile or binding returns `not_found`,
+  and an unsafe or unmatched artifact returns `unsafe_path` in JSON (exit
+  1 for each). Check the revision before lookup or artifact inspection
+  (stale revision is `conflict`, exit 1). Existing lock and recovery errors
+  apply, including `recovery_required` when the edit targets a deleting
+  profile. Human and JSON errors, including parser and registry validation
+  errors, use fixed text free of rejected labels and argv tokens.
+- Human `profile show NAME` adds `Display name:` (the label or command-name
+  fallback) and `Launch arguments:` (a JSON array of strings, or `[]`).
+  Array rendering preserves order, spaces and token boundaries. A successful
+  human edit reports whether the field changed and omits the submitted value.
+
+#### JSON compatibility
+
+The envelope schema stays at 1. The new read discriminator is
+`profile.show.extras`. It reports the selected record from one
+revision-checked snapshot. The `data` object has exactly four required
+fields. A missing label is `null` and missing arguments are `[]`.
+
+```json
+{"schema":1,"command":"profile.show.extras","ok":true,"revision":"7","data":{"profile_id":"2","name":"codex-45","display_name":"Work","launch_args":[]}}
+```
+
+`profile.display-name` and `profile.launch-args` use the existing mutation
+receipt shape. Success includes the selected profile's canonical decimal ID,
+command name, `changed`, empty `warnings` and the post-operation revision
+in the envelope. A no-op returns the current revision and `changed:false`.
+The three command IDs are also valid on error envelopes. Parsed errors use the
+requested discriminator. Standard schema-1 framing applies.
+
+The schema's full profile projections are `profile.list` (each item),
+`profile.show` (plain), `status` (`--no-account`), `status.account` and
+`doctor` (profile or null). All five keep the frozen profile shape on both
+registry versions. Reduced profile references, including alias rows, MCP and
+skills matrix columns, usage rows and existing mutation receipts, retain
+their own shapes.
+
+An old CLI rejects the explicit extras requests with a parse/usage error.
+A strict consumer with the existing v1 schema accepts the ordinary replies
+from a new CLI and rejects the three new discriminators. In the implementation
+PR, CORE coordinates adding only the new variants and fixtures to
+[cli-v1](../contracts/cli-v1.md), its schema, examples and validators.
+Synchronize the existing Swift package's frozen schema and examples byte for
+byte for CI. The Swift client continues sending its existing requests and
+decoding their existing payloads. App and menu-bar support for extras wait
+for their rollout steps.
+
+#### Registry migration
+
+Version 4 keeps the v3 directory layout and adds two optional profile
+properties, `display_name` and `launch_args`. Persist a present label as
+the validated string and a present vector as a validated nonempty array.
+Omit absent fields on disk. Explicit nulls and empty stored arrays are
+malformed. The v4 reader checks structural bounds and field types,
+including the documented label/token constraints. Qualification is
+checked at set and run time so stale but structurally valid values remain
+inspectable and clearable after rebind. All v3 structural and cross-reference
+checks apply to v4, including unknown and duplicate field refusal. V1–v3
+records with extras fields are malformed. Use `corrupt` for malformed metadata
+and `newer_schema` for a well-formed version marker above 4, with no rewrite.
+
+Open v3 with absent extras in memory. Reading, ordinary v3 mutations and no-op
+extras edits retain v3. A new root starts with v3 as today. The first **effective
+extras edit** on a root that passes the installed-copy gate below writes v4
+and the edited value in one commit. A v4 root stays v4
+even after both fields are cleared. V1/v2 reads retain their legacy
+representation and show absent extras. Extras edits require explicit
+[Stage 04 layout migration](04-layout-and-delete.md#v2-migration-transaction)
+first (`recovery_required`, exit 1). `profile migrate` remains a layout
+operation and treats v4 as current.
+
+Under the existing registry lock, load and validate the latest registry,
+check the expected revision, resolve the name to its current ID, enforce
+recovery gates and check for a semantic no-op. Setting an identical label
+or an identical ordered vector, or clearing an absent field, is a no-op.
+A nonempty set still requires the current row to admit it. Increment the
+revision once for an effective edit, including the edit that first writes
+v4. Retain `next_id`, profile IDs, names, providers, bindings, surfaces,
+alias mappings and receipt digests, deletion tombstones and their transaction
+IDs, and all other existing metadata. Rename changes only the command name
+on the profile and leaves the label, vector and aliases attached to its ID.
+Ordinary operations on a v4 root preserve extras and keep using the v3
+layout. Audit version checks, layout branches and writers accordingly. The
+registry never holds provider account results, executable digests or row
+qualifications for these fields.
+
+This is one metadata write via the existing bounded serialization, temp
+file, file sync, atomic replace and parent sync. The migration does no
+profile-home reads or moves and creates no migration journal. Preflight
+failure, overflow (`too_large` or `exhausted`) or failure before replace
+leaves the old registry bytes, version and revision intact. A parent sync
+failure after replace exits 1 with the existing applied-but-durability-uncertain
+human error. JSON uses the command-specific `unsafe_path` error envelope with
+no success receipt. This code also covers failures before replace. For a
+retryable edit, first read the target with `profile show NAME --extras --json`,
+retain its `profile_id`, and pass the snapshot revision as
+`--expected-revision` for the edit. After `unsafe_path` or an unusable response, reread the target
+before retrying. Retry only if the reread `profile_id` matches the original
+ID and the edit is still needed, using the reread revision as
+`--expected-revision`. Stop automatic retry if the original ID is unknown,
+the reread fails, or the name now resolves to a different ID. Readers see a
+complete old or new record, and concurrent writers serialize under the same
+lock.
+
+An older CLI that opens v4 returns `newer_schema` (exit 1) without writing.
+Existing pre-registry gates keep their precedence. Registry v4 also affects
+older installed copies of Larp. A pre-v4 Stage 05 alias launcher refuses on
+opening v4 even though its mapping and receipt are preserved. For an intact
+owned alias, the existing explicit remove/add flow with the current CLI
+recreates the launcher and mapping. A pre-v4 Stage 11 Claude capture hook
+cannot load v4 and can silently stop recording fresh captures. Its upgrade
+path is unresolved. **Installed-copy gate:** before the first effective
+extras write on v3, hold the registry lock and verify that no installed
+Larp alias launcher or capture hook depends on v3, or that all such helpers
+have completed a CORE-approved, verified transition. If a pre-v4 helper
+remains, or the CLI cannot establish compatibility, return
+`recovery_required` (exit 1) without writing. Reads and no-op edits retain
+v3 and require no transition. The migration itself rewrites neither helper
+images nor their receipts.
+
+#### Selecting argv at launch
+
+For direct interactive `larp cc run NAME`, take the saved vector from the
+same profile snapshot used for admission. `run NAME -- ARG ...` uses the
+explicit vector for that invocation, and `run NAME --` selects an empty
+vector. With a nonempty saved default, this supersedes Stage 03's equivalence
+of those two spellings for direct interactive Run only. Preserve the
+presence of the literal separator separately from the
+parsed vector. The override and suppression leave storage untouched.
+
+Validate the selected vector's token bounds and grammar against the current
+exact Run row after artifact selection. The empty vector uses the row's
+existing literal argv.
+Any future nonempty vector produces only child argv allowed by that row's
+grammar, with token boundaries preserved and no shell. A stale saved vector
+that the current row declines fails with the existing fixed argument error,
+exit 1, and zero spawns. An explicit admitted override or bare delimiter can
+bypass stale defaults for a single run. An absent or unmatched row still
+fails the existing qualification gate, even for an empty vector. Preserve
+the snapshot and exact artifact revalidation before dispatch, including
+concurrent profile edits, rename, rebind and executable replacement. Alias
+forwarding, native auth and desktop dispatch retain their own argv rules.
+
+#### Acceptance
+
+Use synthetic fixtures and the project Cargo wrapper for CLI verification.
+
+| Area | Required proof |
+|---|---|
+| Old data and lossless upgrade | V1/v2 reads and explicit layout migration, v3 reads and ordinary v3 edits, and first effective extras edit; preserved IDs, next ID, aliases/receipts, surfaces, bindings, deletion tombstones and filesystem layout. V4 list/show, rename, bind and other normal writers preserve extras. Old CLI refuses v4. |
+| Atomicity and concurrency | Stale revision before lookup, including rename plus name reuse; concurrent edits from the same revision; set-same and clear-absent on v3/v4; final clear stays v4. Inject failure at write, file sync and replace; assert original bytes/revision. Inject post-replace parent sync failure and assert exit 1, the command-specific JSON `unsafe_path` envelope, and a reread showing the complete edit with one revision increment. Then rename the target and reuse its former name before a retry reread. Assert the caller stops on the different ID and leaves the new target unchanged. Also cover the size limit and exhausted revision. |
+| Validation and wire | Boundary sizes, interior label spaces, duplicate labels, `@`, control bytes, non-UTF-8 argv, extra separators and missing values. Set and read back the literal label `--clear` after the separator. Verify fixed errors with sentinel values absent. Reject malformed/duplicate/unknown registry fields, extras in v3, broken references and future versions without rewriting. Verify all five unchanged profile projections with frozen consumers and cover the new success/error variants, framing and no-op receipts. |
+| Admission and argv | Production closed-table refusal and zero provider executions. Synthetic reviewed-row fixtures cover setting and clearing a nonempty vector, exact argv and token order, default application, explicit replacement, bare suppression, qualification after rebind/replacement, stale-vector refusal, snapshot change before dispatch and no defaults for alias/auth/desktop. Confirm `run --json` still fails before registry IO or child launch. |
+| Installed copies | With synthetic pre-v4 and unverified helpers, assert that the first effective extras edit returns `recovery_required` and leaves the v3 bytes and revision intact. Verify the existing owned alias remove/add path and verify capture continuity with synthetic data through the approved hook transition before enabling migration on affected roots. |
 
 ### Usage text graph
 
@@ -667,7 +841,7 @@ lifecycle evidence is incomplete.
 | `stage14_never_store` | Sentinel PII and sentinel credentials in fake output never appear in stdout of other commands, stderr, errors, registry, any file under the root, temp dirs or crash output; unrelated fields from the fake never appear anywhere. |
 | `stage14_json_contract` | Fixtures in cli-v1 examples; one LF-terminated object, empty stderr; errors use `status.account`; `run/login/logout --json` still `json_native_io`; `doctor` unchanged. |
 | `stage14_human` | Full email, each state line, partial fields, display name header, exit 0 per completed state, cancellation propagation. |
-| `stage14_extras` | v3 → v4 metadata migration; label/arguments kept on rename; `@` refused; expected-revision and atomic failure; version cache invalidation on replacement; argv override, bare `--`, stale-default refusal. |
+| `stage14_extras` | [Registry v4 acceptance](#acceptance); version cache invalidation on replacement belongs to the provider-version work. |
 | `stage14_usage_render` | Exactly one call to the stage 11 LOCAL reader and no LIVE request even with LIVE enabled; each stage 11 `reason`, including `reset_since_capture` with no percentage and `Reset due`; both windows reset → both labels with `Reset due` and no `usage: not available` line; one reset and one unusable → the reset line plus `…: not available`; stage 11 plan never in `account.plan`; 0% and 100%, floor rounding, reset text, narrow, non-TTY, `NO_COLOR`, ASCII, no live call. |
 | Mac live evidence | Per-operation identity/digest, G0 citation, path scope, exit/result and cleanup on the exact head; unresolved stage 3 dependencies listed one by one. |
 | `stage14_remote` (with stage 13) | Fake SSH and fake remote Larp: explicit-action only; remote states pass through; an unmarked `status` under `--remote-request` never spawns on any receiver; `--remote-account` refused outside `--remote-request` (`usage`), while public `status` accepts `--expected-profile-id` locally and with `--host`, in both modes; **remote metadata with ID** (compatible receiver gets `--expected-profile-id` without `--remote-account` and enforces it, mismatch → `conflict`; stage-13-only receiver → `remote_incompatible` before the command login; receiver downgraded after the probe rejects the option before effects; the ID is never dropped); **host revision** (app passes `--expected-host-revision`; a host alias rebound after the snapshot → `conflict` with zero SSH children; the host revision never appears in the receiver argv); stage-13-only remote gives `remote_incompatible` for account mode and plain metadata `status` for `--no-account`; **version change between probe and dispatch** (upgrade: metadata request stays metadata with zero spawns; downgrade: account request refused before effects); **app → router → receiver** (the app's `--host H status NAME --json --expected-host-revision 3 --expected-revision 7 --expected-profile-id 2` reaches the fake receiver as `--remote-account --expected-revision 7 --expected-profile-id 2`, with `--expected-host-revision` and its value absent from the receiver argv, exactly one probe and one command login, and no extra read); **downgrade override** (a probe shows stage 14, then the receiver returns exit 2, empty stderr and a valid `usage` error envelope under `parse`, `status` or `status.account` for `--expected-profile-id` or `--remote-account` → local `remote_incompatible`, exit 1; a malformed frame, stderr on exit 2, or a wrong discriminator → `remote_output`; exit 255 with stderr → `ssh_failed`; deadline → `remote_timeout`); **discriminator by mode** (a pinned metadata request with name, ID 2 and revision 7 accepts a matching plain `status` reply; the same request rejects a `status.account` reply, and an account request rejects a plain `status` reply, both `remote_output`; ID and revision mismatches on each mode → `remote_output`); **direct CLI without ID** (only what was given is forwarded; the reply's ID is reported); **rename + name reuse** (snapshot rev 7 has ID 2 as `codex-45`, then ID 2 is renamed and ID 3 takes the name: stale revision → `conflict`, revision omitted but `--expected-profile-id 2` → `conflict`, both with zero spawns; a reply for ID 3 → `remote_output`); **revision binding** (a success with the right name and ID but revision `8` for a request pinned to `7` → `remote_output`, no account data); wrong discriminator, bad email form and stderr → `remote_output`; stream cap → `too_large`; 16 s child and 33 s bridge deadlines → `remote_timeout`; no account data in any failure; sentinel email absent from local and remote logs, files and diagnostics. |
