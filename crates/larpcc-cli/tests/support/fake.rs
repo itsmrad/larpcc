@@ -233,7 +233,8 @@ fn version_mode(mode: &str) -> io::Result<u32> {
         "stdin_eof": stdin_eof,
         "env": env,
     });
-    let exe = std::env::current_exe()?;
+    // The probe executes an anonymous image. Its checked spelling is argv[0].
+    let exe = std::path::PathBuf::from(std::env::args_os().next().unwrap());
     std::fs::write(
         exe.with_extension(format!("probe-{mode}")),
         serde_json::to_vec(&record)?,

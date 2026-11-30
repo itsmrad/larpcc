@@ -5,19 +5,16 @@ use crate::{
     launch::admission,
     registry::{Error, Provider},
 };
-use std::path::Path;
-#[cfg(unix)]
-use std::{
-    ffi::OsString,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+#[cfg(target_os = "linux")]
+use std::{ffi::OsString, fs::File, path::PathBuf, time::Duration};
+use std::{path::Path, time::Instant};
 
 /// Combined stdout+stderr capture cap.
-pub(crate) const MAX_OUTPUT: usize = 4096;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", test))]
+const MAX_OUTPUT: usize = 4096;
+#[cfg(target_os = "linux")]
 const TIMEOUT: Duration = Duration::from_secs(5);
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const REAP: Duration = Duration::from_secs(2);
 
 // Every value is reviewed descriptor data, never inferred from an installed provider.
@@ -37,8 +34,8 @@ pub(crate) struct VersionDescriptor {
     pub evidence: &'static str,
 }
 
-/// No source or digest is approved yet. Adding one is a separately reviewed change
-/// citing the stage 14 Phase 2 step 1 evidence for that exact artifact.
+/// No artifact has complete evidence and a matching checked-byte executor yet.
+/// See the pinned evidence in Stage 08 and the review requirements in Stage 14.
 pub(crate) const DESCRIPTORS: &[VersionDescriptor] = &[];
 
 #[cfg(feature = "synthetic-launch")]
@@ -64,21 +61,13 @@ fn table() -> Vec<VersionDescriptor> {
     DESCRIPTORS.to_vec()
 }
 
-#[cfg(unix)]
-pub(crate) fn approved_candidate(provider: Provider, sha256: [u8; 32]) -> bool {
-    table().iter().any(|descriptor| {
-        descriptor.provider == provider
-            && descriptor.os == std::env::consts::OS
-            && descriptor.arch == std::env::consts::ARCH
-            && descriptor.sha256 == sha256
-            && well_formed(descriptor)
-    })
+fn applies(d: &VersionDescriptor, provider: Provider) -> bool {
+    d.provider == provider && d.os == std::env::consts::OS && d.arch == std::env::consts::ARCH
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Detection {
-    // Only the Unix probe produces a version; Windows never spawns (known limitation).
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Detected(String),
     /// No reviewed descriptor matches provider, OS, architecture and digest.
     Unapproved,
@@ -92,7 +81,7 @@ pub(crate) fn home_env(provider: Provider) -> &'static str {
         Provider::Codex => "CODEX_HOME",
     }
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn fixture(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude-work",
@@ -107,16 +96,8 @@ pub(crate) fn detect(
     executable: &Path,
     root: &Path,
 ) -> Result<Detection, Error> {
-    let candidates: Vec<_> = table()
-        .into_iter()
-        .filter(|d| {
-            d.provider == provider
-                && d.os == std::env::consts::OS
-                && d.arch == std::env::consts::ARCH
-        })
-        .collect();
     // No candidate: refuse without reading the artifact bytes.
-    if candidates.is_empty() {
+    if !table().iter().any(|d| applies(d, provider)) {
         return Ok(Detection::Unapproved);
     }
     let Ok((resolved, identity)) = super::validate(provider, executable, root) else {
@@ -128,27 +109,39 @@ pub(crate) fn detect(
     if artifact.identity != identity {
         return Ok(Detection::Failed);
     }
-    let Some(descriptor) = candidates.into_iter().find(|d| d.sha256 == artifact.sha256) else {
+    probe_checked(provider, &resolved, &artifact, || Some(root), None)
+}
+
+/// Discovery passes the artifact from its guarded walk and supplies a checked
+/// workspace root lazily, only if a unique descriptor authorizes the probe.
+pub(crate) fn probe_checked<'a>(
+    provider: Provider,
+    resolved: &Path,
+    artifact: &admission::CheckedArtifact,
+    root: impl FnOnce() -> Option<&'a Path>,
+    deadline: Option<Instant>,
+) -> Result<Detection, Error> {
+    let mut candidates = table()
+        .into_iter()
+        .filter(|d| applies(d, provider) && d.sha256 == artifact.sha256);
+    let Some(descriptor) = candidates.next() else {
         return Ok(Detection::Unapproved);
     };
-    if !well_formed(&descriptor) {
+    if candidates.next().is_some() || !well_formed(&descriptor) {
         return Ok(Detection::Failed);
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
-        probe(
-            provider,
-            &descriptor,
-            executable,
-            &resolved,
-            root,
-            &artifact,
-        )
+        let Some(root) = root() else {
+            return Ok(Detection::Failed);
+        };
+        probe(&descriptor, resolved, artifact, root, deadline)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     {
-        // Windows has no checked tree removal for the throwaway home; never spawn.
-        let _ = (resolved, artifact);
+        // No sealed descriptor execution backend. In particular macOS must
+        // never fork this probe while another thread can use Security.framework (#54).
+        let _ = (resolved, root, deadline);
         Ok(Detection::Failed)
     }
 }
@@ -166,7 +159,7 @@ fn well_formed(d: &VersionDescriptor) -> bool {
         && printable(d.suffix)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 /// Exactly one LF-terminated stdout line `prefix VERSION suffix`, empty stderr, exit 0.
 pub(crate) fn parse(
     d: &VersionDescriptor,
@@ -185,7 +178,7 @@ pub(crate) fn parse(
     valid_version(version).then(|| version.to_owned())
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 /// `N.N.N` (1-9 digits, no leading zero) with an optional `-[0-9A-Za-z.]{1,32}`.
 fn valid_version(version: &str) -> bool {
     let (core, pre) = match version.split_once('-') {
@@ -208,13 +201,13 @@ fn valid_version(version: &str) -> bool {
 }
 
 /// Temporary LARPCC_HOME `<root>/probes/<nonce>` with one throwaway fixture profile.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 struct Workspace {
     probes: PathBuf,
     temp: PathBuf,
     fixture: &'static str,
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl Workspace {
     fn create(root: &Path, provider: Provider) -> Result<Self, Error> {
         use crate::platform::{self, ObjectKind};
@@ -324,40 +317,30 @@ impl Workspace {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn probe(
-    provider: Provider,
     d: &VersionDescriptor,
-    executable: &Path,
     resolved: &Path,
-    root: &Path,
     artifact: &admission::CheckedArtifact,
+    root: &Path,
+    deadline: Option<Instant>,
 ) -> Result<Detection, Error> {
-    let workspace = Workspace::create(root, provider)?;
-    // Same contract as stage 3 dispatch: the last step before process creation re-resolves
-    // the stored spelling and re-hashes the current bytes against the retained verified
-    // handle; any change refuses. Dispatch is then by exact pathname, so a same-user
-    // path-reopen race after these checks remains an explicit, documented residual.
-    let revalidate = || {
-        let Ok((now, identity)) = super::validate(provider, executable, root) else {
-            return false;
-        };
-        let Ok(fresh) = admission::checked_artifact(&now, root) else {
-            return false;
-        };
-        now == resolved
-            && identity == artifact.identity
-            && fresh.identity == artifact.identity
-            && fresh.size == artifact.size
-            && fresh.sha256 == artifact.sha256
-            && artifact
-                .file
-                .metadata()
-                .is_ok_and(|m| m.len() == artifact.size)
+    use crate::platform::{self, ObjectKind};
+    let _ancestors = platform::anchor(root)?.ancestors;
+    if platform::inspect(root, ObjectKind::Directory)?.is_none() {
+        return Ok(Detection::Failed);
+    }
+    let Some(image) = sealed_image(artifact, || deadline.is_none_or(|end| Instant::now() < end))
+    else {
+        return Ok(Detection::Failed);
     };
-    let env = workspace.environment(provider);
-    let result = spawn(resolved, d.argv, &env, &workspace.home(), revalidate)
-        .map(|captured| captured.and_then(|c| parse(d, &c.stdout, &c.stderr, c.exit)));
+    let workspace = Workspace::create(root, d.provider)?;
+    let env = workspace.environment(d.provider);
+    let result = match platform::inspect(&workspace.home(), ObjectKind::Directory) {
+        Ok(Some(home)) => spawn(&image, resolved, d.argv, &env, &home.file, deadline),
+        _ => Ok(None),
+    }
+    .map(|captured| captured.and_then(|c| parse(d, &c.stdout, &c.stderr, c.exit)));
     // Cleanup always runs; its failure is an operational failure, never a pass.
     let cleanup = workspace.remove();
     let version = result?;
@@ -368,19 +351,76 @@ fn probe(
     })
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn sealed_image(
+    artifact: &admission::CheckedArtifact,
+    within_budget: impl Fn() -> bool,
+) -> Option<File> {
+    use std::{
+        io::{Seek, Write},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::fs::{FileExt, PermissionsExt},
+        },
+    };
+
+    // SAFETY: static C string and valid flags. On success the fd is ours alone.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_memfd_create,
+            c"larp-version-probe".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: the kernel returned a new owned file descriptor.
+    let mut image = unsafe { File::from_raw_fd(fd as libc::c_int) };
+    let mut buffer = [0u8; 64 * 1024];
+    let mut offset = 0;
+    while offset < artifact.size {
+        if !within_budget() {
+            return None;
+        }
+        let length = (artifact.size - offset).min(buffer.len() as u64) as usize;
+        artifact
+            .file
+            .read_exact_at(&mut buffer[..length], offset)
+            .ok()?;
+        image.write_all(&buffer[..length]).ok()?;
+        offset += length as u64;
+    }
+    image
+        .set_permissions(std::fs::Permissions::from_mode(0o500))
+        .ok()?;
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    // SAFETY: image is a live memfd. Sealing succeeds only if writes are blocked.
+    if unsafe { libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+        return None;
+    }
+    // Approve the actual immutable bytes. The source inode could have been
+    // written in place after the first hash. Scripts are never executable here.
+    let mut magic = [0; 4];
+    image.read_exact_at(&mut magic, 0).ok()?;
+    if &magic != b"\x7fELF" {
+        return None;
+    }
+    image.rewind().ok()?;
+    (admission::digest(&image, artifact.size, within_budget).ok()? == artifact.sha256)
+        .then_some(image)
+}
+
+#[cfg(target_os = "linux")]
 struct Captured {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     exit: Option<i32>,
-    #[cfg(test)]
-    status: std::process::ExitStatus,
 }
 
-// Exact-path execve storage; pointers refer to the owned CString heap buffers.
-#[cfg(unix)]
+// Exec argument storage. Pointers refer to the owned CString heap buffers.
+#[cfg(target_os = "linux")]
 struct Exec {
-    path: std::ffi::CString,
     _args: Vec<std::ffi::CString>,
     _env: Vec<std::ffi::CString>,
     argv: Vec<*const libc::c_char>,
@@ -388,17 +428,16 @@ struct Exec {
 }
 // SAFETY: every pointer refers to an immutable CString buffer owned by this struct;
 // moving it never moves those allocations. No mutation or pointer escape is exposed.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 unsafe impl Send for Exec {}
 // SAFETY: all storage is immutable after construction; exec only reads the buffers.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 unsafe impl Sync for Exec {}
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl Exec {
-    fn prepare(path: &Path, argv: &[&str], env: &[(OsString, OsString)]) -> Option<Self> {
+    fn prepare(argv0: &Path, argv: &[&str], env: &[(OsString, OsString)]) -> Option<Self> {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
-        let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let mut args = vec![path.clone()];
+        let mut args = vec![CString::new(argv0.as_os_str().as_bytes()).ok()?];
         for arg in argv {
             args.push(CString::new(*arg).ok()?);
         }
@@ -414,7 +453,6 @@ impl Exec {
         let mut envp: Vec<_> = environment.iter().map(|s| s.as_ptr()).collect();
         envp.push(std::ptr::null());
         Some(Self {
-            path,
             _args: args,
             _env: environment,
             argv,
@@ -426,31 +464,25 @@ impl Exec {
 /// Direct child only: stdin closed, explicit env, bounded capture, kill and reap.
 /// `Ok(None)` is a rejected probe; `Err` means the child's reap could not be proved.
 ///
-/// The `pre_exec` hook makes std fork rather than posix_spawn. Never call this while
-/// other threads use Security.framework: on macOS such a fork intermittently gets the
-/// child SIGKILLed (seen in CI with the cdhash evidence tests running beside it).
-#[cfg(unix)]
+/// The `pre_exec` hook makes std fork rather than posix_spawn. It is compiled
+/// only on Linux so a probe fork cannot overlap Security.framework calls (#54).
+#[cfg(target_os = "linux")]
 fn spawn(
-    path: &Path,
+    image: &File,
+    argv0: &Path,
     argv: &[&str],
     env: &[(OsString, OsString)],
-    cwd: &Path,
-    revalidate: impl FnOnce() -> bool,
+    home: &File,
+    deadline: Option<Instant>,
 ) -> Result<Option<Captured>, Error> {
     use std::{
         os::unix::{io::AsRawFd, process::CommandExt},
         process::{Command, Stdio},
     };
-    let Some(exec) = Exec::prepare(path, argv, env) else {
+    let Some(exec) = Exec::prepare(argv0, argv, env) else {
         return Ok(None);
     };
-    // Every descriptor the child needs exists before the final revalidation: the
-    // checked home directory (entered with fchdir, never by pathname), /dev/null and
-    // both pipes. Spawn then does no path lookup besides the documented exec itself.
-    let Ok(Some(home)) = crate::platform::inspect(cwd, crate::platform::ObjectKind::Directory)
-    else {
-        return Ok(None);
-    };
+    // The working directory is already checked. Open /dev/null and pipes before fork.
     let Ok(null) = std::fs::File::open("/dev/null") else {
         return Ok(None);
     };
@@ -458,17 +490,19 @@ fn spawn(
     else {
         return Ok(None);
     };
-    let home_fd = home.file.as_raw_fd();
+    let home_fd = home.as_raw_fd();
+    let image_fd = image.as_raw_fd();
     // No env builder call: std would allocate an env array at spawn, after the final
-    // check. The child's environment is only the prepared list execve receives below.
-    let mut command = Command::new(path);
+    // check. The child's environment is only the prepared list passed to execveat.
+    // The hook always execs or returns an error. The candidate's path is only argv[0].
+    let mut command = Command::new("/dev/null");
     command
         .stdin(Stdio::from(null))
         .stdout(Stdio::from(out_write))
         .stderr(Stdio::from(err_write));
-    // SAFETY: the hook only calls async-signal-safe fchdir/execve on a descriptor and
-    // storage prepared before fork. Exec failure returns Err, so std never falls back
-    // to a shell or PATH search.
+    // SAFETY: the hook enters the held directory and invokes the execveat syscall
+    // with live descriptors and storage prepared before fork. If exec returns,
+    // the hook fails, preventing std from attempting a path-based execution.
     unsafe {
         command.pre_exec(move || {
             // Bind the whole Send/Sync struct; disjoint field capture would move raw pointers.
@@ -476,22 +510,28 @@ fn spawn(
             if libc::fchdir(home_fd) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            libc::execve(exec.path.as_ptr(), exec.argv.as_ptr(), exec.envp.as_ptr());
+            libc::syscall(
+                libc::SYS_execveat,
+                image_fd,
+                c"".as_ptr(),
+                exec.argv.as_ptr(),
+                exec.envp.as_ptr(),
+                libc::AT_EMPTY_PATH,
+            );
             Err(std::io::Error::last_os_error())
         });
     }
-    // The revalidation is the last step before fork/exec.
-    if !revalidate() {
+    let now = Instant::now();
+    let deadline = deadline.map_or(now + TIMEOUT, |end| end.min(now + TIMEOUT));
+    if now >= deadline {
         return Ok(None);
     }
     let spawned = command.spawn();
     // Close the parent's copies of the child's write ends, or the pipes never reach EOF.
     drop(command);
-    drop(home);
     let Ok(mut child) = spawned else {
         return Ok(None);
     };
-    let deadline = Instant::now() + TIMEOUT;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let mut out_pipe = Some(out_read);
     let mut err_pipe = Some(err_read);
@@ -597,11 +637,10 @@ fn spawn(
         stdout,
         stderr,
         exit: status.code(),
-        #[cfg(test)]
-        status,
     }))
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Data,
@@ -610,7 +649,7 @@ enum Step {
 }
 /// One read into `sink` without passing the combined cap: it requests at most the
 /// remaining budget plus one overflow byte, and an overflowing read appends nothing.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn read_bounded(reader: &mut impl std::io::Read, sink: &mut Vec<u8>, used: usize) -> Step {
     let mut buffer = [0u8; MAX_OUTPUT + 1];
     let budget = (MAX_OUTPUT + 1).saturating_sub(used).max(1);
@@ -665,72 +704,73 @@ mod tests {
         let mut empty = &b""[..];
         assert_eq!(read_bounded(&mut empty, &mut sink, MAX_OUTPUT), Step::Eof);
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
-    fn stage08_spawn_enters_held_home_without_pathname_chdir() {
-        use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
-        // spawn() forks (std's pre_exec path). On macOS CI, a fork taken while sibling tests
-        // run on other threads of this process intermittently gets the child SIGKILLed before
-        // it reports (4/300 with the stage08 siblings, 0/300 on one thread). The CLI forks
-        // single-threaded, so check spawn() that way: in a copy of this binary running only
-        // this test on one thread.
-        const SOLO: &str = "LARPCC_STAGE08_SPAWN_SOLO";
-        if std::env::var_os(SOLO).is_none() {
-            let module = module_path!().split_once("::").map_or("", |(_, path)| path);
-            let name = format!("{module}::stage08_spawn_enters_held_home_without_pathname_chdir");
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([name.as_str(), "--exact", "--test-threads=1"])
-                .env(SOLO, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success() && stdout.contains("test result: ok. 1 passed;"),
-                "{stdout}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+    fn stage08_spawn_uses_sealed_bytes_and_held_home() {
+        use std::{
+            fs,
+            os::unix::fs::{FileExt, PermissionsExt},
+        };
+
+        const CHILD: &str = "LARPCC_STAGE08_SNAPSHOT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            println!("held home: {}", std::env::current_dir().unwrap().display());
             return;
         }
+
         let parent = std::env::var_os("LARPCC_TEST_PARENT")
-            .map(std::path::PathBuf::from)
+            .map(PathBuf::from)
             .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
         let temp = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(parent)
             .unwrap();
-        let (home, moved) = (temp.path().join("home"), temp.path().join("moved"));
-        std::fs::create_dir(&home).unwrap();
-        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        // The final revalidation renames the home away: a pathname chdir would now fail.
-        let mut checked = false;
-        let captured = spawn(Path::new("/bin/pwd"), &[], &[], &home, || {
-            std::fs::rename(&home, &moved).unwrap();
-            checked = true;
-            true
-        })
-        .unwrap()
-        .expect("child started in the held directory");
-        assert!(checked);
+        let source = temp.path().join("synthetic-probe");
+        fs::copy(std::env::current_exe().unwrap(), &source).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+        let artifact = admission::checked_artifact(&source, &temp.path().join("managed")).unwrap();
+        let image = sealed_image(&artifact, || true).unwrap();
         assert_eq!(
-            captured.exit,
-            Some(0),
-            "direct child status: {} (raw wait status: {})",
-            captured.status,
-            captured.status.into_raw()
+            image.write_at(b"x", 0).unwrap_err().raw_os_error(),
+            Some(libc::EPERM)
         );
-        assert!(captured.stderr.is_empty());
-        let mut expected = std::fs::canonicalize(&moved)
-            .unwrap()
-            .into_os_string()
-            .into_encoded_bytes();
-        expected.push(b'\n');
-        assert_eq!(captured.stdout, expected);
-        // A refused revalidation starts nothing.
+
+        let old = temp.path().join("old-image");
+        fs::rename(&source, &old).unwrap();
+        fs::write(&source, b"replacement must never execute").unwrap();
+        let writable = fs::OpenOptions::new().write(true).open(old).unwrap();
+        let mut byte = [0];
+        artifact
+            .file
+            .read_exact_at(&mut byte, artifact.size - 1)
+            .unwrap();
+        writable
+            .write_all_at(&[byte[0] ^ 1], artifact.size - 1)
+            .unwrap();
         assert!(
-            spawn(Path::new("/bin/pwd"), &[], &[], &moved, || false)
-                .unwrap()
-                .is_none()
+            sealed_image(&artifact, || true).is_none(),
+            "same-inode mutation accepted"
         );
+
+        let (home, moved) = (temp.path().join("home"), temp.path().join("moved"));
+        let held = crate::platform::create_directory(&home).unwrap();
+        fs::rename(home, &moved).unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!("{module}::stage08_spawn_uses_sealed_bytes_and_held_home");
+        let captured = spawn(
+            &image,
+            &source,
+            &["--exact", &test, "--nocapture"],
+            &[(CHILD.into(), "1".into())],
+            &held.file,
+            None,
+        )
+        .unwrap()
+        .expect("sealed child started");
+        assert_eq!(captured.exit, Some(0));
+        assert!(captured.stderr.is_empty());
+        let expected = format!("held home: {}", moved.canonicalize().unwrap().display());
+        assert!(String::from_utf8_lossy(&captured.stdout).contains(&expected));
     }
     fn descriptor() -> VersionDescriptor {
         VersionDescriptor {

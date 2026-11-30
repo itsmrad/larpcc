@@ -25,19 +25,18 @@ CORE validates an explicitly bound official artifact using existing trusted path
 owner/ACL/identity, bounded hash and revalidation machinery. It does not scan PATH.
 A separate reviewed version-probe descriptor pins provider/OS/artifact digest,
 exact `--version` argv, isolated-home requirements, parser and bounds. This is
-not an ArtifactRow and cannot admit run/login/logout/native status. A missing or
-unknown descriptor/source yields detected_version=null and safe diagnostic.
-No source/digest is approved by this planning PR. Reliable reviewed static bundle
-metadata may provide desktop version without executing the app; otherwise null.
+not an ArtifactRow and cannot admit run/login/logout/native status. An unknown,
+incomplete or ambiguous match yields `detected_version:null` and a safe diagnostic.
+Reviewed static bundle metadata may provide a desktop version without executing the app.
 A recorded version label never substitutes for detected version.
 
 Probe uses a fresh private throwaway home in temporary LARPCC_HOME, fixture name
 claude-work or codex-45. Construct a clean explicit environment with synthetic
 HOME/USERPROFILE/XDG/APPDATA paths and the selected fresh CLAUDE_CONFIG_DIR or
 CODEX_HOME; no ambient auth keys or login state. No native auth/status/login/logout,
-model requests, MCP server or app open. Retain checked handles, revalidate bytes
-before spawn; no shell, stdin closed, no interactive flow. Capture **version text
-only**, capped at 4 KiB combined stdout/stderr, timeout 5 seconds. Descriptor
+model requests, MCP server or app open. Execute an immutable image verified from
+the checked handle. Stdin is closed and the probe uses no shell. Capture only
+version text, with a combined stdout/stderr limit of 4 KiB and a 5-second timeout. The descriptor
 requires exact version grammar and zero exit; no arbitrary output is returned or
 logged. Reject unexpected bytes/lines, oversize, errors and timeouts with null
 and fixed redacted diagnostic; kill/reap known direct child within 2 seconds.
@@ -50,13 +49,11 @@ on success/failure; cleanup failure is operational failure, never silent pass.
 Detected versions are result-local; ordinary read-only doctor does not probe or
 implicitly trust cached versions. No provider probe executed in Phase 0.
 
-### Minimal delivery (MVP, 2026-11-23)
+### Probe execution
 
-Only `doctor [PROFILE] [--detect-versions] [--json]` and `provider evidence
-PROVIDER [--json]` ship from this stage for the MVP. JSON launch and injection
-remain post-MVP. `provider::version::DESCRIPTORS` is empty. Approving the exact
-Claude Code and Codex descriptors is a later reviewed change, made from the
-`provider evidence` output gathered in stage 14 Phase 2 step 1.
+The MVP shipped `doctor [PROFILE] [--detect-versions] [--json]` and
+`provider evidence PROVIDER [--json]`. `provider detect` uses the same runner
+as doctor for candidates already checked through its guarded filesystem walk.
 
 The probe's temporary LARPCC_HOME is `<data root>/probes/<nonce>/`, with one
 throwaway `profiles/claude-work` or `profiles/codex-45` holding `home`, `cli`
@@ -67,19 +64,23 @@ behind by a crash stays inert, never blocks list, add, delete, migrate or a
 later probe, and may be deleted by hand. Each probe removes only its own tree,
 using the checked handle-relative profile removal.
 
-The probe follows the stage 3 dispatch contract. The last step before process
-creation re-resolves the stored binding, requires the same resolved path and
-identity, and re-hashes the current bytes (bounded) against the retained
-verified handle. Any change refuses with a null version. The `/dev/null` and
-pipe descriptors and the held probe-home directory exist before that check,
-and the child enters the home with `fchdir`, so the only path lookup after the
-check is the exec itself. The `Command` carries no environment builder call;
-the child's environment is only the prepared list passed to `execve`. Rust
-std's own unavoidable pre-fork setup (its CLOEXEC error-report pipe and the
-environment read lock) still runs between the check and fork, as part of the
-stage 3 accepted residual. The child is then started by exact pathname. Path-reopen/same-user races after checks remain
-explicit. Descriptor-bound exec is not used (macOS has none), and the probe
-stays open on macOS under this documented residual.
+On Linux, the probe copies the bounded contents of the checked executable into
+an anonymous memfd. It seals the image against writes, truncation, growth and
+further seals, then verifies its SHA-256 against the approved digest and checks
+the ELF header. The child enters the held probe-home directory via `fchdir` and
+executes that sealed descriptor with `execveat(AT_EMPTY_PATH)`. The resolved
+path is used only as `argv[0]`. A kernel or security policy that prevents
+creating, sealing or executing the image leaves the version unavailable.
+The descriptor review must cover loads and launch behavior from the anonymous
+image, including dependencies and any use of the installed executable's path.
+[Linux execveat(2)](https://man7.org/linux/man-pages/man2/execveat.2.html)
+
+The fork-based runner compiles only on Linux. Issue #54 found intermittent
+SIGKILL when a macOS probe fork overlapped another thread's Security.framework
+call. macOS refuses a probe before workspace creation or fork, even with a
+matching descriptor. Its pathname execution API cannot provide the same
+checked-byte guarantee. Other platforms also refuse without spawning.
+[Apple XNU syscall table](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/syscalls.master)
 
 `provider evidence` selects only the requested binding from the
 revision-checked snapshot, then validates and reads only that executable. On
@@ -87,10 +88,28 @@ macOS, the code-directory hash comes from a pathname API. Evidence therefore
 re-hashes afterwards and requires the same identity, size, SHA-256, mtime and
 ctime as the hashed handle, or it refuses the export.
 
-Known limitation: the probe runs on Unix only. Windows has no checked tree
-removal for the throwaway home, so a matching Windows descriptor yields null
-plus `version_probe_failed` and never spawns. Evidence export works on every
-platform; `owner_uid` and `mode` are null on Windows.
+Evidence export works on every platform. `owner_uid` and `mode` are null on
+Windows.
+
+### Pinned version evidence (2026-11-24)
+
+The G0 record (`evidence/g0-2026-11-24.md` in the orchestration checkout)
+records successful stdout banners and the full hashes of these macOS arm64
+Homebrew cask binaries:
+
+| Artifact | SHA-256 | Recorded stdout |
+| --- | --- | --- |
+| Claude Code 2.1.311 | `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161` | `2.1.311 (Claude Code)` |
+| Codex CLI 0.171.0 | `fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42` | `codex-cli 0.171.0` |
+
+Both exited zero. The original capture is unavailable. The G0 summary lacks
+exact stdout byte framing and stderr, a successful checked `provider evidence`
+record, a byte-level link to an official release, and proof that the exact
+version invocation avoids network, auth and global writes. Both observed
+Caskroom paths had group-writable ancestors and were ineligible to bind.
+Codex also created state inside its disposable CLI home. Both version
+descriptors stay closed pending complete evidence and a supported
+checked-byte executor for those artifacts.
 
 ## Launch injection
 

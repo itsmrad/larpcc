@@ -90,7 +90,7 @@ fn stage19_guard_stops_before_lookup_inside_vendor_roots() {
         scan.locate(Provider::Codex, &home.join(".codex/bin/codex"), true)
             .is_none()
     );
-    let data = scan.results(Vec::new());
+    let data = scan.results(Vec::new()).unwrap();
     let skipped = data["skipped"].as_array().unwrap();
     assert_eq!(skipped.len(), 2);
     assert!(
@@ -361,7 +361,7 @@ fn stage19_skipped_path_matches_frozen_detection_fixture() {
     let path = Path::new("/fixture/.codex/bin/codex");
     let mut scan = scan(Path::new("/fixture"));
     assert!(scan.locate(Provider::Codex, path, true).is_none());
-    let data = scan.results(Vec::new());
+    let data = scan.results(Vec::new()).unwrap();
     assert_eq!(&data, &expected["data"]);
 }
 
@@ -410,7 +410,7 @@ fn stage19_deduplicates_bound_install_and_reports_untrusted_candidate() {
         Some(&bound),
     );
     scan.offer(Provider::Claude, bound.clone(), Kind::Unknown, Some(&bound));
-    let result = scan.results(Vec::new());
+    let result = scan.results(Vec::new()).unwrap();
     let results = result["executables"].as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["path"], display::path(&bound));
@@ -460,7 +460,7 @@ fn stage19_homebrew_cask_is_classified_and_retains_bind_refusal() {
     let mut scan = scan(path);
     scan.homebrew_locations(path, Provider::Claude, None);
     assert_eq!(scan.candidates.len(), 2);
-    let data = scan.results(Vec::new());
+    let data = scan.results(Vec::new()).unwrap();
     let rows = data["executables"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["resolved_path"], display::path(&executable));
@@ -485,7 +485,7 @@ fn stage19_recheck_refuses_ancestor_retarget_into_denied_subtree() {
     // The target does not exist. A lookup before the guard would instead
     // return NotFound and produce no skipped row.
     symlink(home.join(".codex-denied"), &bin).unwrap();
-    let observed = scan.results(Vec::new());
+    let observed = scan.results(Vec::new()).unwrap();
     assert_eq!(observed["executables"], json!([]));
     assert_eq!(observed["skipped"][0]["path"], display::path(&candidate));
     assert_eq!(observed["skipped"][0]["reason"], "inside provider home");
@@ -493,7 +493,7 @@ fn stage19_recheck_refuses_ancestor_retarget_into_denied_subtree() {
 
 #[cfg(feature = "synthetic-launch")]
 #[test]
-fn stage19_matches_exact_descriptor_and_keeps_execution_closed() {
+fn stage19_exact_descriptor_without_workspace_stays_closed() {
     use sha2::{Digest, Sha256};
     use version::{VersionDescriptor, synthetic_descriptors};
 
@@ -515,7 +515,7 @@ fn stage19_matches_exact_descriptor_and_keeps_execution_closed() {
         synthetic_descriptors(vec![descriptor]);
         let mut scan = scan(temp.path());
         scan.offer(Provider::Codex, path.clone(), Kind::Native, None);
-        scan.results(Vec::new())["executables"][0].clone()
+        scan.results(Vec::new()).unwrap()["executables"][0].clone()
     };
     let matched = result(descriptor.clone());
     assert_eq!(matched["version"], Value::Null);

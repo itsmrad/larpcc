@@ -10,7 +10,10 @@ use self::{
 use crate::{
     launch::admission::{ROWS, checked_artifact_from},
     platform::{CheckedObject, FileIdentity, removal::Entries},
-    provider::{evidence, version},
+    provider::{
+        evidence,
+        version::{self, Detection},
+    },
     registry::{Error, Provider, Registry, display},
 };
 use serde_json::{Value, json};
@@ -134,7 +137,7 @@ pub(super) fn collect(registry: &Registry, provider: Option<Provider>) -> Result
         }
     }
     let desktop = scan.desktop_apps(&bindings, home.as_deref());
-    let result = scan.results(desktop);
+    let result = scan.results(desktop)?;
     snapshot.binding_path(first)?;
     Ok(result)
 }
@@ -493,7 +496,22 @@ impl Scan {
         }
     }
 
-    fn results(mut self, desktop_apps: Vec<Value>) -> Value {
+    fn probe_root(&self) -> Option<&Path> {
+        let probes = self.managed_root.join("probes");
+        let entry = walk(
+            &self.managed_root,
+            |path, parent| self.time_left() && self.exclusions.allows_child(path, parent),
+            true,
+        )
+        .ok()?;
+        (entry.path == self.managed_root
+            && self
+                .exclusions
+                .allows_probe_dir(&probes, entry.directory.as_ref()?))
+        .then_some(self.managed_root.as_path())
+    }
+
+    fn results(mut self, desktop_apps: Vec<Value>) -> Result<Value, Error> {
         let candidates = std::mem::take(&mut self.candidates);
         let mut rows = Vec::new();
         for mut candidate in candidates {
@@ -572,7 +590,7 @@ impl Scan {
                 &b.path,
             ))
         });
-        let executables: Vec<_> = rows
+        let executables = rows
             .into_iter()
             .map(|(c, qualified, artifact)| {
                 let FileIdentity::Unix { dev, ino } = c.identity;
@@ -581,13 +599,21 @@ impl Scan {
                     .ok()
                     .map(|item| evidence::hex(&item.sha256));
                 let size = artifact.as_ref().map_or(c.size, |item| item.size);
-                let (version, diagnostic) = if artifact
-                    .as_ref()
-                    .is_ok_and(|item| version::approved_candidate(c.provider, item.sha256))
-                {
-                    (None, "version_probe_unavailable")
-                } else {
-                    (Some("unapproved"), "version_unapproved")
+                let detection = match &artifact {
+                    Ok(item) => version::probe_checked(
+                        c.provider,
+                        &c.resolved,
+                        item,
+                        || self.probe_root(),
+                        Some(self.deadline),
+                    )?,
+                    Err(_) => Detection::Unapproved,
+                };
+                self.time_left();
+                let (version, diagnostic) = match detection {
+                    Detection::Detected(version) => (Some(version), "version_detected"),
+                    Detection::Unapproved => (Some("unapproved".into()), "version_unapproved"),
+                    Detection::Failed => (None, "version_probe_unavailable"),
                 };
                 let bind_reason = artifact.as_ref().err().map(|error| match error {
                     Error::InvalidExecutable { reason, .. } | Error::Unsafe { reason, .. } => {
@@ -595,7 +621,7 @@ impl Scan {
                     }
                     _ => "executable evidence could not be verified",
                 });
-                json!({
+                Ok(json!({
                     "provider": c.provider,
                     "path": display::path(&c.path),
                     "resolved_path": display::path(&c.resolved),
@@ -610,17 +636,17 @@ impl Scan {
                     "cdhash": Value::Null,
                     "version": version,
                     "version_diagnostic": diagnostic,
-                })
+                }))
             })
-            .collect();
-        json!({
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(json!({
                 "executables": executables,
             "desktop_apps": desktop_apps,
             "skipped": self.skipped.iter().map(|(provider, path)| {
                 json!({"provider": provider, "path": display::path(path), "reason": "inside provider home"})
             }).collect::<Vec<_>>(),
             "limited": self.limited.get(),
-        })
+        }))
     }
 }
 

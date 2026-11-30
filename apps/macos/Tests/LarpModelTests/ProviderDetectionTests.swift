@@ -40,6 +40,15 @@ final class ProviderDetectionTests: XCTestCase {
         let unapproved = try XCTUnwrap(decode(envelope).executables.first)
         XCTAssertEqual(unapproved.version, "unapproved")
         XCTAssertEqual(unapproved.version_diagnostic, "version_unapproved")
+
+        executables[0]["version_diagnostic"] = "version_detected"
+        data["executables"] = executables
+        envelope["data"] = data
+        XCTAssertThrowsError(try decode(envelope))
+        executables[0]["version"] = "1.2.3-rc.1"
+        data["executables"] = executables
+        envelope["data"] = data
+        XCTAssertEqual(try decode(envelope).executables.first?.version, "1.2.3-rc.1")
     }
 
     func testDetectionErrorEnvelopeHasNoData() throws {

@@ -1,7 +1,7 @@
 # Stage 19 — Onboarding detection (D40)
 
-`larp cc provider detect [--provider claude|codex] [--json]` is a local,
-read-only onboarding command. macOS and Linux search for candidate CLI
+`larp cc provider detect [--provider claude|codex] [--json]` is a local
+onboarding command. macOS and Linux search for candidate CLI
 installations. macOS also checks the two vendors' desktop bundles. Windows
 returns a fixed `unsupported` error before registry or candidate lookup.
 
@@ -12,7 +12,7 @@ returns a fixed `unsupported` error before registry or candidate lookup.
    locations and each absolute PATH entry. Guard every discovery and symlink
    resolution step before filesystem access.
 2. Reuse the binding trust checks, executable evidence and exact Stage 08
-   descriptor allowlist. Keep candidate probe execution closed. Keep
+   descriptor probe. Keep
    executable and desktop observations independent of account state and
    launch admission.
 3. Freeze the `provider.detect` read envelope in [CLI JSON v1](../contracts/cli-v1.md)
@@ -37,9 +37,10 @@ Qualification requires an exact provider, OS, architecture and digest match in
 the native artifact rows. Version approval uses the separate Stage 08
 allowlist and requires the same provider, OS, architecture and digest.
 Without a match, `version` is `"unapproved"` and `version_diagnostic` is
-`"version_unapproved"`. A match returns `version:null` and
-`"version_probe_unavailable"`. Detection never executes a candidate or
-returns a parsed version. Both tables start empty. Deduplicate per provider
+`"version_unapproved"`. A successful probe returns the parsed version and
+`"version_detected"`. When a matching probe cannot complete, it returns
+`version:null` and `"version_probe_unavailable"`. Both approval tables are
+currently empty. Deduplicate per provider
 by resolved device/inode. Prefer the stored
 binding when several spellings name the same file. Sort by bound, qualified,
 install kind (`native`, `homebrew`, `npm`, `bun`, `unknown`), then provider and
@@ -102,9 +103,9 @@ or a new target of a concurrently retargeted ancestor. The registry snapshot
 retains the existing path-based registry checks after detection's guarded
 root preflight.
 
-The Stage 08 runner for explicit bindings reopens the executable by pathname.
-On macOS that runner has no descriptor-based execution path. On Linux,
-descriptor execution pins file identity but permits writes to the same inode.
-Detect would need an immutable executable snapshot and a checked throwaway
-workspace for candidate execution. Stage 08's explicit-binding probe retains
-its existing behavior on both platforms.
+The [Stage 08 runner](08-json-launch-doctor.md) uses the checked candidate
+handle and a verified sealed image on Linux. Workspace creation requires an
+existing, trusted LarpCC data root outside the exclusion boundaries. A scan
+with no eligible root still reports installations. Probes share the remaining
+scan budget, with bounded child reap and workspace cleanup afterward. Binding
+and account state remain untouched.

@@ -128,6 +128,8 @@ struct CLIEnvelope: Decodable {
             guard scan.executables.allSatisfy({
                 ($0.version == "unapproved" && $0.version_diagnostic == "version_unapproved")
                     || ($0.version == nil && $0.version_diagnostic == "version_probe_unavailable")
+                    || ($0.version_diagnostic == "version_detected"
+                        && $0.version != nil && $0.version != "unapproved")
             }) else { throw ClientError.invalidResponse }
         case let .bindings(b): try unique(b.map { $0.provider + "." + $0.surface })
         case let .matrix(m):
