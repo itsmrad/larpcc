@@ -216,6 +216,23 @@ impl CatalogCommand {
         )
     }
 
+    pub(crate) fn validate_forwarded_reply(
+        &self,
+        value: &Value,
+        expected: Option<u64>,
+    ) -> Result<(), Error> {
+        match self {
+            Self::List { kind } if value["data"]["kind"] == kind.word() => Ok(()),
+            Self::List { .. } => Err(protocol::OUTPUT),
+            Self::Share { entry, .. }
+            | Self::Apply {
+                input: McpInput { entry, .. },
+                ..
+            } => from_receipt(value, entry, expected).map(|_| ()),
+            _ => Err(PRIVATE_COMMAND),
+        }
+    }
+
     pub(crate) fn execute(
         self,
         expected: Option<u64>,
@@ -377,7 +394,7 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
                 let reply = session
                     .json(route, request, "host.catalog.apply", true, None)
                     .map_err(map_unavailable)?;
-                from_receipt(&reply, &spec.entry, spec.destination_revision)?
+                from_receipt(&reply, &spec.entry, Some(spec.destination_revision))?
             } else {
                 catalog::apply_mcp(registry, &spec.entry, definition, deadline)
                     .map_err(|error| map_unavailable(error.into()))?
@@ -400,7 +417,7 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
                 catalog::before_commit(source_deadline)?;
                 let reply =
                     session.json(route, request, "host.catalog.import", true, Some(frame))?;
-                from_receipt(&reply, &spec.entry, spec.destination_revision)?
+                from_receipt(&reply, &spec.entry, Some(spec.destination_revision))?
             } else {
                 catalog::import_skills(registry, &spec.entry, &spec.sha256, files, deadline)?
             }
@@ -409,7 +426,11 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
     Ok(Outcome::Data(revision, receipt(&spec.entry, changed)))
 }
 
-fn from_receipt(value: &Value, entry: &ProfileName, expected: u64) -> Result<(bool, u64), Error> {
+fn from_receipt(
+    value: &Value,
+    entry: &ProfileName,
+    expected: Option<u64>,
+) -> Result<(bool, u64), Error> {
     if value["data"]["name"] != entry.as_str() {
         return Err(protocol::UNKNOWN);
     }
@@ -420,7 +441,10 @@ fn from_receipt(value: &Value, entry: &ProfileName, expected: u64) -> Result<(bo
         .as_str()
         .and_then(protocol::decimal)
         .ok_or(protocol::UNKNOWN)?;
-    if expected.checked_add(u64::from(changed)) != Some(revision) {
+    if changed && revision == 0
+        || expected
+            .is_some_and(|expected| expected.checked_add(u64::from(changed)) != Some(revision))
+    {
         return Err(protocol::UNKNOWN);
     }
     Ok((changed, revision))
@@ -435,5 +459,66 @@ fn map_unavailable(error: DispatchError) -> DispatchError {
             registry::Error::NotFound { .. } | registry::Error::SecretReference,
         ) => CATALOG_UNAVAILABLE.into(),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stage13_forwarded_catalog_replies_bind_to_request() {
+        let entry = ProfileName::parse_new("example").unwrap();
+        let list = CatalogCommand::List { kind: Kind::Mcp };
+        let share = CatalogCommand::Share {
+            kind: Kind::Mcp,
+            entry: entry.clone(),
+            mode: "on".into(),
+        };
+        let apply = CatalogCommand::Apply {
+            kind: "mcp".into(),
+            input: McpInput {
+                entry,
+                command: None,
+                args: vec![],
+                env_refs: vec![],
+                url: Some("https://docs.example.com/mcp".into()),
+                header_refs: vec![],
+            },
+        };
+
+        let listing = |kind| json!({"data": {"kind": kind, "entries": []}, "revision": "3"});
+        assert_eq!(
+            list.validate_forwarded_reply(&listing("mcp"), Some(3)),
+            Ok(())
+        );
+        assert_eq!(
+            list.validate_forwarded_reply(&listing("skills"), Some(3)),
+            Err(protocol::OUTPUT)
+        );
+        let receipt = |name, changed, revision| json!({"data": {"name": name, "changed": changed}, "revision": revision});
+        for action in [share, apply] {
+            for (changed, revision) in [(true, "4"), (false, "3")] {
+                assert_eq!(
+                    action
+                        .validate_forwarded_reply(&receipt("example", changed, revision), Some(3)),
+                    Ok(())
+                );
+            }
+            for (name, changed, revision, expected) in [
+                ("different", true, "4", Some(3)),
+                ("different", false, "3", None),
+                ("example", false, "4", Some(3)),
+                ("example", true, "3", Some(3)),
+                ("example", true, "0", None),
+                ("example", true, "18446744073709551615", Some(u64::MAX)),
+            ] {
+                assert_eq!(
+                    action.validate_forwarded_reply(&receipt(name, changed, revision), expected),
+                    Err(protocol::UNKNOWN)
+                );
+            }
+        }
     }
 }

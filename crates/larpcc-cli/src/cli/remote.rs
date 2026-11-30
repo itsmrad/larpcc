@@ -256,6 +256,12 @@ fn forward(
     if !mutation && expected.is_some_and(|revision| decimal(&value["revision"]) != Some(revision)) {
         return Err(crate::remote::INVALID_OUTPUT.into());
     }
+    if let CcAction::Host {
+        command: HostCommand::Catalog { command },
+    } = action
+    {
+        command.validate_forwarded_reply(&value, expected)?;
+    }
     if let CcAction::Status { name, .. } = action {
         let profile = &value["data"]["profile"];
         if profile["name"] != name.as_str()
