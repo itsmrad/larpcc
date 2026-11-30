@@ -1473,8 +1473,36 @@
       ],
       "additionalProperties": false
     },
+    "probe_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})(-[0-9A-Za-z.]{1,32})?(?![\\s\\S])"
+    },
     "detected_executable": {
       "type": "object",
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "version": { "const": "unapproved" },
+                "version_diagnostic": { "const": "version_unapproved" }
+              }
+            },
+            {
+              "properties": {
+                "version": { "type": "null" },
+                "version_diagnostic": { "const": "version_probe_unavailable" }
+              }
+            },
+            {
+              "properties": {
+                "version": { "$ref": "#/$defs/probe_version" },
+                "version_diagnostic": { "const": "version_detected" }
+              }
+            }
+          ]
+        }
+      ],
       "properties": {
         "provider": {
           "$ref": "#/$defs/provider"
@@ -1567,6 +1595,9 @@
               "const": "unapproved"
             },
             {
+              "$ref": "#/$defs/probe_version"
+            },
+            {
               "type": "null"
             }
           ]
@@ -1574,7 +1605,8 @@
         "version_diagnostic": {
           "enum": [
             "version_unapproved",
-            "version_probe_unavailable"
+            "version_probe_unavailable",
+            "version_detected"
           ]
         }
       },

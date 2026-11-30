@@ -24,6 +24,7 @@ enum CLIContract {
             if ref == "#/$defs/name", let s = value as? String, !name(s) { return false }
             return valid(value, def)
         }
+        if let rules = rule["allOf"] as? [[String: Any]], !rules.allSatisfy({ valid(value, $0) }) { return false }
         if let choices = rule["oneOf"] as? [[String: Any]] { return choices.filter { valid(value, $0) }.count == 1 }
         if let choices = rule["anyOf"] as? [[String: Any]] { return choices.contains { valid(value, $0) } }
         func equal(_ a: Any, _ b: Any) -> Bool {
@@ -50,6 +51,10 @@ enum CLIContract {
             if let pattern = rule["pattern"] as? String { return s.range(of: pattern, options: .regularExpression)?.lowerBound == s.startIndex && s.range(of: pattern, options: .regularExpression)?.upperBound == s.endIndex }
         case "boolean": return (value as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false
         case "null": return value is NSNull
+        case nil:
+            if let props = rule["properties"] as? [String: [String: Any]], let object = value as? [String: Any] {
+                return props.allSatisfy { key, subrule in object[key].map { valid($0, subrule) } ?? true }
+            }
         default: break
         }
         return true
@@ -124,11 +129,6 @@ struct CLIEnvelope: Decodable {
         case let .profiles(p): try profiles(p)
         case let .profile(p): try profiles([p])
         case let .aliases(a): try unique(a.map(\.name))
-        case let .providerDetect(scan):
-            guard scan.executables.allSatisfy({
-                ($0.version == "unapproved" && $0.version_diagnostic == "version_unapproved")
-                    || ($0.version == nil && $0.version_diagnostic == "version_probe_unavailable")
-            }) else { throw ClientError.invalidResponse }
         case let .bindings(b): try unique(b.map { $0.provider + "." + $0.surface })
         case let .matrix(m):
             try unique(m.profiles.map(\.id)); try unique(m.profiles.map(\.name)); try unique(m.rows.map(\.name))

@@ -3,8 +3,8 @@
 Normative schema: [cli-v1.schema.json](cli-v1.schema.json), JSON Schema 2020-12.
 This is a planning contract, not shipped behavior. Import is **OUT OF SCOPE**;
 fresh profiles only. No account/auth output is captured, parsed or inferred. Only explicit bounded
-version text may be parsed by doctor --detect-versions (stage 08). There are two bounded
-exceptions with distinct scopes:
+version text may be parsed by `doctor --detect-versions` and `provider detect` (stage 08).
+There are two bounded exceptions with distinct scopes:
 1. **Stage 11 usage (D14):** usage windows, reset times and reset-credit counts from the
    allowlisted LOCAL records and the opt-in LIVE usage response in
    [stage 11](../stages/11-usage.md). A plan appears only as the user-entered label, the
@@ -169,9 +169,11 @@ separate explicit bind step are defined in
 [Stage 19](../stages/19-onboarding-detect.md). The registry revision is checked
 before discovery. Windows and remote requests return `unsupported` with exit 2.
 An unmatched executable has `version:"unapproved"` and
-`version_diagnostic:"version_unapproved"`. An exact Stage 08 descriptor
-match has `version:null` and `version_diagnostic:"version_probe_unavailable"`.
-Detection does not execute either candidate.
+`version_diagnostic:"version_unapproved"`. A successful Stage 08 probe of an
+exact descriptor match reports the parsed version and
+`version_diagnostic:"version_detected"`. If a matching probe is unavailable
+or fails, the fields are `version:null` and
+`version_diagnostic:"version_probe_unavailable"`.
 
 Space-separated command paths map to dotted `command` values. Existing profile
 and provider mutations and all stage 04–09 metadata mutations use the common

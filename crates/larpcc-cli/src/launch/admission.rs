@@ -396,7 +396,11 @@ pub(crate) fn checked_artifact_from(
         sha256,
     })
 }
-fn digest(mut file: &File, size: u64, within_budget: impl Fn() -> bool) -> Result<[u8; 32], Error> {
+pub(crate) fn digest(
+    mut file: &File,
+    size: u64,
+    within_budget: impl Fn() -> bool,
+) -> Result<[u8; 32], Error> {
     if size > MAX_BYTES {
         return Err(Error::ArtifactInvalid);
     }

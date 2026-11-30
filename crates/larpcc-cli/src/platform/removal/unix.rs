@@ -75,6 +75,24 @@ fn file_identity(file: &File) -> io::Result<FileIdentity> {
     })
 }
 
+pub(crate) fn link_matches(
+    parent: &File,
+    name: &CStr,
+    expected: &FileIdentity,
+) -> io::Result<bool> {
+    Ok(directory_identity_at(parent, name)?.as_ref() == Some(expected))
+}
+
+pub(crate) fn directory_identity_at(
+    parent: &File,
+    name: &CStr,
+) -> io::Result<Option<FileIdentity>> {
+    Ok(stat_at(parent, name)?
+        .filter(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+        .as_ref()
+        .map(identity))
+}
+
 pub(crate) fn same_mount(parent: &File, child: &File) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     if parent.metadata()?.dev() != child.metadata()?.dev() {
@@ -152,7 +170,7 @@ impl Drop for Entries {
     }
 }
 
-fn unlink_at(parent: &File, name: &CStr, dir: bool) -> io::Result<()> {
+pub(crate) fn unlink_at(parent: &File, name: &CStr, dir: bool) -> io::Result<()> {
     let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
     if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) } == 0 {
         Ok(())
@@ -228,10 +246,7 @@ impl Profiles {
     }
 
     fn check_link(&self, parent: &File, name: &CStr, dir: &File) -> Result<(), Error> {
-        let stat = self.io(stat_at(parent, name))?.ok_or(Error::Drift)?;
-        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR
-            || identity(&stat) != self.io(file_identity(dir))?
-        {
+        if !self.io(link_matches(parent, name, &self.io(file_identity(dir))?))? {
             return Err(Error::Drift);
         }
         Ok(())
@@ -299,7 +314,7 @@ impl Profiles {
     }
 
     pub(crate) fn remove(&self, role: &str, expected: &FileIdentity) -> Result<(), Error> {
-        let start = Instant::now();
+        let mut budget = RemovalBudget::new();
         self.recheck()?;
         let Some(dir) = self.checked_dir(&self.dir, role, &self.path.join(role))? else {
             // The previous attempt may have unlinked the root without syncing its parent.
@@ -308,7 +323,14 @@ impl Profiles {
         if self.io(file_identity(&dir))? != *expected {
             return Err(Error::Drift);
         }
-        self.walk(&mut vec![(name(role)?, dir)], start, &mut 0)
+        remove_tree_at(
+            &self.dir,
+            name(role)?,
+            dir,
+            &self.path,
+            &mut budget,
+            &|| self.recheck(),
+        )
     }
 
     pub(crate) fn make_container(&self, role: &str) -> Result<(FileIdentity, FileIdentity), Error> {
@@ -412,12 +434,60 @@ impl Profiles {
         }
         self.io(self.dir.sync_all())
     }
+}
+
+pub(crate) struct RemovalBudget {
+    started: Instant,
+    entries: usize,
+}
+
+impl RemovalBudget {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            entries: 0,
+        }
+    }
+}
+
+pub(crate) fn remove_tree_at(
+    parent: &File,
+    name: CString,
+    dir: File,
+    path: &Path,
+    budget: &mut RemovalBudget,
+    recheck: &dyn Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
+    Tree {
+        parent,
+        path,
+        recheck,
+    }
+    .walk(&mut vec![(name, dir)], budget)
+}
+
+struct Tree<'a> {
+    parent: &'a File,
+    path: &'a Path,
+    recheck: &'a dyn Fn() -> Result<(), Error>,
+}
+
+impl Tree<'_> {
+    fn io<T>(&self, result: io::Result<T>) -> Result<T, Error> {
+        result.map_err(|source| Error::Io {
+            action: "access profile tree",
+            path: self.path.into(),
+            source,
+        })
+    }
 
     fn verify_chain(&self, nodes: &[(CString, File)]) -> Result<(), Error> {
-        self.recheck()?;
-        let mut parent = &self.dir;
+        (self.recheck)()?;
+        let mut parent = self.parent;
         for (name, dir) in nodes {
-            self.check_link(parent, name, dir)?;
+            if !self.io(link_matches(parent, name, &self.io(file_identity(dir))?))? {
+                return Err(Error::Drift);
+            }
             parent = dir;
         }
         Ok(())
@@ -426,19 +496,18 @@ impl Profiles {
     fn walk(
         &self,
         nodes: &mut Vec<(CString, File)>,
-        start: Instant,
-        entries: &mut usize,
+        budget: &mut RemovalBudget,
     ) -> Result<(), Error> {
         let mut stream = self.io(Entries::open(&nodes.last().ok_or(Error::Drift)?.1))?;
         loop {
-            if start.elapsed() >= Duration::from_secs(30) {
+            if budget.started.elapsed() >= Duration::from_secs(30) {
                 return Err(Error::TooLarge);
             }
             let Some(name) = self.io(stream.next())? else {
                 break;
             };
-            *entries += 1;
-            if *entries > 100_000 {
+            budget.entries += 1;
+            if budget.entries > 100_000 {
                 return Err(Error::TooLarge);
             }
             self.verify_chain(nodes)?;
@@ -455,13 +524,13 @@ impl Profiles {
                     return Err(Error::Drift);
                 }
                 nodes.push((name, child));
-                self.walk(nodes, start, entries)?;
+                self.walk(nodes, budget)?;
             } else {
                 // Unlink the leaf itself. Hardlinks, symlinks and special files need no content IO.
                 if self.io(stat_at(dir, &name))?.as_ref().map(identity) != Some(identity(&stat)) {
                     return Err(Error::Drift);
                 }
-                if start.elapsed() >= Duration::from_secs(30) {
+                if budget.started.elapsed() >= Duration::from_secs(30) {
                     return Err(Error::TooLarge);
                 }
                 self.io(unlink_at(dir, &name, false))?;
@@ -475,11 +544,11 @@ impl Profiles {
             }
         });
         self.verify_chain(nodes)?;
-        if start.elapsed() >= Duration::from_secs(30) {
+        if budget.started.elapsed() >= Duration::from_secs(30) {
             return Err(Error::TooLarge);
         }
         let (name, _dir) = nodes.pop().ok_or(Error::Drift)?;
-        let parent = nodes.last().map_or(&self.dir, |(_, dir)| dir);
+        let parent = nodes.last().map_or(self.parent, |(_, dir)| dir);
         self.io(unlink_at(parent, &name, true))?;
         self.io(parent.sync_all())
     }
