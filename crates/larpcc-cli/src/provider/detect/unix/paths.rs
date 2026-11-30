@@ -156,6 +156,13 @@ impl Exclusions {
         self.allows(path) && !self.denied_child(path, parent)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn allows_probe_dir(&self, path: &Path, parent: &File) -> bool {
+        let workspace = comparable(&normalize(path));
+        self.allows_child(path, Some(parent))
+            && !self.roots.iter().any(|root| root.starts_with(&workspace))
+    }
+
     pub(super) fn denied_child(&self, path: &Path, parent: Option<&File>) -> bool {
         matches_edge(&self.edges, path, parent).unwrap_or(true)
     }

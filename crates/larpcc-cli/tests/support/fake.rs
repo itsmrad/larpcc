@@ -226,14 +226,28 @@ fn version_mode(mode: &str) -> io::Result<u32> {
             )
         })
         .collect();
+    let mut resolved = serde_json::Map::new();
+    for key in ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "TMPDIR"] {
+        if let Some(path) = std::env::var_os(key) {
+            resolved.insert(
+                key.into(),
+                std::fs::canonicalize(path)?
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+            );
+        }
+    }
     let record = serde_json::json!({
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
         "pid": std::process::id(),
         "cwd": std::env::current_dir()?.to_string_lossy(),
         "stdin_eof": stdin_eof,
         "env": env,
+        "resolved_env": resolved,
     });
-    let exe = std::env::current_exe()?;
+    // The probe executes an anonymous image. Its checked spelling is argv[0].
+    let exe = std::path::PathBuf::from(std::env::args_os().next().unwrap());
     std::fs::write(
         exe.with_extension(format!("probe-{mode}")),
         serde_json::to_vec(&record)?,

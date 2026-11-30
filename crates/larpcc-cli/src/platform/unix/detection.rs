@@ -27,6 +27,24 @@ pub(crate) fn check_directory(path: &Path, file: &File) -> Result<(), Error> {
     check_trust(path, file, &meta, Ancestry::ProviderExecutable)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn strict_directory_identity(
+    path: &Path,
+    file: &File,
+    private: bool,
+) -> Result<super::FileIdentity, Error> {
+    let meta = file
+        .metadata()
+        .map_err(|e| super::io_error("inspect", path, e))?;
+    if private {
+        super::managed(path, &meta, super::ObjectKind::Directory)?;
+        acl_file(file, path)?;
+    } else {
+        check_trust(path, file, &meta, Ancestry::Strict)?;
+    }
+    Ok(identity(&meta))
+}
+
 fn check_trust(
     path: &Path,
     file: &File,
