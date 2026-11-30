@@ -23,6 +23,7 @@ pub(crate) enum Operation {
     Login,
     Status,
     Logout,
+    Usage,
 }
 impl Operation {
     fn label(self) -> &'static str {
@@ -31,6 +32,7 @@ impl Operation {
             Self::Login => "login",
             Self::Status => "status",
             Self::Logout => "logout",
+            Self::Usage => "usage",
         }
     }
 }
@@ -87,6 +89,47 @@ pub(crate) struct AuthGuard {
 fn candidate(row: &ArtifactRow, op: Operation) -> bool {
     row.operation == op && row.os == std::env::consts::OS && row.arch == std::env::consts::ARCH
 }
+#[cfg(all(unix, feature = "synthetic-launch"))]
+thread_local! {
+    static SYNTHETIC_USAGE_ROWS: std::cell::Cell<Option<&'static [ArtifactRow]>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(unix, feature = "synthetic-launch"))]
+#[allow(dead_code)] // Only the synthetic driver installs fixture rows.
+pub(crate) fn synthetic_usage_rows(rows: Vec<ArtifactRow>) {
+    SYNTHETIC_USAGE_ROWS.set(Some(rows.leak()));
+}
+
+pub(crate) fn usage_rows() -> &'static [ArtifactRow] {
+    #[cfg(all(unix, feature = "synthetic-launch"))]
+    if let Some(rows) = SYNTHETIC_USAGE_ROWS.get() {
+        return rows;
+    }
+    ROWS
+}
+
+pub(crate) fn usage_qualified() -> bool {
+    cfg!(unix)
+        && usage_rows()
+            .iter()
+            .any(|row| candidate(row, Operation::Usage))
+}
+
+#[cfg(unix)]
+pub(crate) fn usage_argv(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Codex => &["app-server"],
+        Provider::Claude => &[
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    }
+}
+
 pub(crate) fn invoke(
     op: Operation,
     name: &ProfileName,
@@ -166,6 +209,14 @@ fn invoke_with(
     if let Some(guard) = &guard {
         revalidate_guard(registry.root(), admitted.snapshot.target.profile.id, guard)?;
     }
+    #[cfg(unix)]
+    let admitted = {
+        let mut admitted = admitted;
+        if admitted.row.operation == Operation::Run && admitted.row.provider == Provider::Claude {
+            crate::registry::usage::data::hook::attach_to_launch(&registry, &mut admitted)?;
+        }
+        admitted
+    };
     dispatch(admitted, guard)
 }
 pub(crate) fn admit<'a>(
@@ -236,6 +287,10 @@ pub(crate) fn admit<'a>(
             label: "argument syntax",
         });
     }
+    #[cfg(unix)]
+    if op == Operation::Usage && (!row.paths.is_empty() || row.argv != usage_argv(row.provider)) {
+        return Err(Error::ArtifactInvalid);
+    }
     let native_held = native_paths(t, row)?;
     let plan = LaunchPlan {
         executable: t.resolved_executable.clone(),
@@ -300,22 +355,28 @@ fn native_paths(t: &LaunchTarget, row: &ArtifactRow) -> Result<Vec<CheckedObject
 pub(crate) fn checked_artifact(path: &Path, root: &Path) -> Result<CheckedArtifact, Error> {
     checked_artifact_with(path, root, |_| {})
 }
-fn checked_artifact_with(
+pub(crate) fn checked_artifact_with(
     path: &Path,
     root: &Path,
     before_read: impl FnOnce(&File),
 ) -> Result<CheckedArtifact, Error> {
-    let (file, identity) = platform::open_artifact(path, root)?;
+    checked_artifact_from(|| platform::open_artifact(path, root), before_read, || true)
+}
+pub(crate) fn checked_artifact_from(
+    mut open: impl FnMut() -> Result<(File, crate::platform::FileIdentity), Error>,
+    before_read: impl FnOnce(&File),
+    within_budget: impl Fn() -> bool,
+) -> Result<CheckedArtifact, Error> {
+    let (file, identity) = open()?;
     let before = file.metadata().map_err(|_| Error::ArtifactInvalid)?;
     let size = before.len();
     if size > MAX_BYTES {
         return Err(Error::ArtifactInvalid);
     }
     before_read(&file);
-    let sha256 = digest(&file, size)?;
+    let sha256 = digest(&file, size, within_budget)?;
     let after = file.metadata().map_err(|_| Error::ArtifactInvalid)?;
-    let (verified, current) =
-        platform::open_artifact(path, root).map_err(|_| Error::ArtifactInvalid)?;
+    let (verified, current) = open().map_err(|_| Error::ArtifactInvalid)?;
     let current_size = verified
         .metadata()
         .map_err(|_| Error::ArtifactInvalid)?
@@ -335,7 +396,7 @@ fn checked_artifact_with(
         sha256,
     })
 }
-fn digest(mut file: &File, size: u64) -> Result<[u8; 32], Error> {
+fn digest(mut file: &File, size: u64, within_budget: impl Fn() -> bool) -> Result<[u8; 32], Error> {
     if size > MAX_BYTES {
         return Err(Error::ArtifactInvalid);
     }
@@ -343,6 +404,9 @@ fn digest(mut file: &File, size: u64) -> Result<[u8; 32], Error> {
     let mut remaining = size;
     let mut buffer = [0u8; 64 * 1024];
     while remaining != 0 {
+        if !within_budget() {
+            return Err(Error::ArtifactInvalid);
+        }
         let length = buffer.len().min(remaining as usize);
         let count = file
             .read(&mut buffer[..length])
@@ -457,7 +521,7 @@ pub(crate) fn acquire_auth_guard(root: &Path, id: ProfileId) -> Result<AuthGuard
         _held: held,
     })
 }
-fn revalidate_guard(root: &Path, id: ProfileId, guard: &AuthGuard) -> Result<(), Error> {
+pub(crate) fn revalidate_guard(root: &Path, id: ProfileId, guard: &AuthGuard) -> Result<(), Error> {
     let path = root.join("auth-locks").join(format!("{id}.lock"));
     let current = platform::open_auth_lock(&path).map_err(|_| Error::AdmissionChanged)?;
     let owned = platform::verify_opened(
@@ -784,7 +848,7 @@ mod tests {
         ));
         file.seek(SeekFrom::Start(0)).unwrap();
         assert!(matches!(
-            digest(&file, MAX_BYTES + 1),
+            digest(&file, MAX_BYTES + 1, || true),
             Err(Error::ArtifactInvalid)
         ));
         assert_eq!(file.stream_position().unwrap(), 0);
@@ -919,7 +983,7 @@ mod tests {
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(0)).unwrap();
         assert_eq!(
-            digest(&file, 3)
+            digest(&file, 3, || true)
                 .unwrap()
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -927,6 +991,9 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         file.seek(SeekFrom::Start(0)).unwrap();
-        assert!(matches!(digest(&file, 4), Err(Error::ArtifactInvalid)));
+        assert!(matches!(
+            digest(&file, 4, || true),
+            Err(Error::ArtifactInvalid)
+        ));
     }
 }

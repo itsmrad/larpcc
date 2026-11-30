@@ -473,6 +473,124 @@
       ],
       "additionalProperties": false
     },
+    "account_email": {
+      "type": "string",
+      "pattern": "^[!-?A-~]{1,64}@[!-?A-~]{1,253}$"
+    },
+    "account_plan": {
+      "type": "string",
+      "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$"
+    },
+    "account": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "signed_in"
+            },
+            "email": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/account_email"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/account_plan"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "email",
+            "plan"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "enum": [
+                "signed_out",
+                "unknown",
+                "not_qualified",
+                "unavailable"
+              ]
+            },
+            "email": {
+              "type": "null"
+            },
+            "plan": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "state",
+            "email",
+            "plan"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "account_status": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/profile"
+        },
+        "provider_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._+-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "account": {
+          "$ref": "#/$defs/account"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/usage_profile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stage 11 widening: the selected profile's LOCAL usage row from the same reader as `usage PROFILE --local`, or null. Never LIVE."
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "profile",
+        "provider_version",
+        "account",
+        "usage",
+        "diagnostics"
+      ],
+      "additionalProperties": false
+    },
     "error": {
       "type": "object",
       "properties": {
@@ -504,7 +622,10 @@
             "remote_timeout",
             "remote_output",
             "remote_outcome_unknown",
-            "catalog_unavailable"
+            "catalog_unavailable",
+            "live_disabled",
+            "statusline_exists",
+            "statusline_unverifiable"
           ]
         },
         "message": {
@@ -667,6 +788,914 @@
         "profile_id",
         "name",
         "warnings"
+      ],
+      "additionalProperties": false
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$",
+      "description": "RFC 3339 UTC, whole seconds, Z suffix. Stage 11 usage envelopes only."
+    },
+    "percent": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Percent 0-100, at most one decimal place (semantic check)."
+    },
+    "usage_reason": {
+      "enum": [
+        "not_captured",
+        "not_reported",
+        "unsupported",
+        "unverified_version",
+        "reset_since_capture",
+        "reset_time_unknown",
+        "capture_not_installed",
+        "invalid_record",
+        "live_disabled",
+        "sign_in_again",
+        "live_unavailable"
+      ],
+      "description": "Why a window value is null. See docs/stages/11-usage.md."
+    },
+    "pace": {
+      "type": "object",
+      "properties": {
+        "elapsed_percent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "reserve_percent": {
+          "type": "number",
+          "minimum": -100,
+          "maximum": 100
+        },
+        "runs_out_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lasts_until_reset": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "elapsed_percent",
+        "reserve_percent",
+        "runs_out_at",
+        "lasts_until_reset"
+      ],
+      "additionalProperties": false,
+      "description": "Derived at T=captured_at with E=clamp((W-(R-T))/W,0,1); see 11-usage.md pace rules."
+    },
+    "usage_window": {
+      "type": "object",
+      "properties": {
+        "used_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "captured_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 31622400
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/usage_reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/pace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "used_percent",
+        "resets_at",
+        "captured_at",
+        "window_seconds",
+        "reason",
+        "pace"
+      ],
+      "additionalProperties": false,
+      "description": "reason is null exactly when used_percent and resets_at are both non-null; captured_at is this window's own observation time (non-null exactly when used_percent is) and is the pace T."
+    },
+    "usage_extra_label": {
+      "type": "string",
+      "pattern": "^(?:(?:Codex|Other limit [1-9][0-9]{0,2}|Opus|Sonnet|OAuth apps)(?: (?:5h|daily|weekly|monthly|annual|[1-9][0-9]{0,6}m|secondary))?|(?=[A-Za-z0-9 .-]{0,23}[A-Za-z0-9.-][A-Za-z0-9 .-]* weekly$)[A-Za-z0-9 .-]{1,24} weekly)(?![\\s\\S])",
+      "description": "Fixed labels or a sanitized LIVE Claude model display name followed by weekly. Raw bucket identifiers are omitted."
+    },
+    "usage_extra_window": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/usage_extra_label"
+        },
+        "used_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "captured_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window_seconds": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31622400
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/usage_reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/pace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "used_percent",
+        "resets_at",
+        "captured_at",
+        "window_seconds",
+        "reason",
+        "pace"
+      ],
+      "additionalProperties": false,
+      "description": "pace is null when window_seconds is null."
+    },
+    "reset_credits": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "available",
+            "none",
+            "not_recorded",
+            "unsupported"
+          ]
+        },
+        "count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expires_state": {
+          "enum": [
+            "recorded",
+            "none",
+            "not_recorded",
+            "unsupported"
+          ]
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "count",
+        "expires_state",
+        "expires_at"
+      ],
+      "additionalProperties": false,
+      "description": "Tri-state, never absent: available=count>=1, none=count 0, not_recorded/unsupported=count null."
+    },
+    "plan_label": {
+      "type": "string",
+      "pattern": "^(?=.{1,32}$)[A-Za-z0-9](?:[A-Za-z0-9._+/()-]| (?=[A-Za-z0-9._+/()-]))*$",
+      "description": "User-entered display label, or a client-recorded plan value; never read from tokens or credential files."
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/plan_label"
+        },
+        "source": {
+          "enum": [
+            "user",
+            "client_local",
+            "live_endpoint"
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "user = the user-entered plan_label (always wins); client_local = plan_type from the LOCAL Codex rollout record (D29); live_endpoint = planType from the Codex official-client LIVE snapshot (existing wire spelling). Provider plans are never stored; never from tokens or credential files."
+    },
+    "client_version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}$"
+    },
+    "usage_profile": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "mode": {
+          "enum": [
+            "local",
+            "live"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "codex_session_log",
+                "claude_statusline",
+                "live_endpoint"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "captured_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "client_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/client_version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/plan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windows": {
+          "type": "object",
+          "properties": {
+            "five_hour": {
+              "$ref": "#/$defs/usage_window"
+            },
+            "weekly": {
+              "$ref": "#/$defs/usage_window"
+            },
+            "extra": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "$ref": "#/$defs/usage_extra_window"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "five_hour",
+            "weekly",
+            "extra"
+          ],
+          "additionalProperties": false
+        },
+        "reset_credits": {
+          "$ref": "#/$defs/reset_credits"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "profile_id",
+        "name",
+        "provider",
+        "mode",
+        "source",
+        "captured_at",
+        "client_version",
+        "plan",
+        "windows",
+        "reset_credits",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "description": "One profile row of `usage`. No tokens, account IDs, emails, spend, cost or token counts."
+    },
+    "usage_settings_profile": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "mode": {
+          "enum": [
+            "inherit",
+            "local",
+            "live"
+          ]
+        },
+        "plan_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/plan_label"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "claude_statusline": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "profile_id",
+        "name",
+        "provider",
+        "mode",
+        "plan_label",
+        "claude_statusline"
+      ],
+      "additionalProperties": false,
+      "description": "claude_statusline is the opt-in capture switch for Claude profiles; null for Codex."
+    },
+    "usage_settings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "local",
+            "live"
+          ]
+        },
+        "live": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "enum": [
+                "off",
+                "on",
+                "needs_acknowledgement"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "acknowledged_warning": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "current_warning": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "verified": {
+              "const": false
+            }
+          },
+          "required": [
+            "state",
+            "enabled",
+            "acknowledged_warning",
+            "current_warning",
+            "verified"
+          ],
+          "additionalProperties": false
+        },
+        "refresh_interval_seconds": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 300,
+              "maximum": 86400
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_settings_profile"
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "live",
+        "refresh_interval_seconds",
+        "profiles"
+      ],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "description": "Stage 08 bound-executable evidence. Read-only; nothing executed; no profile or account data.",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "path": {
+          "type": "string"
+        },
+        "resolved_path": {
+          "type": "string"
+        },
+        "identity": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "unix"
+                },
+                "dev": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                },
+                "ino": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                }
+              },
+              "required": [
+                "kind",
+                "dev",
+                "ino"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "windows"
+                },
+                "volume": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})$"
+                },
+                "file_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{32}$"
+                }
+              },
+              "required": [
+                "kind",
+                "volume",
+                "file_id"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "owner_uid": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,9})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-7]{4}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "cdhash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40,64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "os": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]{1,32}$"
+        },
+        "arch": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]{1,32}$"
+        }
+      },
+      "required": [
+        "provider",
+        "path",
+        "resolved_path",
+        "identity",
+        "owner_uid",
+        "mode",
+        "size",
+        "sha256",
+        "cdhash",
+        "os",
+        "arch"
+      ],
+      "additionalProperties": false
+    },
+    "detected_executable": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "path": {
+          "type": "string"
+        },
+        "resolved_path": {
+          "type": "string"
+        },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unix"
+            },
+            "dev": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            "ino": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            }
+          },
+          "required": [
+            "kind",
+            "dev",
+            "ino"
+          ],
+          "additionalProperties": false
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "install_kind": {
+          "enum": [
+            "native",
+            "homebrew",
+            "npm",
+            "bun",
+            "unknown"
+          ]
+        },
+        "bindable": {
+          "type": "boolean"
+        },
+        "bind_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qualified": {
+          "type": "boolean"
+        },
+        "bound": {
+          "type": "boolean"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cdhash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40,64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "anyOf": [
+            {
+              "const": "unapproved"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version_diagnostic": {
+          "enum": [
+            "version_unapproved",
+            "version_probe_unavailable"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "path",
+        "resolved_path",
+        "identity",
+        "size",
+        "install_kind",
+        "bindable",
+        "bind_reason",
+        "qualified",
+        "bound",
+        "sha256",
+        "cdhash",
+        "version",
+        "version_diagnostic"
+      ],
+      "additionalProperties": false
+    },
+    "detected_desktop_app": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "path": {
+          "type": "string"
+        },
+        "resolved_path": {
+          "type": "string"
+        },
+        "bundle_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code_requirement": {
+          "enum": [
+            "passed",
+            "failed",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "path",
+        "resolved_path",
+        "bundle_id",
+        "version",
+        "code_requirement"
+      ],
+      "additionalProperties": false
+    },
+    "provider_detection": {
+      "type": "object",
+      "properties": {
+        "executables": {
+          "type": "array",
+          "maxItems": 48,
+          "items": {
+            "$ref": "#/$defs/detected_executable"
+          }
+        },
+        "desktop_apps": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/detected_desktop_app"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "maxItems": 48,
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "$ref": "#/$defs/provider"
+              },
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "const": "inside provider home"
+              }
+            },
+            "required": [
+              "provider",
+              "path",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "limited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "executables",
+        "desktop_apps",
+        "skipped",
+        "limited"
       ],
       "additionalProperties": false
     }
@@ -841,6 +1870,64 @@
             "bindings"
           ],
           "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "provider.evidence"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/evidence"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "provider.detect"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "data": {
+          "$ref": "#/$defs/provider_detection"
         }
       },
       "required": [
@@ -1049,6 +2136,35 @@
         },
         "data": {
           "$ref": "#/$defs/status"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "status.account"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "data": {
+          "$ref": "#/$defs/account_status"
         }
       },
       "required": [
@@ -2391,16 +3507,295 @@
           "const": 1
         },
         "command": {
+          "const": "usage"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "requested_mode": {
+              "enum": [
+                "settings",
+                "local",
+                "live"
+              ]
+            },
+            "generated_at": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "profiles": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/usage_profile"
+              }
+            }
+          },
+          "required": [
+            "requested_mode",
+            "generated_at",
+            "profiles"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "settings.usage"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/usage_settings"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "settings.usage.live"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "settings.usage.mode"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "settings.usage.interval"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "settings.usage.claude-statusline"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "profile.plan-label"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
           "enum": [
             "profile.list",
             "profile.show",
             "alias.list",
             "provider.list",
+            "provider.evidence",
+            "provider.detect",
             "mcp.list",
             "mcp.matrix",
             "skills.list",
             "skills.matrix",
             "status",
+            "status.account",
             "doctor",
             "app.open",
             "help",
@@ -2441,7 +3836,14 @@
             "host.catalog.apply",
             "host.catalog.copy",
             "host.catalog.import",
-            "host.catalog.export"
+            "host.catalog.export",
+            "usage",
+            "settings.usage",
+            "settings.usage.live",
+            "settings.usage.mode",
+            "settings.usage.interval",
+            "settings.usage.claude-statusline",
+            "profile.plan-label"
           ]
         },
         "ok": {

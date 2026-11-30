@@ -47,6 +47,39 @@ pub(super) fn json_or_usage(is_json: bool, command: &str, code: &str, message: &
 }
 fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
     match error {
+        Error::UsagePlanLabel => ("usage", "Provide a valid plan label or --clear.", 2),
+        Error::UsageMode => ("usage", "Inherit requires --profile.", 2),
+        Error::UsageInterval => (
+            "usage",
+            "Refresh interval must be off or 300–86400 seconds.",
+            2,
+        ),
+        Error::UsageUnsupported => ("unsupported", "Only Claude supports statusLine capture.", 1),
+        Error::UsageRemoteUnsupported => (
+            "unsupported",
+            "This usage operation is unavailable on remote requests.",
+            2,
+        ),
+        Error::UsageConfirmation => (
+            "confirmation_required",
+            "Enabling LIVE usage requires --acknowledge-risk.",
+            2,
+        ),
+        Error::StatuslineExists => (
+            "statusline_exists",
+            "This profile already has its own statusLine; LarpCC will not replace it.",
+            1,
+        ),
+        Error::StatuslineUnverifiable => (
+            "statusline_unverifiable",
+            "LarpCC could not confirm that this profile has no statusLine.",
+            1,
+        ),
+        Error::LiveDisabled => (
+            "live_disabled",
+            "LIVE usage is off; enable it in settings first.",
+            1,
+        ),
         Error::InvalidVersionLabel => {
             ("usage", "Recorded version label is invalid or too long.", 2)
         }
@@ -62,6 +95,23 @@ fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
             1,
         ),
         Error::SkillNotFound => ("not_found", "Skill was not found.", 1),
+        Error::McpNotFound => ("not_found", "MCP server was not found.", 1),
+        Error::McpInvalid => ("usage", "MCP definition input is invalid.", 2),
+        Error::SecretLiteral => (
+            "secret_literal",
+            "Literal values are refused; use references only.",
+            1,
+        ),
+        Error::SecretReference => (
+            "secret_reference",
+            "A reference is missing, invalid or unsupported.",
+            1,
+        ),
+        Error::Unsupported => (
+            "unsupported",
+            "This MCP transport or adapter is unsupported.",
+            1,
+        ),
         Error::AliasNotFound => ("not_found", "Alias was not found.", 1),
         Error::AliasInvalid => (
             "drift",
@@ -97,6 +147,7 @@ fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
         Error::NewerSchema { .. } => ("newer_schema", "Registry schema is unsupported.", 1),
         Error::Corrupt { .. } => ("corrupt", "Registry metadata is invalid.", 1),
         Error::InvalidExecutable { .. } => ("unsafe_path", "Provider executable is invalid.", 1),
+        Error::Unbound { .. } => ("not_found", "Provider is not bound.", 1),
         Error::Exhausted => ("exhausted", "Registry counters are exhausted.", 1),
         _ => (
             "unsafe_path",
@@ -105,41 +156,73 @@ fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
         ),
     }
 }
-fn failure(command: &str, error: Error) -> ExitCode {
+pub(super) fn failure(command: &str, error: Error) -> ExitCode {
+    if command == "status.account" && matches!(error, Error::AuthBusy) {
+        return json_error(
+            command,
+            "busy",
+            "Profile authentication operation is busy.",
+            1,
+        );
+    }
     let (code, message, exit) = failure_details(error);
     json_error(command, code, message, exit)
 }
 fn receipt(entry: &crate::registry::ProfileEntry) -> Value {
     json!({"changed":true,"profile_id":entry.profile.id.to_string(),"name":entry.profile.name,"warnings":[]})
 }
-pub(super) fn execute_json(action: CcAction, expected: Option<u64>) -> ExitCode {
+pub(super) fn execute_json(
+    action: CcAction,
+    expected: Option<u64>,
+    read_clock: i64,
+    remote: bool,
+) -> ExitCode {
     let command = match &action {
+        CcAction::Usage(_) => "usage",
+        CcAction::Settings { command } => command.discriminator(),
         CcAction::App {
             command: AppCommand::Bind { .. },
         } => "app.bind",
         CcAction::App { .. } => "app.open",
         CcAction::Skills { command } => command.action().command(),
+        CcAction::Mcp { command } => command.command(),
         CcAction::Alias { command } => command.command(),
         CcAction::Run { .. } => "run",
         CcAction::Login { .. } => "login",
         CcAction::Logout { .. } => "logout",
-        CcAction::Status { .. } => "status",
+        CcAction::Status { .. } => unreachable!(),
         CcAction::Provider {
             command: ProviderAction::List,
         } => "provider.list",
+        CcAction::Provider {
+            command: ProviderAction::Evidence { .. },
+        } => "provider.evidence",
+        CcAction::Provider {
+            command: ProviderAction::Detect { .. },
+        } => "provider.detect",
+        CcAction::Doctor { .. } => "doctor",
         CcAction::Provider { .. } => "provider.bind",
         CcAction::Profile { command } => match command {
+            ProfileAction::PlanLabel(_) => "profile.plan-label",
             ProfileAction::Add { .. } => "profile.add",
             ProfileAction::List => "profile.list",
             ProfileAction::Show { .. } => "profile.show",
             ProfileAction::Rename { .. } => "profile.rename",
             ProfileAction::Forget { .. } => "profile.forget",
             ProfileAction::Surface { .. } => "profile.surface",
+            ProfileAction::Delete { .. } => "profile.delete",
+            ProfileAction::Recover { .. } => "profile.recover",
+            ProfileAction::Migrate => "profile.migrate",
         },
     };
     if matches!(
         action,
-        CcAction::Run { .. } | CcAction::Login { .. } | CcAction::Logout { .. }
+        CcAction::Run { .. }
+            | CcAction::Login { .. }
+            | CcAction::Logout { .. }
+            | CcAction::Profile {
+                command: ProfileAction::Delete { logout: true, .. }
+            }
     ) {
         return json_error(
             command,
@@ -152,6 +235,8 @@ pub(super) fn execute_json(action: CcAction, expected: Option<u64>) -> ExitCode 
         action,
         CcAction::Profile {
             command: ProfileAction::Forget { yes: false, .. }
+                | ProfileAction::Delete { yes: false, .. }
+                | ProfileAction::Recover { yes: false, .. }
         }
     ) {
         return json_error(command, "usage", "This operation requires --yes.", 2);
@@ -166,24 +251,43 @@ pub(super) fn execute_json(action: CcAction, expected: Option<u64>) -> ExitCode 
     {
         return failure(command, e);
     }
+    if matches!(
+        action,
+        CcAction::App {
+            command: AppCommand::Open { .. }
+        }
+    ) && let Err(e) = crate::desktop::open_preflight()
+    {
+        return failure(command, e);
+    }
     let r = match Registry::locate() {
         Ok(r) => r.expecting(expected),
         Err(e) => return failure(command, e),
     };
     let result = match action {
+        CcAction::Usage(args) => args.execute(&r, read_clock, remote),
+        CcAction::Settings { command } => command.execute(&r, remote),
         CcAction::App {command:AppCommand::Bind {provider,path,recorded_version,replace}} => r.bind_desktop(provider,path,recorded_version,replace).map(|changed| json!({"changed":changed,"profile_id":null,"name":null,"warnings":[]})),
         CcAction::App {command:AppCommand::Open {name}} => r.open_desktop(&name,true).map(|receipt| json!({"profile_id":receipt.profile_id.to_string(),"provider":receipt.provider,"surface":receipt.surface,"outcome":receipt.outcome,"native_auth":receipt.native_auth})),
         CcAction::Skills {command} => r.skills(command.into_action()),
+        CcAction::Mcp {command} => r.mcp(command.into_action()),
         CcAction::Alias {command} => command.execute(&r),
-        CcAction::Status {name} => r.metadata_json(command,Some(&name)),
+        CcAction::Status { .. } => unreachable!(),
         CcAction::Provider {command:ProviderAction::List} => r.metadata_json(command,None),
+        CcAction::Provider {command:ProviderAction::Evidence {provider}} => crate::provider::evidence::collect(&r,provider).map(|e| e.json()),
+        CcAction::Provider {command:ProviderAction::Detect {provider}} => crate::provider::detect::collect(&r,provider),
+        CcAction::Doctor {profile,detect_versions} => super::doctor::data(&r,profile.as_ref(),detect_versions),
         CcAction::Provider {command:ProviderAction::Bind {provider,executable,replace}} => r.bind(provider,executable,replace).map(|outcome| json!({"changed":outcome != crate::registry::BindOutcome::Unchanged,"profile_id":null,"name":null,"warnings":[]})),
         CcAction::Profile {command: action} => match action {
+            ProfileAction::PlanLabel(args) => args.execute(&r),
             ProfileAction::List => r.metadata_json(command,None),
             ProfileAction::Show {name} => r.metadata_json(command,Some(&name)),
             ProfileAction::Add {name,provider} => r.add(name,provider).map(|e| receipt(&e)),
             ProfileAction::Rename {name,new_name} => r.rename(&name,new_name).map(|e| receipt(&e)),
             ProfileAction::Forget {name,..} => r.forget(&name).map(|e| receipt(&e)),
+            ProfileAction::Delete {name,..} => r.delete_profile(name.clone(),false).map(|id| json!({"changed":true,"profile_id":id.to_string(),"name":name,"warnings":[{"code":"keychain_retained","message":super::KEYCHAIN_RETAINED}]})),
+            ProfileAction::Recover {name,..} => r.delete_profile(name.clone(),true).map(|id| json!({"changed":true,"profile_id":id.to_string(),"name":name,"warnings":[]})),
+            ProfileAction::Migrate => r.migrate_profiles().map(|changed| json!({"changed":changed,"profile_id":null,"name":null,"warnings":[]})),
             ProfileAction::Surface {name,surface,enabled} => r.surface(name,if surface=="cli" {crate::registry::Surface::Cli}else{crate::registry::Surface::Desktop},enabled=="on").map(|(e,changed)| { let mut data=receipt(&e); data["changed"]=json!(changed); data }),
         },
         _ => unreachable!("native operations refused above"),

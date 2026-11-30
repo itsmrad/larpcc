@@ -1,3 +1,5 @@
+#[path = "../../src/account/mod.rs"]
+mod account;
 #[path = "../../src/aliases.rs"]
 #[allow(dead_code)]
 mod aliases;
@@ -54,6 +56,9 @@ enum Action {
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     platform::pin_startup_image();
+    if let Some(spec) = std::env::var_os("LARPCC_SYNTHETIC_VERSION_DESCRIPTORS") {
+        provider::version::synthetic_descriptors(invented_descriptors(&spec.to_string_lossy()));
+    }
     let mut args = std::env::args_os();
     let runner = format!("larpcc-synthetic{}", std::env::consts::EXE_SUFFIX);
     if args
@@ -72,6 +77,26 @@ fn main() -> std::process::ExitCode {
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("stage3")) {
         return stage3();
+    }
+    #[cfg(unix)]
+    if let Some(digest) = std::env::var("LARPCC_STAGE11_FAKE_DIGEST")
+        .ok()
+        .and_then(|value| invented_digest(&value))
+    {
+        use launch::admission::{Operation, synthetic_usage_rows};
+        use registry::Provider;
+        synthetic_usage_rows(
+            [Provider::Codex, Provider::Claude]
+                .into_iter()
+                .map(|provider| invented_row(provider, Operation::Usage, digest))
+                .collect(),
+        );
+    }
+    if let Some(digest) = std::env::var("LARPCC_STAGE14_FAKE_DIGEST")
+        .ok()
+        .and_then(|value| invented_digest(&value))
+    {
+        return cli::run_with_status_rows(&[account::synthetic_row(digest)]);
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("cc"))
         && std::env::args_os().nth(2).as_deref() != Some(std::ffi::OsStr::new("run"))
@@ -240,6 +265,31 @@ fn stage3() -> std::process::ExitCode {
     }
 }
 
+// Stage 08 invented descriptors: `provider|sha256|argv|prefix|suffix`, `;`-separated.
+// Leaked once per test process; the shipped table stays empty.
+fn invented_descriptors(spec: &str) -> Vec<provider::version::VersionDescriptor> {
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+    spec.split(';')
+        .map(|entry| {
+            let fields: Vec<_> = entry.split('|').collect();
+            assert_eq!(fields.len(), 5, "invented descriptor fields");
+            let provider: registry::Provider = fields[0].parse().unwrap();
+            let argv: &'static [&'static str] = Box::leak(vec![leak(fields[2])].into_boxed_slice());
+            provider::version::VersionDescriptor {
+                provider,
+                os: std::env::consts::OS,
+                arch: std::env::consts::ARCH,
+                sha256: invented_digest(fields[1]).expect("invented digest"),
+                argv,
+                home_env: provider::version::home_env(provider),
+                prefix: leak(fields[3]),
+                suffix: leak(fields[4]),
+                evidence: "synthetic fixture only",
+            }
+        })
+        .collect()
+}
+
 fn invented_digest(value: &str) -> Option<[u8; 32]> {
     if value.len() != 64 || !value.is_ascii() {
         return None;
@@ -273,6 +323,10 @@ fn invented_row(
             Operation::Login => &["invented-login"],
             Operation::Status => &["invented-status"],
             Operation::Logout => &["invented-logout"],
+            #[cfg(unix)]
+            Operation::Usage => launch::admission::usage_argv(provider),
+            #[cfg(windows)]
+            Operation::Usage => unreachable!(),
         },
         denied_env: &["LARPCC_SYNTHETIC_DENY_*"],
         paths: &[],

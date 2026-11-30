@@ -211,7 +211,227 @@ fn run() -> io::Result<u32> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0))
 }
+// Stage 08 version modes. The probe env is clean, so the mode comes from the invented
+// descriptor's exact argv. The record is written next to this executable, outside the
+// probe home, so tests can assert the child env and that cleanup removed the home.
+fn version_mode(mode: &str) -> io::Result<u32> {
+    use std::io::Read;
+    let mut stdin = [0u8; 1];
+    let stdin_eof = matches!(io::stdin().read(&mut stdin), Ok(0));
+    let env: serde_json::Map<_, _> = std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                serde_json::Value::String(v.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    let record = serde_json::json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "pid": std::process::id(),
+        "cwd": std::env::current_dir()?.to_string_lossy(),
+        "stdin_eof": stdin_eof,
+        "env": env,
+    });
+    let exe = std::env::current_exe()?;
+    std::fs::write(
+        exe.with_extension(format!("probe-{mode}")),
+        serde_json::to_vec(&record)?,
+    )?;
+    // Leave state in both throwaway homes so cleanup has to remove real trees.
+    for key in ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+        if let Some(home) = std::env::var_os(key) {
+            let dir = std::path::Path::new(&home).join("written").join("nested");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("state"), b"synthetic probe state\n")?;
+        }
+    }
+    let line = b"invented-cli 1.2.3 (fixture)\n";
+    let mut out = io::stdout().lock();
+    match mode {
+        "ok" => out.write_all(line)?,
+        "stderr" => {
+            out.write_all(line)?;
+            io::stderr().write_all(b"noise\n")?;
+        }
+        "nonzero" => {
+            out.write_all(line)?;
+            return Ok(3);
+        }
+        "oversize" => out.write_all(&[b'x'; 8192])?,
+        // Both streams near the combined cap at once (2 x 2100 > 4096).
+        "split" => {
+            out.write_all(&[b'x'; 2100])?;
+            io::stderr().write_all(&[b'x'; 2100])?;
+        }
+        "grammar" => out.write_all(b"invented-cli 1.2 (fixture)\n")?,
+        "lines" => {
+            out.write_all(line)?;
+            out.write_all(b"second\n")?;
+        }
+        "sleep" => std::thread::sleep(std::time::Duration::from_secs(30)),
+        #[cfg(unix)]
+        "stuck" => {
+            use std::os::unix::fs::PermissionsExt;
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            let stuck = home.join("stuck");
+            std::fs::create_dir(&stuck)?;
+            std::fs::write(stuck.join("file"), b"x")?;
+            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500))?;
+            out.write_all(line)?;
+        }
+        _ => return Err(io::Error::other("unknown synthetic version mode")),
+    }
+    out.flush()?;
+    Ok(0)
+}
+#[cfg(unix)]
+fn usage_mode(codex: bool) -> io::Result<()> {
+    use serde_json::{Value, json};
+    use std::{io::BufRead, path::PathBuf};
+
+    let home = if codex {
+        "CODEX_HOME"
+    } else {
+        "CLAUDE_CONFIG_DIR"
+    };
+    let other = if codex {
+        "CLAUDE_CONFIG_DIR"
+    } else {
+        "CODEX_HOME"
+    };
+    assert!(std::env::var_os(other).is_none());
+    assert!(std::env::var_os("OPENAI_API_KEY").is_none());
+    assert!(std::env::var_os("ANTHROPIC_API_KEY").is_none());
+    let home = PathBuf::from(std::env::var_os(home).unwrap());
+    std::fs::write(home.join("usage-child"), std::process::id().to_string())?;
+    let mode = std::fs::read_to_string(home.join("usage-scenario"))?;
+    let mut lines = io::stdin().lock().lines();
+    let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    let response = |id, value| {
+        if codex {
+            json!({"id":id, "result":value})
+        } else {
+            json!({"type":"control_response", "response":{
+                "request_id":format!("{id}"),"subtype":"success","response":value
+            }})
+        }
+    };
+    if codex {
+        assert_eq!(next()["method"], "initialize");
+    } else {
+        let frame = next();
+        assert_eq!(frame["type"], "control_request");
+        assert_eq!(frame["request"]["subtype"], "initialize");
+    }
+    println!("{}", response(1, json!({})));
+    if codex {
+        assert_eq!(next()["method"], "initialized");
+        assert_eq!(
+            next(),
+            json!({"id":2,"method":"account/rateLimits/read","params":null})
+        );
+    } else {
+        assert_eq!(
+            next(),
+            json!({"type":"control_request","request_id":"2",
+            "request":{"subtype":"get_usage","skip_behaviors":true}})
+        );
+    }
+    eprintln!("synthetic stderr must stay private");
+    match mode.as_str() {
+        "timeout" => std::thread::sleep(std::time::Duration::from_secs(30)),
+        "oversize" => io::stdout().write_all(&vec![b'x'; 1024 * 1024 + 1])?,
+        "unknown" => println!("{}", response(2, json!({"unexpected":true}))),
+        "signed-out" if codex => println!(
+            "{}",
+            json!({
+                "id":2,"error":{"code":-32603,"message":"Not signed in"}
+            })
+        ),
+        "signed-out" => println!(
+            "{}",
+            json!({"type":"control_response","response":{
+                "request_id":"2","subtype":"error","error":"Please run /login"
+            }})
+        ),
+        "fallback" => println!(
+            "{}",
+            response(
+                2,
+                json!({
+                    "rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":1440}},
+                    "rateLimitResetCredits":{"availableCount":0}
+                })
+            )
+        ),
+        "success" if codex => println!(
+            "{}",
+            response(
+                2,
+                json!({
+                    "rateLimits":{"primary":{"usedPercent":9,"windowDurationMins":300}},
+                    "rateLimitsByLimitId":{
+                        "codex":{"limitId":"codex","planType":"plus",
+                            "primary":{"usedPercent":10,"windowDurationMins":10080},
+                            "secondary":{"usedPercent":20,"windowDurationMins":300}},
+                        "ignored":{"primary":{"usedPercent":99,"windowDurationMins":500}}
+                    },
+                    "rateLimitResetCredits":{"availableCount":2}
+                })
+            )
+        ),
+        "success" | "credits" => {
+            let mut value = json!({"rate_limits_available":true,"rate_limits":{
+                "five_hour":{"utilization":21},
+                "seven_day":{"utilization":35},
+                "model_scoped":[{"display_name":"Fable 1.0-Pro","utilization":47},
+                    {"display_name":"Private@Name","utilization":70},
+                    {"display_name":"Missing","utilization":null}]
+            }});
+            if mode == "credits" {
+                value["rate_limit_reset_credits"] = json!({"available_count":1});
+            }
+            println!("{}", response(2, value));
+        }
+        _ => panic!("unrecognized synthetic usage scenario"),
+    }
+    io::stdout().flush()?;
+    // Keep the protocol open. A successful call must stop the client itself.
+    drop(lines);
+    let _ = io::stdin().lock().read_line(&mut String::new());
+    Ok(())
+}
+
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    match std::env::args().nth(1).as_deref() {
+        Some("app-server") => {
+            return if usage_mode(true).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Some("--print") => {
+            return if usage_mode(false).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        _ => {}
+    }
+    if let Some(mode) = std::env::args_os().nth(1).and_then(|a| {
+        a.to_str()?
+            .strip_prefix("invented-version-")
+            .map(str::to_owned)
+    }) {
+        return match version_mode(&mode) {
+            Ok(code) => std::process::exit(code as i32),
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     #[cfg(windows)]
     if std::env::var_os("LARPCC_FAKE_MODE").as_deref()
         == Some(std::ffi::OsStr::new("prepare-parent"))

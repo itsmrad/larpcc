@@ -1,14 +1,17 @@
 mod alias;
 pub(crate) use alias::AliasPin;
+mod delete;
 mod desktop;
 pub mod display;
 mod error;
 mod json;
+pub(crate) mod mcp;
 mod model;
 pub(crate) use model::parse_recorded_version;
 mod paths;
 mod skills;
 mod store;
+pub(crate) mod usage;
 #[allow(unused_imports)]
 pub use skills::SkillsAction;
 #[cfg(test)]
@@ -83,6 +86,19 @@ impl Registry {
             })
             .collect())
     }
+    /// One provider's stored executable under the revision-checked snapshot. Validates
+    /// and reads no executable, so another provider's binding is never touched.
+    pub(crate) fn binding_path(&self, provider: Provider) -> Result<Option<PathBuf>, Error> {
+        let _ancestors = crate::platform::anchor(self.root())?.ancestors;
+        let _fixed = store::fixed(self.root())?;
+        let (data, _lock) = store::snapshot(self.root(), self.expected)?;
+        self.observed.set(Some(data.revision));
+        Ok(data
+            .bindings
+            .iter()
+            .find(|b| b.provider == provider)
+            .map(|b| b.executable.clone()))
+    }
     pub fn bind(&self, p: Provider, exe: PathBuf, replace: bool) -> Result<BindOutcome, Error> {
         store::bind(self.root(), p, exe, replace, self.expected).map(|(outcome, revision)| {
             self.observed.set(Some(revision));
@@ -103,7 +119,13 @@ impl Registry {
         let _ancestors = crate::platform::anchor(self.root())?.ancestors;
         let mut held = store::fixed(self.root())?;
         held.extend(_ancestors);
-        let data = store::load(self.root())?;
+        // Direct admission normally reads without a lock. Recover Stage 11's
+        // journal under the lock before using the profile snapshot.
+        let (data, _recovery_lock) = if usage::journal_pending(self.root()) {
+            store::snapshot(self.root(), self.expected)?
+        } else {
+            (store::load(self.root())?, None)
+        };
         self.observed.set(Some(data.revision));
         let profile = data
             .profiles

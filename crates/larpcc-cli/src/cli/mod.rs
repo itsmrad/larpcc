@@ -1,6 +1,9 @@
 mod alias;
+mod doctor;
 mod json;
 mod render;
+use crate::account::{self, StatusRow};
+use crate::registry::usage::data::{cli as usage_cli, clock as usage_clock};
 #[allow(unused_imports, reason = "the synthetic driver has its own entrypoint")]
 pub use alias::gate;
 #[cfg(feature = "synthetic-launch")]
@@ -32,6 +35,14 @@ struct Cli {
     /// Refuse if the registry revision has changed
     #[arg(long, global = true, value_parser = parse_revision)]
     expected_revision: Option<u64>,
+    /// Refuse status if the profile identity has changed
+    #[arg(long, global = true, hide = true, allow_hyphen_values = true)]
+    expected_profile_id: Option<std::ffi::OsString>,
+    /// Require a routing revision for remote status
+    #[arg(long, global = true, hide = true, allow_hyphen_values = true)]
+    expected_host_revision: Option<std::ffi::OsString>,
+    #[arg(long, global = true, hide = true)]
+    remote_request: bool,
     #[command(subcommand)]
     command: RootAction,
 }
@@ -62,6 +73,13 @@ enum RootAction {
 
 #[derive(Subcommand)]
 enum CcAction {
+    /// Read LOCAL usage for one or all active profiles
+    Usage(usage_cli::ReadUsage),
+    /// Read or change usage settings
+    Settings {
+        #[command(subcommand)]
+        command: usage_cli::SettingsCommand,
+    },
     /// Bind or open a verified desktop app (ChatGPT on macOS; Claude closed)
     #[command(arg_required_else_help = true, disable_help_subcommand = true)]
     App {
@@ -73,6 +91,12 @@ enum CcAction {
     Skills {
         #[command(subcommand)]
         command: SkillsCommand,
+    },
+    /// Manage reference-only MCP definitions and per-profile switches
+    #[command(arg_required_else_help = true, disable_help_subcommand = true)]
+    Mcp {
+        #[command(subcommand)]
+        command: crate::share::mcp::cli::McpCommand,
     },
     #[command(
         about = "Manage native provider bindings",
@@ -95,8 +119,13 @@ enum CcAction {
         #[arg(long, help = "Confirm the authentication operation")]
         yes: bool,
     },
-    #[command(about = "Show native authentication status", after_help = admission::AUTH_HELP)]
-    Status { name: ProfileName },
+    #[command(about = "Show profile account status", after_help = STATUS_HELP)]
+    Status {
+        name: ProfileName,
+        /// Show local metadata without running the provider
+        #[arg(long)]
+        no_account: bool,
+    },
     #[command(about = "Log out a profile", after_help = admission::AUTH_HELP)]
     Logout {
         name: ProfileName,
@@ -117,6 +146,14 @@ enum CcAction {
     Alias {
         #[command(subcommand)]
         command: AliasCommand,
+    },
+    /// Report local metadata; --detect-versions runs a reviewed version-only probe
+    Doctor {
+        /// Profile name (all bindings when omitted)
+        profile: Option<ProfileName>,
+        /// Run the bounded version-only probe for each bound CLI executable
+        #[arg(long)]
+        detect_versions: bool,
     },
 }
 
@@ -265,6 +302,11 @@ impl SkillsCommand {
 
 #[derive(Subcommand)]
 enum ProviderAction {
+    /// Find provider installations for onboarding
+    Detect {
+        #[arg(long, value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
+        provider: Option<Provider>,
+    },
     #[command(about = "Bind an absolute native executable")]
     Bind {
         #[arg(value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
@@ -275,10 +317,17 @@ enum ProviderAction {
     },
     #[command(about = "List provider bindings")]
     List,
+    #[command(about = "Print identity and SHA-256 of the bound executable (runs nothing)")]
+    Evidence {
+        #[arg(value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
+        provider: Provider,
+    },
 }
 
 #[derive(Subcommand)]
 enum ProfileAction {
+    /// Set or clear a profile's usage plan label
+    PlanLabel(usage_cli::PlanLabel),
     /// Enable or disable a profile surface (does not qualify native launch)
     Surface {
         name: ProfileName,
@@ -319,23 +368,111 @@ enum ProfileAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Permanently delete a quiescent profile and its state directory
+    Delete {
+        name: ProfileName,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        logout: bool,
+    },
+    /// Resume an interrupted profile deletion after closing its sessions
+    Recover {
+        name: ProfileName,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Migrate eligible legacy profile homes to the current layout
+    Migrate,
 }
+
+const KEYCHAIN_RETAINED: &str = "Keychain items and remote grants may remain.";
+const STATUS_HELP: &str = "\
+Profiles select native state, not a verified account, model or endpoint. Native project, configuration and administrator policy still apply. Provider restrictions remain possible.\n\
+Quiesce relevant sessions before authentication changes. Refresh and logout may affect grants and integrations.\n\n\
+Use --expected-profile-id ID to require the selected profile identity.\n\
+Account details can appear in terminal scrollback and screenshots. Use --no-account to omit them.";
 
 use clap::builder::TypedValueParser;
 
 pub fn run() -> ExitCode {
+    run_with_status_rows(account::ROWS)
+}
+
+#[cfg(windows)]
+#[allow(dead_code, reason = "the synthetic driver has its own startup")]
+pub fn start_windows(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    image: impl FnOnce() -> io::Result<std::path::PathBuf>,
+    start: impl FnOnce() -> ExitCode,
+) -> ExitCode {
+    let mut args = args.into_iter().peekable();
+    let standard = |path: &std::ffi::OsStr| matches!(crate::aliases::invocation(path), Ok(None));
+    if args.peek().is_some_and(|arg| standard(arg))
+        && let Ok(cli) = Cli::try_parse_from(args)
+    {
+        let RootAction::Cc { command } = cli.command;
+        // The loaded module path is available without opening the executable.
+        if let Some(discriminator) = windows_usage_command(&command)
+            && image().is_ok_and(|path| standard(path.as_os_str()))
+        {
+            return windows_usage_output(cli.json, discriminator);
+        }
+    }
+    start()
+}
+
+fn windows_usage_command(command: &CcAction) -> Option<&'static str> {
+    match command {
+        CcAction::Usage(_) => Some("usage"),
+        CcAction::Settings { command } => Some(command.discriminator()),
+        CcAction::Profile {
+            command: ProfileAction::PlanLabel(_),
+        } => Some("profile.plan-label"),
+        _ => None,
+    }
+}
+
+fn windows_usage_output(json: bool, discriminator: &str) -> ExitCode {
+    if discriminator != "settings.usage" {
+        return json_or_usage(
+            json,
+            discriminator,
+            "unsupported",
+            usage_cli::WINDOWS_UNSUPPORTED,
+        );
+    }
+    let data = usage_cli::empty_settings();
+    if json {
+        json_success(discriminator, Some(0), data)
+    } else {
+        write_output(
+            usage_cli::human(discriminator, &data).as_bytes(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        )
+    }
+}
+
+pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     let early_json = args
         .iter()
         .skip(1)
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
-    let expected_present = args.iter().skip(1).take_while(|a| *a != "--").any(|a| {
-        a == "--expected-revision"
-            || a.to_str()
-                .is_some_and(|s| s.starts_with("--expected-revision="))
-    });
-    let cli = match Cli::try_parse_from(args) {
+    let has_option = |option: &str| {
+        args.iter().skip(1).take_while(|a| *a != "--").any(|a| {
+            a.to_str().is_some_and(|s| {
+                s == option || s.split_once('=').is_some_and(|(key, _)| key == option)
+            })
+        })
+    };
+    let profile_id_present = has_option("--expected-profile-id");
+    let host_revision_present = has_option("--expected-host-revision");
+    let expected_present =
+        has_option("--expected-revision") || profile_id_present || host_revision_present;
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(mut error) => {
             use clap::error::ErrorKind;
@@ -348,7 +485,11 @@ pub fn run() -> ExitCode {
                     early_json,
                     "parse",
                     "usage",
-                    "Help and version do not accept a revision precondition.",
+                    if profile_id_present || host_revision_present {
+                        "Help and version do not accept a precondition."
+                    } else {
+                        "Help and version do not accept a revision precondition."
+                    },
                 );
             }
             if early_json {
@@ -365,6 +506,15 @@ pub fn run() -> ExitCode {
                 }
                 return json_error("parse", "usage", "Invalid command or arguments.", 2);
             }
+            if profile_id_present
+                || host_revision_present
+                || (!informational
+                    && error.kind() != ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                    && (invocation_starts_with(&args, &["cc", "mcp"])
+                        || invocation_starts_with(&args, &["cc", "profile", "plan-label"])))
+            {
+                return json_or_usage(false, "parse", "usage", "Invalid command or arguments.");
+            }
             escape_error_values(&mut error);
             if !error.use_stderr() {
                 return write_output(
@@ -378,13 +528,125 @@ pub fn run() -> ExitCode {
         }
     };
     let RootAction::Cc { command } = cli.command;
+    if cfg!(windows)
+        && let Some(discriminator) = windows_usage_command(&command)
+    {
+        return windows_usage_output(cli.json, discriminator);
+    }
+    let read_clock = usage_clock::now();
+    if cli.remote_request {
+        let unsupported = match &command {
+            CcAction::Usage(_) | CcAction::Settings { .. } => None,
+            CcAction::Provider {
+                command: ProviderAction::Detect { .. },
+            } => Some("provider.detect"),
+            CcAction::Profile {
+                command: ProfileAction::PlanLabel(_),
+            } => Some("profile.plan-label"),
+            _ => Some("parse"),
+        };
+        if let Some(discriminator) = unsupported {
+            return json_or_usage(
+                cli.json,
+                discriminator,
+                "unsupported",
+                "This command is unavailable on remote requests.",
+            );
+        }
+    }
+    if let CcAction::Status { name, no_account } = &command {
+        let command = if *no_account {
+            "status"
+        } else {
+            "status.account"
+        };
+        let expected_id = match cli.expected_profile_id.as_deref() {
+            Some(value) => match value
+                .to_str()
+                .and_then(|id| parse_revision(id).ok())
+                .filter(|id| *id != 0)
+            {
+                Some(id) => Some(id),
+                None => {
+                    return json_or_usage(
+                        cli.json,
+                        command,
+                        "usage",
+                        "Expected profile ID must be a canonical nonzero decimal u64.",
+                    );
+                }
+            },
+            None => None,
+        };
+        if let Some(value) = cli.expected_host_revision.as_deref() {
+            if value
+                .to_str()
+                .is_none_or(|revision| parse_revision(revision).is_err())
+            {
+                return json_or_usage(
+                    cli.json,
+                    command,
+                    "usage",
+                    "Expected host revision must be a canonical decimal u64.",
+                );
+            }
+            const UNSUPPORTED: &str =
+                "Host revision preconditions require remote routing, which is unavailable.";
+            return if cli.json {
+                json_error(command, "unsupported", UNSUPPORTED, 1)
+            } else {
+                eprintln!("error: {UNSUPPORTED}");
+                ExitCode::FAILURE
+            };
+        }
+        return status(
+            name,
+            *no_account,
+            expected_id,
+            cli.expected_revision,
+            cli.json,
+            rows,
+        );
+    }
+    if cli.expected_profile_id.is_some() || cli.expected_host_revision.is_some() {
+        return json_or_usage(
+            cli.json,
+            "parse",
+            "usage",
+            "These preconditions are only accepted by status.",
+        );
+    }
+    if matches!(
+        &command,
+        CcAction::Provider {
+            command: ProviderAction::Detect { .. }
+        }
+    ) && !crate::provider::detect::SUPPORTED
+    {
+        return json_or_usage(
+            cli.json,
+            "provider.detect",
+            "unsupported",
+            crate::provider::detect::UNSUPPORTED_MESSAGE,
+        );
+    }
     if cli.json {
-        return execute_json(command, cli.expected_revision);
+        return execute_json(
+            command,
+            cli.expected_revision,
+            read_clock,
+            cli.remote_request,
+        );
     }
     let expected = cli.expected_revision;
     let command = match command {
         CcAction::App { command } => {
-            if let Err(e) = crate::desktop::preflight() {
+            let preflight = if matches!(&command, AppCommand::Open { .. }) {
+                crate::desktop::open_preflight()
+            } else {
+                crate::desktop::preflight()
+            };
+            if let Err(e) = preflight {
                 return operational_error(e);
             }
             return match Registry::locate().and_then(|r| {
@@ -397,7 +659,10 @@ pub fn run() -> ExitCode {
                         replace,
                     } => r
                         .bind_desktop(provider, path, recorded_version, replace)
-                        .map(|_| "Desktop binding saved.\n".to_owned()),
+                        .map(|_| {
+                            eprintln!("Desktop app signature verified.");
+                            "Desktop binding saved.\n".to_owned()
+                        }),
                     AppCommand::Open { name } => r
                         .open_desktop(&name, false)
                         .map(|receipt| format!("Desktop {}.\n", receipt.outcome)),
@@ -423,12 +688,32 @@ pub fn run() -> ExitCode {
                 Err(error) => operational_error(error),
             };
         }
+        CcAction::Mcp { command } => {
+            return match Registry::locate()
+                .and_then(|r| r.expecting(expected).mcp(command.into_action()))
+            {
+                Ok(data) => write_output(
+                    crate::share::mcp::cli::human(&data).as_bytes(),
+                    &mut io::stdout().lock(),
+                    &mut io::stderr().lock(),
+                ),
+                Err(error) => operational_error(error),
+            };
+        }
         CcAction::Run { name, args } => return operation(Operation::Run, name, args, false),
         CcAction::Login { name, yes } => return operation(Operation::Login, name, vec![], yes),
-        CcAction::Status { name } => return operation(Operation::Status, name, vec![], true),
+        CcAction::Status { .. } => unreachable!(),
         CcAction::Logout { name, yes } => return operation(Operation::Logout, name, vec![], yes),
         CcAction::Provider { command } => {
             return match Registry::locate().and_then(|r| match command {
+                ProviderAction::Detect { provider } => {
+                    crate::provider::detect::collect(&r.expecting(expected), provider)
+                        .map(|data| crate::provider::detect::human(&data))
+                }
+                ProviderAction::Evidence { provider } => {
+                    crate::provider::evidence::collect(&r.expecting(expected), provider)
+                        .map(|e| e.human())
+                }
                 ProviderAction::List => r.expecting(expected).bindings().map(render::bindings),
                 ProviderAction::Bind {
                     provider,
@@ -466,8 +751,43 @@ pub fn run() -> ExitCode {
                 Err(error) => operational_error(error),
             };
         }
+        CcAction::Doctor {
+            profile,
+            detect_versions,
+        } => {
+            return match Registry::locate().and_then(|r| {
+                doctor::data(&r.expecting(expected), profile.as_ref(), detect_versions)
+            }) {
+                Ok(data) => write_output(
+                    doctor::human(&data, detect_versions).as_bytes(),
+                    &mut io::stdout().lock(),
+                    &mut io::stderr().lock(),
+                ),
+                Err(error) => operational_error(error),
+            };
+        }
+        CcAction::Usage(args) => {
+            return usage_output("usage", expected, |registry| {
+                args.execute(registry, read_clock, cli.remote_request)
+            });
+        }
+        CcAction::Settings { command } => {
+            return usage_output(command.discriminator(), expected, |registry| {
+                command.execute(registry, cli.remote_request)
+            });
+        }
         CcAction::Profile { command } => command,
     };
+    if matches!(
+        command,
+        ProfileAction::Delete { yes: false, .. } | ProfileAction::Recover { yes: false, .. }
+    ) {
+        let _ = writeln!(io::stderr().lock(), "error: this operation requires --yes");
+        return ExitCode::from(2);
+    }
+    if matches!(command, ProfileAction::Delete { logout: true, .. }) {
+        return operational_error(Error::QualificationPending);
+    }
     let registry = match Registry::locate() {
         Ok(registry) => registry.expecting(expected),
         Err(error) => return operational_error(error),
@@ -494,6 +814,72 @@ pub fn run() -> ExitCode {
         ),
         Err(error) => operational_error(error),
     }
+}
+
+fn status(
+    name: &ProfileName,
+    no_account: bool,
+    expected_id: Option<u64>,
+    expected_revision: Option<u64>,
+    json: bool,
+    rows: &[StatusRow],
+) -> ExitCode {
+    let command = if no_account {
+        "status"
+    } else {
+        "status.account"
+    };
+    let result = Registry::locate().and_then(|registry| {
+        let registry = registry.expecting(expected_revision);
+        let output = if no_account {
+            let (metadata, ()) = registry.with_status_metadata(name, expected_id, |_| Ok(()))?;
+            if json {
+                return Ok(json_success(command, registry.revision(), metadata));
+            }
+            account::metadata_human(&metadata)
+        } else {
+            let summary = account::status(&registry, name, expected_id, json, rows)?;
+            if json {
+                return Ok(json_success(command, registry.revision(), summary.json()));
+            }
+            summary.human()
+        };
+        Ok(write_output(
+            output.as_bytes(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        ))
+    });
+    match result {
+        Ok(code) => code,
+        Err(error) if json => json::failure(command, error),
+        Err(error) => operational_error(error),
+    }
+}
+
+fn invocation_starts_with(args: &[std::ffi::OsString], commands: &[&str]) -> bool {
+    let mut args = args.iter().skip(1);
+    let mut commands = commands.iter().copied();
+    while let Some(arg) = args.next() {
+        if arg == "--expected-revision" {
+            args.next();
+            continue;
+        }
+        if arg == "--json"
+            || arg
+                .to_str()
+                .is_some_and(|s| s.starts_with("--expected-revision="))
+        {
+            continue;
+        }
+        if commands.next().is_none_or(|command| arg != command) {
+            return false;
+        }
+        if commands.len() == 0 {
+            return true;
+        }
+    }
+    false
 }
 
 // Clap echoes user values independently of the domain parser's escaped message.
@@ -524,6 +910,9 @@ fn escape_error_values(error: &mut clap::Error) {
 
 fn execute(command: ProfileAction, registry: &Registry) -> Result<String, Error> {
     Ok(match command {
+        ProfileAction::PlanLabel(args) => {
+            usage_cli::human("profile.plan-label", &args.execute(registry)?)
+        }
         ProfileAction::Surface {
             name,
             surface,
@@ -547,6 +936,22 @@ fn execute(command: ProfileAction, registry: &Registry) -> Result<String, Error>
             render::renamed(&name, &registry.rename(&name, new_name)?)
         }
         ProfileAction::Forget { name, .. } => render::forgotten(&registry.forget(&name)?),
+        ProfileAction::Delete { name, .. } => {
+            let id = registry.delete_profile(name.clone(), false)?;
+            let _ = writeln!(io::stderr().lock(), "warning: {KEYCHAIN_RETAINED}");
+            format!("Deleted profile {name} (ID {id}).\n")
+        }
+        ProfileAction::Recover { name, .. } => {
+            let id = registry.delete_profile(name.clone(), true)?;
+            format!("Completed deletion of profile {name} (ID {id}).\n")
+        }
+        ProfileAction::Migrate => {
+            if registry.migrate_profiles()? {
+                "Migrated profiles to the current layout.\n".into()
+            } else {
+                "Profile layout is current.\n".into()
+            }
+        }
     })
 }
 
@@ -562,11 +967,33 @@ pub(super) fn operational_error(error: Error) -> ExitCode {
     }
     if matches!(
         error,
-        Error::AlreadyBound { .. } | Error::InvalidVersionLabel
+        Error::AlreadyBound { .. }
+            | Error::InvalidVersionLabel
+            | Error::McpInvalid
+            | Error::UsagePlanLabel
+            | Error::UsageMode
+            | Error::UsageInterval
+            | Error::UsageRemoteUnsupported
+            | Error::UsageConfirmation
     ) {
         ExitCode::from(2)
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn usage_output(
+    command: &str,
+    expected: Option<u64>,
+    action: impl FnOnce(&Registry) -> Result<serde_json::Value, Error>,
+) -> ExitCode {
+    match Registry::locate().and_then(|registry| action(&registry.expecting(expected))) {
+        Ok(data) => write_output(
+            usage_cli::human(command, &data).as_bytes(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        ),
+        Err(error) => operational_error(error),
     }
 }
 
@@ -601,6 +1028,35 @@ fn operation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn stage11_windows_usage_skips_startup_file_io() {
+        let run = |command: &[&str], code| {
+            use std::ffi::OsString;
+            let args = ["larp.exe", "cc"]
+                .into_iter()
+                .chain(command.iter().copied())
+                .map(OsString::from);
+            assert_eq!(
+                start_windows(
+                    args,
+                    || Ok("larp.exe".into()),
+                    || panic!("filesystem startup ran")
+                ),
+                ExitCode::from(code),
+            );
+        };
+        run(&["usage"], 2);
+        run(&["settings", "usage", "interval", "300"], 2);
+        run(&["profile", "plan-label", "codex-45", "Plus"], 2);
+        run(&["settings", "usage"], 0);
+        let args = ["larp.exe", "cc", "usage"].map(std::ffi::OsString::from);
+        assert_eq!(
+            start_windows(args, || Ok("codex-45.exe".into()), || ExitCode::FAILURE),
+            ExitCode::FAILURE
+        );
+    }
     #[test]
     fn stdout_failure_is_reported_without_panicking() {
         struct Fails(io::ErrorKind);

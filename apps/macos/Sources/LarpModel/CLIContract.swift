@@ -82,8 +82,10 @@ struct CLIEnvelope: Decodable {
     let error: SafeError?
     struct SafeError: Decodable { let code: String; let message: String }
     enum Payload: Decodable {
+        case providerDetect(ProviderDetection)
         case profiles([WireProfile]), profile(WireProfile), aliases([WireAlias]), bindings([Detection])
         case mcp(MCPList), skills(SkillsList), matrix(Matrix), status(Status), mutation(Mutation), receipt(Receipt), text(String), version(String)
+        case usage(WireUsage)
         init(from decoder: Decoder) throws { throw ClientError.invalidResponse }
     }
     enum CodingKeys: String, CodingKey { case schema, command, ok, revision, data, error }
@@ -98,12 +100,14 @@ struct CLIEnvelope: Decodable {
         case "profile.list": data = .profiles(try Profiles(from: d).profiles)
         case "profile.show": data = .profile(try WireProfile(from: d))
         case "alias.list": data = .aliases(try Aliases(from: d).aliases)
+        case "provider.detect": data = .providerDetect(try ProviderDetection(from: d))
         case "provider.list": data = .bindings(try Bindings(from: d).bindings)
         case "mcp.list": data = .mcp(try MCPList(from: d))
         case "skills.list": data = .skills(try SkillsList(from: d))
         case "mcp.matrix", "skills.matrix": data = .matrix(try Matrix(from: d))
         case "status", "doctor": data = .status(try Status(from: d))
         case "app.open": data = .receipt(try Receipt(from: d))
+        case "usage": data = .usage(try WireUsage(from: d))
         case "help": data = .text(try TextData(from: d).text)
         case "version": data = .version(try VersionData(from: d).version)
         default: data = .mutation(try Mutation(from: d))
@@ -120,6 +124,11 @@ struct CLIEnvelope: Decodable {
         case let .profiles(p): try profiles(p)
         case let .profile(p): try profiles([p])
         case let .aliases(a): try unique(a.map(\.name))
+        case let .providerDetect(scan):
+            guard scan.executables.allSatisfy({
+                ($0.version == "unapproved" && $0.version_diagnostic == "version_unapproved")
+                    || ($0.version == nil && $0.version_diagnostic == "version_probe_unavailable")
+            }) else { throw ClientError.invalidResponse }
         case let .bindings(b): try unique(b.map { $0.provider + "." + $0.surface })
         case let .matrix(m):
             try unique(m.profiles.map(\.id)); try unique(m.profiles.map(\.name)); try unique(m.rows.map(\.name))

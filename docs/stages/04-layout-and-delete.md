@@ -86,17 +86,81 @@ rollback by guessing, or v3 downgrade. Crash tests inject every boundary. Older
 binaries cannot safely participate during migration: quiesce them explicitly;
 cooperative lock does not constrain unknown old clients.
 
+This delivery migrates only empty legacy homes on Linux and macOS. Windows
+refuses legacy profile-tree moves until a durable confined rename is available.
+An interruption after creating a staging container and before recording its
+identity requires manual recovery. Keep Larp and native clients stopped,
+preserve the journal and both staged directories, and inspect the staged
+container and the legacy sibling before making any repair. If you can establish
+that the unrecorded container is the empty staging container from the interrupted
+attempt, move it aside without touching the staged legacy home or the journal,
+then rerun `profile migrate`. Leave ambiguous or changed directories in place.
+
 ## Delete transaction and confined removal
 
 Acquire per-ID lifecycle guard first, then registry lock; shared order applies
 to launch/auth/delete/share. Never hold registry lock across logout, prompts or
 child waits. Revalidate snapshot after any unlocked interval. Refuse visible
 Larp-managed activity (profile guard held), guard contention,
-or safety failure. On macOS also inspect only validated official Claude.app /
-ChatGPT.app identities for an exact profile `--user-data-dir` argument match;
-known activity refuses. Unknown/unverifiable inspected app identity, denied or
-incomplete inspection, malformed arguments, timeout or truncation refuses with
-safe diagnostics. Never inspect process environment, tokens or account data.
+or safety failure. On macOS enumerate current-user processes. When the executable
+path is available, read arguments only for executables inside Claude.app or
+ChatGPT.app bundle contents. Keep the official main-app signature requirements
+and verify nested helpers against the corresponding vendor team signature. An
+exact profile `--user-data-dir` argument match refuses deletion. Signed
+candidates and the `ENOENT` fallback then compare filesystem identity: the
+device and inode of the resolved argument against the profile directory.
+Absolute symlinks, trailing slashes, `/var` versus `/private/var`, and two
+canonical paths for one directory (an APFS firmlink) cannot hide a match. If
+that target's identity cannot be established, because stat fails or it is not
+a directory, deletion is refused. Re-check process identity after that
+resolution, and only then clear a directory that is not the profile. The
+expected path's device and inode, or its absence, is recorded from that open.
+Before each scan attempt and before clearing, the pathname is stated again
+without reopening; appearance, disappearance, replacement, or a lookup error
+refuses deletion. The scan is a best-effort snapshot. A pathname can change
+after its final lstat, a provider app can launch after the PID list is taken,
+and time passes between the scan returning and the caller taking the registry
+lock. Closing sessions started outside Larp before `--yes` is what covers
+those windows. A same-user process that deliberately races them is outside
+the threat model (threats.md). A valid
+argument vector with no `--user-data-dir` clears the process. Skip a process
+that exits or whose PID is reused during the scan, and skip denied path
+lookups that have yet to identify a candidate.
+
+The name-filtered scan misses renamed or copied `Claude.app` or `ChatGPT.app`
+bundles running under other names. The `SingletonLock` backstop applies only
+if the app left a lock in the profile's desktop directory. Without that lock
+the backstop provides no coverage. Close such apps before deleting the profile.
+
+If the initial path lookup returns `ENOENT`, as can happen after a running
+executable is unlinked, read its bounded argument vector between process
+start-time probes. The first probe can show that the process is already absent.
+It cannot show that the PID was reused; reuse is established by a follow-up
+probe, after the argument read or after directory resolution, whose start time
+differs. `ESRCH` or missing arguments prove the process is gone or the PID was
+reused only when the probe after that read shows it. A matching live stamp,
+including one with the exiting flag set, refuses deletion. On this fallback, an
+exiting process or unreadable arguments return terminal Busy and do not retry.
+A matching directory identity also refuses deletion. A valid argument vector with no `--user-data-dir`, or
+whose directory identity is not the profile and whose start time is still the
+same live process, clears the process. Other unresolved initial path errors,
+failed or oversized enumeration, and failed signature validation of a live
+candidate also refuse deletion.
+
+If the only blockers are signed candidates reported as `CandidateUncertain`
+(mid-exit, or liveness, path, or arguments that could not be read conclusively),
+wait 150 ms and scan again. That is the one retry for this result. An `ENOENT`
+fallback that already returned Busy does not use it.
+An `ESRCH` from an argument or path recheck counts as inconclusive when the
+same candidate is still alive. The retry checks whether an already identified
+candidate is still alive even if its executable path cannot be read.
+Exited, zombie, or reused PIDs do not carry the earlier uncertainty forward.
+Persistent uncertainty still refuses deletion. Each scan has a two-second
+deadline checked between probes. A first-scan deadline triggers an immediate
+retry except when it expires during directory pinning, during the final
+pathname recheck, or at the last deadline check. Those expiries return
+terminal Busy. Both retry reasons share at most one retry.
+Never inspect process environment, tokens or account data.
 
 The user must close sessions started outside Larp (including manual terminal
 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` sessions) before confirming `--yes`. This is
@@ -115,7 +179,11 @@ publish `state:deleting` before removing anything. All reads may show tombstone;
 launch/toggles/rename/forget refuse it. Delete/recover resumes idempotently.
 First remove verified owned aliases/launchers and sharing references, then
 remove the folder, then remove identity metadata and journal; next_id never
-moves backward. Journal is the recovery source for multi-file catalog/manifest
+moves backward. The delete journal records the MCP cleanup alongside aliases
+and skills. Recovery verifies the recorded render ownership and metadata,
+removes the profile's switches and render, and advances the MCP catalog
+revision once. A profile without MCP entries leaves the MCP catalog untouched.
+Journal is the recovery source for multi-file catalog/manifest
 cleanup; readers refuse affected state until committed. Never advertise an
 atomic multi-file rename. Every journal step has fsync+idempotent resume semantics.
 Drift before tombstone fails unchanged; drift afterwards leaves tombstone and
@@ -135,6 +203,18 @@ Bound 100,000 entries,
 Manifest cannot enlarge this subtree. Forged path/hash metadata grants no
 arbitrary deletion authority. Same-user privileged racing remains a limitation;
 if native handle confinement cannot be proved, deletion on that OS stays refused.
+Windows deletion and recovery refuse before publishing a tombstone or removing
+an artifact. Linux and macOS use the retained-handle Unix implementation.
+Unix rechecks the full retained ancestry after syncing and immediately before
+unlinking a directory. The kernel does not make that check and the unlink a
+single operation. Same-user or privileged namespace changes can still race that
+interval. If a check cannot establish confinement, the attempt stops.
+
+Lifecycle journal staging uses exclusive creation. Recovery only promotes an
+occupied staging file when its bytes match the next journal record and the
+published journal identifies the same transaction. Preserve unproven staging
+files for inspection. An interruption before the first journal publication can
+require moving the orphaned staging file aside manually.
 
 ## Owned-file amendment
 
@@ -160,7 +240,7 @@ implemented and actually executed with `cargo test --workspace --locked stage04_
 |---|---|
 | stage04_migration | v1/v2 read unchanged; empty/synthetic migration, IDs/bindings/next_id preserved; cli+desktop layout; old schema refusal; nonempty unknown home untouched |
 | stage04_migration_crash | crash each rename/journal/registry boundary; deterministic resume or safe refusal; two migrators serialize; no lost/outside bytes |
-| stage04_delete | folder really absent; forget retains folder; aliases/catalog/skills cleaned; ID never reused; --yes/--logout/JSON precedence; keychain warning |
+| stage04_delete | Delete removes the folder and cleans aliases and sharing references. Forget retains the folder and refuses while references exist. Verify ID retirement, --yes/--logout/JSON precedence and the keychain warning. |
 | stage04_delete_escape | traversal/forged manifest/journal, symlink/junction swap, mount/hardlink/outside sentinel; no outside deletion, no token-content reads |
 | stage04_delete_recovery | crash every cleanup boundary; tombstone blocks all consumers; busy CLI/desktop, surviving managed child and uncertain inspected app identity refuse; concurrent edits/drift retain tombstone |
 

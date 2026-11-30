@@ -3,7 +3,19 @@
 Normative schema: [cli-v1.schema.json](cli-v1.schema.json), JSON Schema 2020-12.
 This is a planning contract, not shipped behavior. Import is **OUT OF SCOPE**;
 fresh profiles only. No account/auth output is captured, parsed or inferred. Only explicit bounded
-version text may be parsed by doctor --detect-versions (stage 08).
+version text may be parsed by doctor --detect-versions (stage 08). There are two bounded
+exceptions with distinct scopes:
+1. **Stage 11 usage (D14):** usage windows, reset times and reset-credit counts from the
+   allowlisted LOCAL records and the opt-in LIVE usage response in
+   [stage 11](../stages/11-usage.md). A plan appears only as the user-entered label, the
+   client-recorded LOCAL plan (D29) or the Codex LIVE response plan (D32), never from
+   credentials. Provider-derived plans are never stored; only the user-entered
+   `plan_label` persists (in `usage.json`). No native client output is read.
+2. **Stage 14 account summary (D25/D26):** `status.account` parses an admitted official
+   status run through the exact row's parser ([§Account summary](#account-summary)) and
+   extracts the sign-in state plus any explicitly reported email and plan (either may
+   be absent), shown and never stored.
+Outside these two, account identity and auth inference stay forbidden.
 SwiftUI later executes the installed CLI; no library extraction.
 
 ## Framing and compatibility
@@ -70,7 +82,10 @@ List order: profiles by ASCII name, aliases by ASCII name, MCP/skills by ASCII
 name, switches by numeric ID, detections by provider (`claude`,`codex`) then
 surface (`cli`,`desktop`), diagnostics by code then message. Matrix columns
 match profile name ordering; every row has exactly one boolean per column.
-Rows include disabled entries. No timestamps, PIDs or nondeterministic keys.
+Rows include disabled entries. No timestamps, PIDs or nondeterministic keys, except
+the stage 11 `usage` envelope's `generated_at`/`captured_at`/`resets_at`/`runs_out_at`
+and the row fields `captured_at`/`resets_at`/`runs_out_at` inside `status.account.usage`
+(`generated_at` belongs only to standalone `usage`).
 Secret references sort by kind then name. Schema constraints are structural;
 unique names/IDs, valid cross references, u64 range and matrix dimensions are
 semantic validation requirements. Serialized envelope maximum is 1 MiB;
@@ -95,8 +110,9 @@ Missing/unsafe homes are diagnostic states, not evidence of being signed out.
 `profile_id,provider,surface:"desktop",outcome:"launched"|"focused",
 native_auth:"not_observed"`. It says nothing about account identity, successful
 authentication, UI readiness or isolation. The [stage09 lead desktop amendment](../stages/09-desktop.md#lead-desktop-admission-amendment--2026-11-17)
-authorizes local dispatch of strictly verified ChatGPT.app on macOS, with a fixed
-warning for untested/unknown versions. Claude and unsupported platforms remain
+authorizes local dispatch of strictly verified ChatGPT.app on macOS following
+the D34 attribution re-test, with a fixed warning for untested/unknown versions.
+Claude and unsupported platforms remain
 `qualification_pending`. CLI native rows remain empty and `qualified:false`;
 local desktop dispatch does not qualify accounts or storage isolation.
 CORE resolves one coherent v3 profile/provider/cli/desktop/binding snapshot,
@@ -107,7 +123,55 @@ Do not freeze an exact Rust signature here. MAC consumes the merged v3 seed;
 CORE owns shared CLI/main/registry/platform/Cargo registration. Binding path
 and recorded version are included in profile list/show through desktop_binding.
 
+## Doctor and provider evidence (stage 08 minimal)
+
+`doctor [PROFILE] [--detect-versions]` uses the `status` shape under the
+`doctor` discriminator. With PROFILE, `detected_versions` holds that profile's
+provider CLI binding (as `status`). Without it, `profile` is null and
+`detected_versions` holds every provider/surface binding in the order above.
+`--detect-versions` probes only `cli` bindings in state `ok`, through the
+reviewed version descriptor table, which ships empty. Desktop
+`detected_version` stays null. A null result carries one diagnostic per
+provider, with fixed text and no native output:
+`version_unapproved` ("No reviewed version probe matches the PROVIDER
+executable.") when no descriptor matches provider, OS, architecture and digest,
+and `version_probe_failed` ("The PROVIDER version probe returned no accepted
+version.") for any rejected probe or an unsupported platform. A probe cleanup
+or reap failure is an operational error, exit 1. Human doctor prints the same
+data. Its detected version reads `not probed` without the flag and `unknown`
+for a null probe result.
+
+`provider evidence PROVIDER [--json]` (`provider.evidence`) exports the stage 14
+Phase 2 step 1 record for the bound native executable. It runs nothing, reads
+only the bound executable through the trusted-path, owner/ACL/identity and
+512 MiB bounded-hash checks, never reads profile homes or account data, and
+writes nothing. Data: `provider`, `path` (stored binding), `resolved_path`,
+`identity` (`{kind:"unix",dev,ino}` or `{kind:"windows",volume,file_id}`),
+`owner_uid` and `mode` (four octal digits; both null on Windows), `size`,
+`sha256` (lower-case hex), `cdhash` (macOS code-directory hash of a signed
+binary, otherwise null), `os` and `arch`. All integers are decimal strings, and
+`revision` is non-null. An unbound provider is `not_found` ("Provider is not
+bound."). An untrusted path, or an executable that changes while it is
+checked, is `unsafe_path`. Human output prints one `Label: value` line per
+field (`Provider`, `Path`, `Resolved path`, `Identity`, `Owner UID`, `Mode`,
+`Size`, `SHA-256`, `Code directory hash`, `Platform`), using `unavailable` for
+null, then the fixed line `Nothing was executed and no profile or account data
+was read.` Digests are printed, never persisted. The Mac app has no support for
+this command yet, and its decoder fails closed on it.
+
 ## Command map and examples
+
+`provider detect [--provider claude|codex] [--json]` adds the
+`provider.detect` read envelope. The result reports candidate executables,
+desktop bundles, paths skipped for entering a provider home, and whether scan
+limits made the result partial. Field meanings, ordering, exclusions and the
+separate explicit bind step are defined in
+[Stage 19](../stages/19-onboarding-detect.md). The registry revision is checked
+before discovery. Windows and remote requests return `unsupported` with exit 2.
+An unmatched executable has `version:"unapproved"` and
+`version_diagnostic:"version_unapproved"`. An exact Stage 08 descriptor
+match has `version:null` and `version_diagnostic:"version_probe_unavailable"`.
+Detection does not execute either candidate.
 
 Space-separated command paths map to dotted `command` values. Existing profile
 and provider mutations and all stage 04–09 metadata mutations use the common
@@ -129,6 +193,27 @@ values. Matrix row `enabled` is the effective explicit switch vector.
 See [examples](cli-v1.examples.json) for SwiftUI decoding fixtures including
 profile/provider/surfaces/desktop, alias, MCP, skills, matrices, status/doctor,
 mutation, parser failure and closed desktop dispatch.
+
+## Usage limits (stage 11, additive)
+
+Additive amendment, schema stays 1. Read envelopes `usage` and `settings.usage`;
+mutation receipts `settings.usage.live|mode|interval|claude-statusline` and
+`profile.plan-label`; new error codes `live_disabled`, `statusline_exists` and
+`statusline_unverifiable` (all exit 1). Each usage window carries its own
+`captured_at`; LOCAL uses fixed extra-window labels and LIVE Claude can use
+a sanitized model display name with a weekly suffix; `settings.usage` reports `live.state`
+(`off|on|needs_acknowledgement`). Grammar, sources,
+reason codes, ordering, normalization and the pace formula are normative in
+[stage 11](../stages/11-usage.md); pace test vectors are in
+[usage-pace-vectors.json](usage-pace-vectors.json). `usage --live --json` returns an envelope derived from a bounded official-client
+request after consent and Stage 03 admission. Client stdout stays on a private
+pipe. Signed-out, timeout and response-shape failures are per-profile reasons. Usage rows carry
+no tokens, account IDs, emails, spend, cost or token counts; `plan` is the user label
+(`user`), a client-recorded LOCAL plan (`client_local`) or the Codex LIVE plan
+(`live_endpoint`). `settings.usage.mode` carries the profile ID and
+name for a per-profile override and null/null installation-wide;
+`settings.usage.live|interval` carry null/null; `settings.usage.claude-statusline` and
+`profile.plan-label` carry the profile ID and name.
 
 ## Remote
 
@@ -198,7 +283,7 @@ an invalid reply leaves the outcome unknown.
 
 Remote profiles use LOCAL usage mode only. If the destination has LIVE enabled,
 forwarded reads still use LOCAL and the receiver refuses requests to read or
-enable LIVE before accessing tokens or contacting a provider. This applies
+enable LIVE before starting an official client. This applies
 independently of the app's controls.
 
 ## Validation without installations
@@ -215,3 +300,85 @@ implementation or native launch behavior.
 Skills source confinement uses `forbidden_source` with a fixed message and no
 source path. Recorded desktop version labels contain 1–128 ASCII letters, digits,
 `.`, `_`, `+` or `-`; labels remain unverified metadata.
+
+## Account summary
+
+[Stage 14](../stages/14-account-summary.md) adds one success variant,
+`status.account`, under schema 1. It amends three statements above for this
+variant only: "No account/auth output is captured, parsed or inferred",
+"`status --json` ... never invokes native `status`" and "No implementation may
+redirect/capture native stdout to manufacture a JSON account result". Every
+other command keeps them.
+
+| Invocation | `command` | Data | Runs official client |
+|---|---|---|---|
+| `status NAME [--json]` | `status.account` | `{profile,provider_version,account,usage,diagnostics}` | Only when an exact Status row admits |
+| `status NAME --no-account [--json]` | `status` | Frozen `status` data, unchanged | Never |
+
+`--no-account` is accepted only by `status`. Elsewhere it is `usage`, exit 2.
+An older CLI rejects it as `parse`, exit 2. `doctor` is unchanged.
+
+`--expected-profile-id ID` is a new public global option before the child
+`--`, accepted only by `status` in this amendment (elsewhere `usage`, exit 2;
+an older CLI rejects it as `parse`). ID is a canonical nonzero decimal u64,
+and an invalid value is `usage` without echo. Under the registry lock, after
+the `--expected-revision` check and before any guard, probe or spawn, NAME
+must resolve to ID, or the command fails `conflict`, exit 1, with no effects.
+It applies to public `status` in both modes, local and `--host`. GUI
+account-status requests MUST send both preconditions from the displayed
+snapshot, plus stage 13's `--expected-host-revision` when routed. The router
+checks the host revision locally before SSH and never forwards it. Human
+callers may omit any of them. It adds no response field. Remote metadata
+status forwards `--expected-profile-id` without the account marker to a
+stage 14 receiver, which enforces it. A stage 13-only receiver fails closed
+with `remote_incompatible`; the ID is never dropped. For a request carrying
+`--remote-account` or `--expected-profile-id`, and after stage 13's transport,
+deadline and stream-cap checks (exit 255 stays `ssh_failed`), a fully
+validated reply with exit 2, empty stderr, `error.code` `usage` and an allowed
+discriminator (the requested `status` or `status.account`, or `parse` for a
+parser rejection) maps to local `remote_incompatible`, exit 1. Any other
+invalid reply stays `remote_output`. The expected success
+discriminator follows the request mode: `status` for metadata,
+`status.account` for account. Under a
+stage 13 `--host` route (implemented with stage 13), the remote Larp runs its
+own account status and the forwarded envelope is the same `status.account`
+shape with no host field. Under `--remote-request`, an unmarked `status` is
+always metadata-only. Account mode requires the internal `--remote-account`
+flag, valid only with `--remote-request` and checked by the receiver before
+any effect. The local router forwards exactly the `--expected-revision` and
+`--expected-profile-id` its caller gave, with no extra SSH read. Before
+display, the router validates the reply like any forwarded read and also
+requires the requested name, the sent profile ID (if sent) and a success
+`revision` equal to the sent `--expected-revision` (if sent). Any mismatch
+is `remote_output` with no account data. A remote without stage 14 support rejects the unknown
+flag, which yields `remote_incompatible`. Deadlines are 16 s per SSH child
+and 33 s for the app bridge, as in stage 13. No separate example is
+needed because the shape is identical. See
+[stage 14](../stages/14-account-summary.md#remote-account-status).
+
+`account` is `{state,email,plan}`. `state` is `signed_in`, `signed_out`,
+`unknown`, `not_qualified` or `unavailable`. Email and plan may be non-null
+only for `signed_in`, and each is null when the row's exact shape lacks it.
+Email is printable ASCII `local@domain` with no further `@`, at most 64 and
+253 bytes. Plan is 1–64 printable ASCII with no leading or trailing space.
+A value outside those forms makes the parser return `unknown`. These values
+are display data, never stored by producer or consumer, and never a parsing
+API. `provider_version` is the admitted row's exact version, or the approved
+version-only probe's, or null. It is always null for `unavailable`.
+`usage` is the selected profile's stage 11 LOCAL usage row (`usage_profile`,
+from the same reader as `usage PROFILE --local`, `mode:"local"`, never LIVE
+data or a `live_endpoint` plan), or null when that reader is unavailable. The
+stage 11 timestamp exception covers its `captured_at`/`resets_at`/`runs_out_at`. `revision` is a non-null canonical decimal u64.
+
+Exit codes: every completed observation, including `signed_out`, `unknown`,
+`not_qualified` and `unavailable`, exits 0 with one envelope and empty stderr.
+`busy` and `conflict` (the snapshot changed before dispatch or before
+publishing) exit 1 and carry no account data. Errors use the `status.account`
+discriminator. `run|login|logout --json` keep failing `json_native_io`.
+
+Compatibility: a strict v1 consumer that does not know `status.account`
+rejects it. Consumers that must not cause provider activity send
+`--no-account`. The Mac app's frozen schema copy carries this variant, and its
+test asserts that decoding still fails closed until the app step adds support.
+Profile extras fields (`display_name`, `launch_args`) are not part of this
+amendment. They land with the registry v4 bump as a separate amendment.

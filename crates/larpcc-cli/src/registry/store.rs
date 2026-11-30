@@ -25,6 +25,8 @@ pub(super) struct Data {
     pub aliases: Vec<super::model::Alias>,
     #[serde(default)]
     pub desktop_bindings: Vec<super::model::DesktopBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_signature_cache: Option<crate::desktop::SignatureCache>,
 }
 impl Default for Data {
     fn default() -> Self {
@@ -36,6 +38,7 @@ impl Default for Data {
             bindings: Vec::new(),
             aliases: Vec::new(),
             desktop_bindings: Vec::new(),
+            desktop_signature_cache: None,
         }
     }
 }
@@ -70,6 +73,13 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
     }
     let data: Data =
         serde_json::from_slice(bytes).map_err(|_| corrupt("invalid registry encoding".into()))?;
+    if data
+        .desktop_signature_cache
+        .as_ref()
+        .is_some_and(|cache| !cache.is_valid())
+    {
+        return Err(corrupt("invalid desktop signature cache".into()));
+    }
     if !matches!(data.version, 1..=3) || data.next_id == 0 {
         return Err(corrupt("invalid version or next_id".into()));
     }
@@ -365,7 +375,10 @@ pub(super) fn lock(
     let start = Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok((file, held)),
+            Ok(()) => {
+                super::usage::recover(root)?;
+                return Ok((file, held));
+            }
             Err(std::fs::TryLockError::WouldBlock) => {
                 if start.elapsed() >= timeout {
                     return Err(Error::Busy { path });
@@ -394,7 +407,10 @@ pub(super) fn admission_lock(
     let start = Instant::now();
     loop {
         match checked.file.try_lock() {
-            Ok(()) => return Ok((checked.file, held)),
+            Ok(()) => {
+                super::usage::recover(root)?;
+                return Ok((checked.file, held));
+            }
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(10) => {
                 thread::sleep(Duration::from_millis(25))
             }
@@ -517,6 +533,7 @@ pub(super) fn mutate_checked(
                 .iter()
                 .any(|a| a.profile_id == data.profiles[index].id)
                 || super::skills::has_profile_references(root, &data, data.profiles[index].id)?
+                || super::mcp::has_profile_references(root, &data, data.profiles[index].id)?
             {
                 return Err(Error::Conflict);
             }
@@ -582,9 +599,14 @@ pub(super) fn mutate_checked(
         } else {
             serialize(&data)?
         };
-        if super::skills::profile_commit(root, &data, &mut registry_lock, expected)? {
+        // MCP prepares without effects first, so its drift refuses before any commit.
+        let mut mcp = super::mcp::profile_prepare(root, &data)?;
+        if super::skills::profile_commit(root, &data, &mut registry_lock, expected, &mut mcp)? {
             applied = true;
-        } else {
+        }
+        if super::mcp::profile_apply(root, &data, mcp, &mut registry_lock, expected)? {
+            applied = true;
+        } else if !applied {
             persist(root, &bytes, &mut applied, &mut created_temp)?;
         }
         Ok(())

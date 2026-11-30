@@ -276,6 +276,264 @@
   },
   {
     "schema": 1,
+    "command": "status.account",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "profile": {
+        "id": "2",
+        "name": "codex-45",
+        "provider": "codex",
+        "state": "active",
+        "surfaces": {
+          "cli": {
+            "enabled": true,
+            "path": "/fixture/root/profiles/2/cli",
+            "state": "ok"
+          },
+          "desktop": {
+            "enabled": false,
+            "path": "/fixture/root/profiles/2/desktop",
+            "state": "ok"
+          }
+        },
+        "aliases": [
+          {
+            "name": "codex-45",
+            "profile_id": "2",
+            "surface": "cli",
+            "path": "/fixture/root/bin/codex-45",
+            "state": "ok"
+          }
+        ],
+        "desktop_binding": {
+          "path": null,
+          "recorded_version": null,
+          "detected_version": null,
+          "state": "unbound",
+          "qualified": false
+        }
+      },
+      "provider_version": "1.2.3",
+      "account": {
+        "state": "signed_in",
+        "email": "user@example.com",
+        "plan": "Plus"
+      },
+      "usage": {
+        "profile_id": "2",
+        "name": "codex-45",
+        "provider": "codex",
+        "mode": "local",
+        "source": "codex_session_log",
+        "captured_at": "2026-11-21T12:00:00Z",
+        "client_version": "0.169.0",
+        "plan": {
+          "label": "pro",
+          "source": "client_local"
+        },
+        "windows": {
+          "five_hour": {
+            "used_percent": null,
+            "resets_at": "2026-11-21T12:20:00Z",
+            "captured_at": null,
+            "window_seconds": 18000,
+            "reason": "reset_since_capture",
+            "pace": null
+          },
+          "weekly": {
+            "used_percent": 75.0,
+            "resets_at": "2026-11-24T23:59:59Z",
+            "captured_at": "2026-11-21T12:00:00Z",
+            "window_seconds": 604800,
+            "reason": null,
+            "pace": {
+              "elapsed_percent": 50.0,
+              "reserve_percent": -25.0,
+              "runs_out_at": "2026-11-22T16:00:00Z",
+              "lasts_until_reset": false
+            }
+          },
+          "extra": [
+            {
+              "label": "Other limit 1 5h",
+              "used_percent": 10.0,
+              "resets_at": "2026-11-21T14:00:00Z",
+              "captured_at": "2026-11-21T10:00:00Z",
+              "window_seconds": 18000,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 20.0,
+                "reserve_percent": 10.0,
+                "runs_out_at": "2026-11-21T14:00:00Z",
+                "lasts_until_reset": true
+              }
+            }
+          ]
+        },
+        "reset_credits": {
+          "state": "unsupported",
+          "count": null,
+          "expires_state": "unsupported",
+          "expires_at": null
+        },
+        "diagnostics": []
+      },
+      "diagnostics": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "status.account",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "profile": {
+        "id": "2",
+        "name": "codex-45",
+        "provider": "codex",
+        "state": "active",
+        "surfaces": {
+          "cli": {
+            "enabled": true,
+            "path": "/fixture/root/profiles/2/cli",
+            "state": "ok"
+          },
+          "desktop": {
+            "enabled": false,
+            "path": "/fixture/root/profiles/2/desktop",
+            "state": "ok"
+          }
+        },
+        "aliases": [
+          {
+            "name": "codex-45",
+            "profile_id": "2",
+            "surface": "cli",
+            "path": "/fixture/root/bin/codex-45",
+            "state": "ok"
+          }
+        ],
+        "desktop_binding": {
+          "path": null,
+          "recorded_version": null,
+          "detected_version": null,
+          "state": "unbound",
+          "qualified": false
+        }
+      },
+      "provider_version": "1.2.3",
+      "account": {
+        "state": "signed_in",
+        "email": null,
+        "plan": null
+      },
+      "usage": null,
+      "diagnostics": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "status.account",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "profile": {
+        "id": "2",
+        "name": "codex-45",
+        "provider": "codex",
+        "state": "active",
+        "surfaces": {
+          "cli": {
+            "enabled": true,
+            "path": "/fixture/root/profiles/2/cli",
+            "state": "ok"
+          },
+          "desktop": {
+            "enabled": false,
+            "path": "/fixture/root/profiles/2/desktop",
+            "state": "ok"
+          }
+        },
+        "aliases": [
+          {
+            "name": "codex-45",
+            "profile_id": "2",
+            "surface": "cli",
+            "path": "/fixture/root/bin/codex-45",
+            "state": "ok"
+          }
+        ],
+        "desktop_binding": {
+          "path": null,
+          "recorded_version": null,
+          "detected_version": null,
+          "state": "unbound",
+          "qualified": false
+        }
+      },
+      "provider_version": "1.2.3",
+      "account": {
+        "state": "unknown",
+        "email": null,
+        "plan": null
+      },
+      "usage": null,
+      "diagnostics": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "status.account",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "profile": {
+        "id": "2",
+        "name": "codex-45",
+        "provider": "codex",
+        "state": "active",
+        "surfaces": {
+          "cli": {
+            "enabled": true,
+            "path": "/fixture/root/profiles/2/cli",
+            "state": "ok"
+          },
+          "desktop": {
+            "enabled": false,
+            "path": "/fixture/root/profiles/2/desktop",
+            "state": "ok"
+          }
+        },
+        "aliases": [
+          {
+            "name": "codex-45",
+            "profile_id": "2",
+            "surface": "cli",
+            "path": "/fixture/root/bin/codex-45",
+            "state": "ok"
+          }
+        ],
+        "desktop_binding": {
+          "path": null,
+          "recorded_version": null,
+          "detected_version": null,
+          "state": "unbound",
+          "qualified": false
+        }
+      },
+      "provider_version": null,
+      "account": {
+        "state": "not_qualified",
+        "email": null,
+        "plan": null
+      },
+      "usage": null,
+      "diagnostics": []
+    }
+  },
+  {
+    "schema": 1,
     "command": "doctor",
     "ok": true,
     "revision": "7",
@@ -634,6 +892,15 @@
   },
   {
     "schema": 1,
+    "command": "status.account",
+    "ok": false,
+    "error": {
+      "code": "busy",
+      "message": "Profile authentication operation is busy."
+    }
+  },
+  {
+    "schema": 1,
     "command": "parse",
     "ok": false,
     "error": {
@@ -979,6 +1246,693 @@
     "error": {
       "code": "remote_output",
       "message": "The remote response was invalid."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "usage",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "requested_mode": "settings",
+      "generated_at": "2026-11-21T12:30:00Z",
+      "profiles": [
+        {
+          "profile_id": "1",
+          "name": "claude-work",
+          "provider": "claude",
+          "mode": "local",
+          "source": null,
+          "captured_at": null,
+          "client_version": null,
+          "plan": null,
+          "windows": {
+            "five_hour": {
+              "used_percent": null,
+              "resets_at": null,
+              "captured_at": null,
+              "window_seconds": 18000,
+              "reason": "capture_not_installed",
+              "pace": null
+            },
+            "weekly": {
+              "used_percent": null,
+              "resets_at": null,
+              "captured_at": null,
+              "window_seconds": 604800,
+              "reason": "capture_not_installed",
+              "pace": null
+            },
+            "extra": null
+          },
+          "reset_credits": {
+            "state": "unsupported",
+            "count": null,
+            "expires_state": "unsupported",
+            "expires_at": null
+          },
+          "diagnostics": [
+            {
+              "code": "capture_not_installed",
+              "message": "Claude usage capture is off or needs a qualified Larp launch."
+            }
+          ]
+        },
+        {
+          "profile_id": "2",
+          "name": "codex-45",
+          "provider": "codex",
+          "mode": "local",
+          "source": "codex_session_log",
+          "captured_at": "2026-11-21T12:00:00Z",
+          "client_version": "0.169.0",
+          "plan": {
+            "label": "pro",
+            "source": "client_local"
+          },
+          "windows": {
+            "five_hour": {
+              "used_percent": 30.0,
+              "resets_at": "2026-11-21T14:00:00Z",
+              "captured_at": "2026-11-21T12:00:00Z",
+              "window_seconds": 18000,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 60.0,
+                "reserve_percent": 30.0,
+                "runs_out_at": "2026-11-21T14:00:00Z",
+                "lasts_until_reset": true
+              }
+            },
+            "weekly": {
+              "used_percent": 75.0,
+              "resets_at": "2026-11-24T23:59:59Z",
+              "captured_at": "2026-11-21T12:00:00Z",
+              "window_seconds": 604800,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 50.0,
+                "reserve_percent": -25.0,
+                "runs_out_at": "2026-11-22T16:00:00Z",
+                "lasts_until_reset": false
+              }
+            },
+            "extra": [
+              {
+                "label": "Other limit 1 5h",
+                "used_percent": 10.0,
+                "resets_at": "2026-11-21T14:00:00Z",
+                "captured_at": "2026-11-21T10:00:00Z",
+                "window_seconds": 18000,
+                "reason": null,
+                "pace": {
+                  "elapsed_percent": 20.0,
+                  "reserve_percent": 10.0,
+                  "runs_out_at": "2026-11-21T14:00:00Z",
+                  "lasts_until_reset": true
+                }
+              },
+              {
+                "label": "Other limit 2 5h",
+                "used_percent": null,
+                "resets_at": "2026-11-21T11:00:00Z",
+                "captured_at": null,
+                "window_seconds": 18000,
+                "reason": "reset_since_capture",
+                "pace": null
+              }
+            ]
+          },
+          "reset_credits": {
+            "state": "unsupported",
+            "count": null,
+            "expires_state": "unsupported",
+            "expires_at": null
+          },
+          "diagnostics": []
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "usage",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "requested_mode": "live",
+      "generated_at": "2026-11-21T12:00:05Z",
+      "profiles": [
+        {
+          "profile_id": "1",
+          "name": "claude-work",
+          "provider": "claude",
+          "mode": "live",
+          "source": null,
+          "captured_at": null,
+          "client_version": null,
+          "plan": {
+            "label": "Max 5x",
+            "source": "user"
+          },
+          "windows": {
+            "five_hour": {
+              "used_percent": null,
+              "resets_at": null,
+              "captured_at": null,
+              "window_seconds": 18000,
+              "reason": "sign_in_again",
+              "pace": null
+            },
+            "weekly": {
+              "used_percent": null,
+              "resets_at": null,
+              "captured_at": null,
+              "window_seconds": 604800,
+              "reason": "sign_in_again",
+              "pace": null
+            },
+            "extra": null
+          },
+          "reset_credits": {
+            "state": "not_recorded",
+            "count": null,
+            "expires_state": "not_recorded",
+            "expires_at": null
+          },
+          "diagnostics": [
+            {
+              "code": "sign_in_again",
+              "message": "Sign in to this profile through its official client."
+            }
+          ]
+        },
+        {
+          "profile_id": "2",
+          "name": "codex-45",
+          "provider": "codex",
+          "mode": "live",
+          "source": "live_endpoint",
+          "captured_at": "2026-11-21T12:00:05Z",
+          "client_version": null,
+          "plan": {
+            "label": "pro",
+            "source": "live_endpoint"
+          },
+          "windows": {
+            "five_hour": {
+              "used_percent": 30.0,
+              "resets_at": "2026-11-21T14:00:05Z",
+              "captured_at": "2026-11-21T12:00:05Z",
+              "window_seconds": 18000,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 60.0,
+                "reserve_percent": 30.0,
+                "runs_out_at": "2026-11-21T14:00:05Z",
+                "lasts_until_reset": true
+              }
+            },
+            "weekly": {
+              "used_percent": 12.0,
+              "resets_at": "2026-11-24T12:00:05Z",
+              "captured_at": "2026-11-21T12:00:05Z",
+              "window_seconds": 604800,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 57.1,
+                "reserve_percent": 45.1,
+                "runs_out_at": "2026-11-24T12:00:05Z",
+                "lasts_until_reset": true
+              }
+            },
+            "extra": []
+          },
+          "reset_credits": {
+            "state": "available",
+            "count": 2,
+            "expires_state": "unsupported",
+            "expires_at": null
+          },
+          "diagnostics": []
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "usage",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "requested_mode": "live",
+      "generated_at": "2026-11-21T12:00:05Z",
+      "profiles": [
+        {
+          "profile_id": "2",
+          "name": "codex-45",
+          "provider": "codex",
+          "mode": "live",
+          "source": "live_endpoint",
+          "captured_at": "2026-11-21T12:00:05Z",
+          "client_version": null,
+          "plan": {
+            "label": "free_workspace",
+            "source": "live_endpoint"
+          },
+          "windows": {
+            "five_hour": {
+              "used_percent": 30.0,
+              "resets_at": "2026-11-21T14:00:05Z",
+              "captured_at": "2026-11-21T12:00:05Z",
+              "window_seconds": 18000,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 60.0,
+                "reserve_percent": 30.0,
+                "runs_out_at": "2026-11-21T14:00:05Z",
+                "lasts_until_reset": true
+              }
+            },
+            "weekly": {
+              "used_percent": 12.0,
+              "resets_at": "2026-11-24T12:00:05Z",
+              "captured_at": "2026-11-21T12:00:05Z",
+              "window_seconds": 604800,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 57.1,
+                "reserve_percent": 45.1,
+                "runs_out_at": "2026-11-24T12:00:05Z",
+                "lasts_until_reset": true
+              }
+            },
+            "extra": []
+          },
+          "reset_credits": {
+            "state": "none",
+            "count": 0,
+            "expires_state": "none",
+            "expires_at": null
+          },
+          "diagnostics": []
+        },
+        {
+          "profile_id": "3",
+          "name": "codex-46",
+          "provider": "codex",
+          "mode": "live",
+          "source": "live_endpoint",
+          "captured_at": "2026-11-21T12:00:05Z",
+          "client_version": null,
+          "plan": null,
+          "windows": {
+            "five_hour": {
+              "used_percent": 30.0,
+              "resets_at": "2026-11-21T14:00:05Z",
+              "captured_at": "2026-11-21T12:00:05Z",
+              "window_seconds": 18000,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 60.0,
+                "reserve_percent": 30.0,
+                "runs_out_at": "2026-11-21T14:00:05Z",
+                "lasts_until_reset": true
+              }
+            },
+            "weekly": {
+              "used_percent": 12.0,
+              "resets_at": "2026-11-24T12:00:05Z",
+              "captured_at": "2026-11-21T12:00:05Z",
+              "window_seconds": 604800,
+              "reason": null,
+              "pace": {
+                "elapsed_percent": 57.1,
+                "reserve_percent": 45.1,
+                "runs_out_at": "2026-11-24T12:00:05Z",
+                "lasts_until_reset": true
+              }
+            },
+            "extra": []
+          },
+          "reset_credits": {
+            "state": "not_recorded",
+            "count": null,
+            "expires_state": "not_recorded",
+            "expires_at": null
+          },
+          "diagnostics": []
+        },
+        {
+          "profile_id": "4",
+          "name": "codex-47",
+          "provider": "codex",
+          "mode": "live",
+          "source": null,
+          "captured_at": null,
+          "client_version": null,
+          "plan": null,
+          "windows": {
+            "five_hour": {
+              "used_percent": null,
+              "resets_at": null,
+              "captured_at": null,
+              "window_seconds": 18000,
+              "reason": "live_unavailable",
+              "pace": null
+            },
+            "weekly": {
+              "used_percent": null,
+              "resets_at": null,
+              "captured_at": null,
+              "window_seconds": 604800,
+              "reason": "live_unavailable",
+              "pace": null
+            },
+            "extra": null
+          },
+          "reset_credits": {
+            "state": "not_recorded",
+            "count": null,
+            "expires_state": "not_recorded",
+            "expires_at": null
+          },
+          "diagnostics": [
+            {
+              "code": "live_unavailable",
+              "message": "The official client did not return usable usage data."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "mode": "local",
+      "live": {
+        "state": "off",
+        "enabled": false,
+        "acknowledged_warning": null,
+        "current_warning": 2,
+        "verified": false
+      },
+      "refresh_interval_seconds": null,
+      "profiles": [
+        {
+          "profile_id": "1",
+          "name": "claude-work",
+          "provider": "claude",
+          "mode": "inherit",
+          "plan_label": "Max 5x",
+          "claude_statusline": false
+        },
+        {
+          "profile_id": "2",
+          "name": "codex-45",
+          "provider": "codex",
+          "mode": "inherit",
+          "plan_label": null,
+          "claude_statusline": null
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage",
+    "ok": true,
+    "revision": "9",
+    "data": {
+      "mode": "live",
+      "live": {
+        "state": "needs_acknowledgement",
+        "enabled": true,
+        "acknowledged_warning": 1,
+        "current_warning": 2,
+        "verified": false
+      },
+      "refresh_interval_seconds": null,
+      "profiles": [
+        {
+          "profile_id": "1",
+          "name": "claude-work",
+          "provider": "claude",
+          "mode": "inherit",
+          "plan_label": "Max 5x",
+          "claude_statusline": false
+        },
+        {
+          "profile_id": "2",
+          "name": "codex-45",
+          "provider": "codex",
+          "mode": "inherit",
+          "plan_label": null,
+          "claude_statusline": null
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.live",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": null,
+      "name": null,
+      "warnings": [
+        {
+          "code": "live_unverified",
+          "message": "LIVE has not been verified against real accounts."
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.mode",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": "2",
+      "name": "codex-45",
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.interval",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": null,
+      "name": null,
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.claude-statusline",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": "1",
+      "name": "claude-work",
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.plan-label",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": "1",
+      "name": "claude-work",
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "usage",
+    "ok": false,
+    "error": {
+      "code": "live_disabled",
+      "message": "LIVE usage is off; enable it in settings first."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.live",
+    "ok": false,
+    "error": {
+      "code": "confirmation_required",
+      "message": "Enabling LIVE usage requires --acknowledge-risk."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.claude-statusline",
+    "ok": false,
+    "error": {
+      "code": "statusline_exists",
+      "message": "This profile already has its own statusLine; LarpCC will not replace it."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "settings.usage.claude-statusline",
+    "ok": false,
+    "error": {
+      "code": "statusline_unverifiable",
+      "message": "LarpCC could not confirm that this profile has no statusLine."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "doctor",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "profile": {
+        "id": "2",
+        "name": "codex-45",
+        "provider": "codex",
+        "state": "active",
+        "surfaces": {
+          "cli": {
+            "enabled": true,
+            "path": "/fixture/root/profiles/2/cli",
+            "state": "ok"
+          },
+          "desktop": {
+            "enabled": false,
+            "path": "/fixture/root/profiles/2/desktop",
+            "state": "ok"
+          }
+        },
+        "aliases": [
+          {
+            "name": "codex-45",
+            "profile_id": "2",
+            "surface": "cli",
+            "path": "/fixture/root/bin/codex-45",
+            "state": "ok"
+          }
+        ],
+        "desktop_binding": {
+          "path": null,
+          "recorded_version": null,
+          "detected_version": null,
+          "state": "unbound",
+          "qualified": false
+        }
+      },
+      "detected_versions": [
+        {
+          "provider": "codex",
+          "surface": "cli",
+          "binding": {
+            "path": "/fixture/vendor/codex",
+            "recorded_version": "1.2.3",
+            "detected_version": null,
+            "state": "ok",
+            "qualified": false
+          }
+        }
+      ],
+      "native_auth": "not_observed",
+      "native_rows": [],
+      "diagnostics": [
+        {
+          "code": "version_unapproved",
+          "message": "No reviewed version probe matches the codex executable."
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.evidence",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "provider": "codex",
+      "path": "/fixture/vendor/codex",
+      "resolved_path": "/fixture/vendor/codex-native/codex",
+      "identity": {
+        "kind": "unix",
+        "dev": "16777230",
+        "ino": "4242"
+      },
+      "owner_uid": "501",
+      "mode": "0755",
+      "size": "1048576",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "cdhash": null,
+      "os": "macos",
+      "arch": "aarch64"
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.detect",
+    "ok": true,
+    "revision": "0",
+    "data": {
+      "executables": [],
+      "desktop_apps": [],
+      "skipped": [
+        {
+          "provider": "codex",
+          "path": "/fixture/.codex/bin/codex",
+          "reason": "inside provider home"
+        }
+      ],
+      "limited": false
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.detect",
+    "ok": true,
+    "revision": "0",
+    "data": {
+      "executables": [
+        {
+          "provider": "codex",
+          "path": "/fixture/bin/codex",
+          "resolved_path": "/fixture/codex/2.0.0",
+          "identity": {
+            "kind": "unix",
+            "dev": "10",
+            "ino": "1234"
+          },
+          "size": "1024",
+          "install_kind": "native",
+          "bindable": true,
+          "bind_reason": null,
+          "qualified": false,
+          "bound": false,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "cdhash": null,
+          "version": null,
+          "version_diagnostic": "version_probe_unavailable"
+        }
+      ],
+      "desktop_apps": [],
+      "skipped": [],
+      "limited": false
     }
   }
 ]

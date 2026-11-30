@@ -57,6 +57,34 @@ reference-only renders and fixed redacted output. Provider account restrictions
 cannot be ruled out. Native identity/refresh/logout support requires separately
 authorized finite stage-3 sheets; names/status/desktop receipts prove none of it.
 
+## Stage 11 usage limits (D14, amended by D56)
+
+User decision 2026-11-17, explicit and informed (the lead explained the ban
+risk first): show each profile's 5-hour and weekly limits and reset times in the
+CLI and the Mac app, with **both** modes, LOCAL as the default and LIVE opt-in in
+settings. Scope is this feature only, exactly as [stage 11](docs/stages/11-usage.md)
+specifies; every other invariant stays binding.
+
+- Invariants 2 and 3 hold for both modes. LIVE requires explicit consent and
+  a qualified official client. That client handles authentication and asks
+  the provider for usage; LarpCC exchanges only the usage protocol over stdio.
+- Invariant 5 is unchanged: LIVE runs only in a foreground `usage` invocation
+  (user action, or the GUI's opt-in interval while a usage view is visible).
+  No daemon, schedule, login item or background refresh is started by Larp.
+- Stage 04's "never reads auth/history/session contents" is narrowed for LOCAL
+  Codex only: a bounded, confined streaming reader extracts allowlisted
+  rate-limit and plan fields from the profile's own session logs and retains
+  nothing else. LarpCC does not read native config values; the opt-in Claude capture only checks whether a `statusLine` key
+  exists, so it never overwrites a user's own statusLine (D29).
+- Plan: the user-entered label, else the plan the client recorded in the LOCAL
+  non-credential data above (D29), else in LIVE the plan in the Codex usage
+  response (D32). Never read from tokens or credential files; provider plans are
+  held in memory for one invocation and never stored (as D14/D26).
+  Account email/plan from status output is stage 14 (D25/D26).
+- LIVE is built
+  and tested against fakes and labelled unverified until the user authorizes a
+  real-account qualification.
+
 ## Data and ownership amendments
 
 Registry v3 adds surfaces, aliases and desktop bindings in **one** bump; derive
@@ -102,8 +130,7 @@ already loaded. Remote native run remains closed pending qualification.
 - The user-invoked system SSH child is the only network transport used by
   Larp for remote management. Remote Larp follows the same safety rules.
   Stage 11 usage is LOCAL-only for remote profiles, even when a host permits
-  LIVE for local callers. A routed request never reads a usage token or
-  contacts a provider endpoint.
+  LIVE for local callers. A routed request never starts an official client to fetch usage.
 
 ## Ordered slices and gates
 
@@ -117,6 +144,7 @@ already loaded. Remote native run remains closed pending qualification.
 | 08 | [JSON/doctor/injection](docs/stages/08-json-launch-doctor.md), completes CLI | frozen schema:1, version-only detection, invented-row injection; native ROWS empty |
 | 09 | [desktop](docs/stages/09-desktop.md), after CLI | MAC local dispatch interface and separate native proof; uncertain binding/focus/qualification refuses |
 | 10 | [native GUI](docs/stages/10-native-gui.md), after CLI/desktop | SwiftUI consumes CLI JSON, explicit toggles; stale/unknown schema fails safely |
+| 11 | [usage limits](docs/stages/11-usage.md), after 08 (D14) | `usage`/settings/plan-label CLI ships first; LOCAL readers, fake-only LIVE; the app step, then the menu-bar step, each start only after separate lead approval (the lead asks the user) |
 | 13 | [remote hosts](docs/stages/13-remote-hosts.md), after local CLI/GUI | SSH management and explicit catalog copy/sync; remote usage LOCAL only |
 
 Stages 05–07 can be independently implemented after the exact seed if lead
@@ -140,6 +168,43 @@ rows remain empty until concrete reviewed
 qualification, regardless of successful engineering/UI checks. Packaging/release,
 signing/distribution and credentials/spending require later scoped gates; old
 stage-5 release goals are retained as future requirements, not this PR's completion.
+
+## Account summary
+
+Stage 14 follows the local CLI contract. [Account summary and profile extras](docs/stages/14-account-summary.md)
+freezes the CLI step only. The app and menu-bar steps each wait for the
+lead to ask the user, per the rollout order.
+
+- D25: `larp cc status NAME` shows the account email (in full) and plan by
+  default, in human and JSON output, from the official client's status
+  operation only. JSON uses the new `status.account` variant.
+  `--no-account` returns the unchanged metadata `status` and never runs a
+  client. This amends "JSON status is local metadata; human native status is
+  still gated pass-through" above for `status NAME` only: status output is
+  captured by an exact-row parser instead of passed through.
+  Under `--host` (implemented with stage 13) the remote Larp runs its own
+  status and returns the same variant over the user's SSH, only on explicit
+  user action, with never-store on both ends.
+- D26: email and plan are never stored by LarpCC or the app. Parsing is
+  exact-version and fail-closed (`account: unknown`). Invariant 2 stays: no
+  token or credential file reads, ever. Invariant 3 stays: LarpCC makes no
+  network calls; only the official child may.
+- D27: provider version, display name, default launch arguments (inert until
+  a run row widens its grammar) and the usage text graph from stage 11 local
+  data. Registry v4 and its JSON fields are a separate amendment.
+- D24: real-account qualification on the user's Mac with throwaway profiles,
+  the user completing every sign-in. This supersedes "Real-account tests
+  remain unauthorized" for that session only, after the lead merges the plan.
+  Each native operation, including the first status call, is blocked unless
+  the exact build's credential backend, key, precedence and fallback are
+  proven per-home (gate G0). No login runs until G0 proves status and login
+  plus one sign-out path (logout or an approved cleanup path). Once login has
+  been dispatched, every outcome (including failure, cancellation and
+  timeout) runs: confirmed reap and quiescence of the login process tree, then
+  the sign-out path, then confirmed sign-out, and only then deletion. A
+  missing confirmation keeps the throwaway state for recovery and blocks the
+  row. PII-capable observations run only in the user's
+  unrecorded terminal. Rows land in a separate implementation PR.
 
 ---
 

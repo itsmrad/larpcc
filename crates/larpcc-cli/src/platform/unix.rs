@@ -1,4 +1,6 @@
 use super::*;
+#[path = "unix/detection.rs"]
+pub(crate) mod detection;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read},
@@ -226,19 +228,16 @@ pub fn inspect_home(path: &Path) -> Result<DirStatus, Error> {
         Err(_) => DirStatus::Unsafe("access control cannot be verified".into()),
     })
 }
-fn trusted(path: &Path, meta: &fs::Metadata) -> Result<(), Error> {
-    if meta.uid() != 0 && meta.uid() != uid() {
-        return Err(unsafe_path(path, "is owned by an untrusted principal"));
-    }
-    if meta.mode() & 0o022 != 0 {
-        return Err(unsafe_path(
-            path,
-            if meta.is_dir() {
-                "has a foreign-writable ancestor"
-            } else {
-                "is writable by group or other users"
-            },
-        ));
+fn trusted(path: &Path, meta: &fs::Metadata, ancestry: Ancestry) -> Result<(), Error> {
+    if let Some(reason) = trust_reason(
+        meta.mode(),
+        meta.uid(),
+        meta.gid(),
+        uid(),
+        meta.is_dir(),
+        ancestry,
+    ) {
+        return Err(unsafe_path(path, reason));
     }
     acl(path)
 }
@@ -247,9 +246,12 @@ fn resolve(
     path: &Path,
     hops: &mut usize,
     handles: &mut Vec<CheckedObject>,
+    ancestry: Ancestry,
+    has_suffix: bool,
 ) -> Result<PathBuf, Error> {
     let mut current = PathBuf::from("/");
-    for component in path.components() {
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
         use std::path::Component;
         match component {
             Component::RootDir | Component::CurDir => continue,
@@ -265,6 +267,8 @@ fn resolve(
                 ));
             }
         }
+        // A link's target is still an ancestor when the original spelling has more components.
+        let is_ancestor = has_suffix || components.peek().is_some();
         let meta = fs::symlink_metadata(&current).map_err(|e| io_error("inspect", &current, e))?;
         if meta.file_type().is_symlink() {
             *hops += 1;
@@ -283,9 +287,14 @@ fn resolve(
             } else {
                 current.parent().unwrap_or(Path::new("/")).join(target)
             };
-            current = resolve(&target, hops, handles)?;
+            current = resolve(&target, hops, handles, ancestry, is_ancestor)?;
         } else {
-            trusted(&current, &meta)?;
+            let scope = if is_ancestor {
+                ancestry
+            } else {
+                Ancestry::Strict
+            };
+            trusted(&current, &meta, scope)?;
             if meta.is_dir() {
                 let file = open(&current, ObjectKind::Directory, false)?;
                 let opened = file
@@ -313,7 +322,7 @@ pub fn anchor(path: &Path) -> Result<AnchoredPath, Error> {
     loop {
         match fs::symlink_metadata(parent) {
             Ok(_) => {
-                resolve(parent, &mut 0, &mut ancestors)?;
+                resolve(parent, &mut 0, &mut ancestors, Ancestry::Strict, false)?;
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -325,7 +334,7 @@ pub fn anchor(path: &Path) -> Result<AnchoredPath, Error> {
         }
     }
     let root_meta = fs::metadata("/").map_err(|e| io_error("inspect", Path::new("/"), e))?;
-    trusted(Path::new("/"), &root_meta)?;
+    trusted(Path::new("/"), &root_meta, Ancestry::Strict)?;
     Ok(AnchoredPath { ancestors })
 }
 pub fn create_file(path: &Path) -> Result<CheckedObject, Error> {
@@ -374,7 +383,14 @@ enum Own {
     Require,
 }
 pub fn executable(path: &Path, root: &Path) -> Result<(PathBuf, FileIdentity), Error> {
-    executable_policy(path, root, Own::Reject)
+    executable_policy(path, root, Own::Reject, Ancestry::ProviderExecutable)
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn system_executable(
+    path: &Path,
+    root: &Path,
+) -> Result<(PathBuf, FileIdentity), Error> {
+    executable_policy(path, root, Own::Reject, Ancestry::Strict)
 }
 // The running image, not whatever now occupies its path, defines self.
 #[cfg(target_os = "linux")]
@@ -441,12 +457,25 @@ pub(crate) fn running_identity(_path: &Path) -> Result<FileIdentity, Error> {
 pub(crate) fn running_identity(_path: &Path) -> Result<FileIdentity, Error> {
     Err(Error::NamespaceUnverified)
 }
-fn executable_policy(path: &Path, root: &Path, own: Own) -> Result<(PathBuf, FileIdentity), Error> {
+fn executable_policy(
+    path: &Path,
+    root: &Path,
+    own: Own,
+    ancestry: Ancestry,
+) -> Result<(PathBuf, FileIdentity), Error> {
     let invalid = |reason: &str| unsafe_path(path, reason);
     let mut handles = Vec::new();
-    let resolved = resolve(path, &mut 0, &mut handles)?;
-    let canonical_root = canonical_missing(root)?;
-    if contains_path(&resolved, &canonical_root)? {
+    let resolved = resolve(path, &mut 0, &mut handles, ancestry, false)?;
+    // Identity, not spelling: case variants and firmlinks of the root are the root.
+    let parent = resolved.parent().unwrap_or(Path::new("/"));
+    let inside = match DirId::open_dir(root) {
+        // Nothing exists inside a root that does not exist yet; later errors all refuse.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        root_dir => root_dir
+            .and_then(|r| r.contains(parent))
+            .map_err(|e| io_error("inspect", root, e))?,
+    };
+    if inside {
         return Err(invalid("is inside the Larp CC data directory"));
     }
     let meta = fs::symlink_metadata(&resolved).map_err(|e| io_error("inspect", path, e))?;
@@ -495,32 +524,84 @@ fn executable_policy(path: &Path, root: &Path, own: Own) -> Result<(PathBuf, Fil
     }
     Ok((resolved, identity(&opened)))
 }
-fn canonical_missing(path: &Path) -> Result<PathBuf, Error> {
-    let mut suffix = Vec::new();
-    let mut prefix = path;
-    loop {
-        match fs::canonicalize(prefix) {
-            Ok(mut p) => {
-                for s in suffix.iter().rev() {
-                    p.push(s);
-                }
-                return Ok(p);
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                suffix.push(
-                    prefix
-                        .file_name()
-                        .ok_or_else(|| {
-                            unsafe_path(path, "cannot resolve a trusted executable path")
-                        })?
-                        .to_owned(),
-                );
-                prefix = prefix
-                    .parent()
-                    .ok_or_else(|| unsafe_path(path, "cannot resolve a trusted executable path"))?;
-            }
-            Err(e) => return Err(io_error("inspect", path, e)),
+// Search-only handles: walking needs only traversal, not read permission (a 0711 `/`).
+#[cfg(target_os = "macos")]
+const SEARCH: libc::c_int = libc::O_SEARCH;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+// ponytail: other Unixes fall back to read handles, which need read permission on each directory.
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+const SEARCH: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
+
+/// A directory held open (search-only, O_DIRECTORY|O_NOFOLLOW) and identified by (st_dev, st_ino).
+/// Comparisons keep every handle open until decided. Callers must treat any error as a denial.
+pub struct DirId {
+    file: File,
+    id: (u64, u64),
+}
+impl DirId {
+    pub fn open_dir(path: &Path) -> io::Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: NUL-terminated path; no file is created.
+        Self::held(unsafe {
+            libc::open(path.as_ptr(), SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        })
+    }
+    fn parent(&self) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let flags = SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let name = c"..";
+        #[cfg(test)]
+        let name = tests::NEXT_PARENT_NAME.take().unwrap_or(name);
+        // SAFETY: live directory fd and a static NUL-terminated name.
+        Self::held(unsafe { libc::openat(self.file.as_raw_fd(), name.as_ptr(), flags) })
+    }
+    fn held(fd: libc::c_int) -> io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: a successful open returned a new owned fd.
+        let file = unsafe { File::from_raw_fd(fd) };
+        let meta = file.metadata()?;
+        Ok(Self {
+            id: (meta.dev(), meta.ino()),
+            file,
+        })
+    }
+    pub fn identity(&self) -> FileIdentity {
+        FileIdentity::Unix {
+            dev: self.id.0,
+            ino: self.id.1,
+        }
+    }
+    pub fn same_directory(a: &Path, b: &Path) -> io::Result<bool> {
+        let (a, b) = (Self::open_dir(a)?, Self::open_dir(b)?);
+        Ok(a.id == b.id)
+    }
+    /// Walks `..` from `dir` until this directory (inside) or the process root (outside).
+    /// Device and mount changes are deliberately allowed: on macOS the walk from
+    /// /opt/homebrew or /Users crosses the Data/System volume boundary. Residual: a Linux
+    /// bind mount of a directory below the root, mounted outside it, walks `..` up the
+    /// mount point's ancestors and never meets the root; creating one needs privilege.
+    pub fn contains(&self, dir: &Path) -> io::Result<bool> {
+        let top = Self::open_dir(Path::new("/"))?;
+        let mut current = Self::open_dir(dir)?;
+        for _ in 0..4096 {
+            if current.id == self.id {
+                return Ok(true);
+            }
+            if current.id == top.id {
+                return Ok(false);
+            }
+            let parent = current.parent()?;
+            if parent.id == current.id {
+                return Err(io::Error::other("`..` stopped before the root directory"));
+            }
+            current = parent;
+        }
+        Err(io::Error::other("directory nesting is too deep"))
     }
 }
 
@@ -618,24 +699,35 @@ pub fn contains_path(path: &Path, root: &Path) -> Result<bool, Error> {
 }
 
 pub(crate) fn open_artifact(path: &Path, root: &Path) -> Result<(File, FileIdentity), Error> {
-    open_artifact_policy(path, root, Own::Reject)
+    open_artifact_policy(path, root, Own::Reject, Ancestry::ProviderExecutable)
+}
+pub(crate) fn open_larp_artifact(path: &Path, root: &Path) -> Result<(File, FileIdentity), Error> {
+    open_artifact_policy(path, root, Own::Reject, Ancestry::Strict)
 }
 /// Alias source: the same trusted executable pipeline, accepting only the running Larp image.
 pub(crate) fn open_current_larp(root: &Path) -> Result<(File, FileIdentity, PathBuf), Error> {
     let path = std::env::current_exe().map_err(|e| io_error("inspect", root, e))?;
     let path = fs::canonicalize(&path).map_err(|e| io_error("resolve", &path, e))?;
-    let (file, identity) =
-        open_artifact_policy(&path, root, Own::Require).map_err(|error| match error {
-            Error::NamespaceUnverified => Error::AliasImageUnverified,
-            error => error,
-        })?;
+    let (file, identity) = open_running_larp(&path, root)?;
     Ok((file, identity, path))
 }
-fn open_artifact_policy(path: &Path, root: &Path, own: Own) -> Result<(File, FileIdentity), Error> {
-    let (resolved, expected) = executable_policy(path, root, own)?;
+/// `path` must reach the running Larp image through the trusted executable pipeline.
+pub(crate) fn open_running_larp(path: &Path, root: &Path) -> Result<(File, FileIdentity), Error> {
+    open_artifact_policy(path, root, Own::Require, Ancestry::Strict).map_err(|error| match error {
+        Error::NamespaceUnverified => Error::AliasImageUnverified,
+        error => error,
+    })
+}
+fn open_artifact_policy(
+    path: &Path,
+    root: &Path,
+    own: Own,
+    ancestry: Ancestry,
+) -> Result<(File, FileIdentity), Error> {
+    let (resolved, expected) = executable_policy(path, root, own, ancestry)?;
     let file = open(&resolved, ObjectKind::File, false)?;
     let meta = file.metadata().map_err(|e| io_error("inspect", path, e))?;
-    trusted(&resolved, &meta)?;
+    trusted(&resolved, &meta, Ancestry::Strict)?;
     acl_file(&file, path)?;
     if !meta.is_file() || meta.mode() & 0o111 == 0 || identity(&meta) != expected {
         return Err(Error::ArtifactInvalid);
@@ -695,12 +787,25 @@ extern "C" fn auth_signal(signal: i32) {
     let bit = match signal {
         libc::SIGTERM => 1,
         libc::SIGHUP => 2,
+        libc::SIGINT => 4,
         _ => 0,
     };
     AUTH_SIGNALS.fetch_or(bit, std::sync::atomic::Ordering::SeqCst);
 }
-struct AuthSignals(Vec<(i32, libc::sigaction)>);
+pub(crate) struct AuthSignals(Vec<(i32, libc::sigaction)>);
 impl AuthSignals {
+    pub(crate) fn pending(&self) -> Option<i32> {
+        pending_auth_signal().or_else(|| {
+            (AUTH_SIGNALS.load(std::sync::atomic::Ordering::SeqCst) & 4 != 0)
+                .then_some(libc::SIGINT)
+        })
+    }
+
+    pub(crate) fn finish(self) -> Result<(), Error> {
+        drop(self);
+        Ok(())
+    }
+
     fn install() -> Result<Self, Error> {
         AUTH_SIGNALS.store(0, std::sync::atomic::Ordering::SeqCst);
         let mut saved = Self(Vec::new());
@@ -786,7 +891,7 @@ impl Drop for AuthMask {
         }
     }
 }
-fn cancel_reap(pid: libc::pid_t) {
+pub(crate) fn cancel_reap(pid: libc::pid_t) {
     // SAFETY: pid is the known unreaped direct child. Never kill an unknown tree.
     unsafe {
         libc::kill(pid, libc::SIGKILL);
@@ -817,6 +922,16 @@ fn pending_auth_signal() -> Option<i32> {
         None
     }
 }
+const USAGE_ENV: &[&str] = &["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG"];
+
+pub(crate) fn usage_env_keys() -> Vec<std::ffi::OsString> {
+    USAGE_ENV
+        .iter()
+        .filter(|key| std::env::var_os(key).is_some())
+        .map(std::ffi::OsString::from)
+        .collect()
+}
+
 struct AuthExec {
     path: std::ffi::CString,
     _argv: Vec<std::ffi::CString>,
@@ -830,7 +945,7 @@ unsafe impl Send for AuthExec {}
 // SAFETY: all storage is immutable after construction; exec only reads the buffers.
 unsafe impl Sync for AuthExec {}
 impl AuthExec {
-    fn prepare(plan: &crate::launch::LaunchPlan) -> Result<Self, Error> {
+    fn prepare(plan: &crate::launch::LaunchPlan, usage: bool) -> Result<Self, Error> {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
         let invalid = || Error::Launch {
             path: plan.executable.clone(),
@@ -845,7 +960,15 @@ impl AuthExec {
         for arg in &plan.argv {
             args.push(string(arg.as_bytes())?);
         }
-        let mut inherited = std::env::vars_os().collect::<Vec<_>>();
+        let mut inherited = if usage {
+            USAGE_ENV
+                .iter()
+                .copied()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key.into(), value)))
+                .collect()
+        } else {
+            std::env::vars_os().collect::<Vec<_>>()
+        };
         for (key, value) in &plan.env_delta {
             inherited.retain(|(k, _)| k != key);
             inherited.push((key.clone(), value.clone()));
@@ -888,16 +1011,14 @@ impl AuthExec {
     }
 }
 
-pub(crate) fn auth_spawn_wait(plan: &crate::launch::LaunchPlan) -> Result<AuthExit, Error> {
+fn auth_command(
+    plan: &crate::launch::LaunchPlan,
+    signals: &AuthSignals,
+    capture: bool,
+    usage: bool,
+) -> Result<std::process::Command, Error> {
     use std::os::unix::process::CommandExt;
-    let prepared = AuthExec::prepare(plan)?;
-    let signals = AuthSignals::install()?;
-    if auth_fault(3) {
-        return Ok(AuthExit::Signal(libc::SIGTERM));
-    }
-    if let Some(signal) = pending_auth_signal() {
-        return Ok(AuthExit::Signal(signal));
-    }
+    let prepared = AuthExec::prepare(plan, usage)?;
     let mut command = std::process::Command::new(&plan.executable);
     if let Some(cwd) = &plan.cwd {
         command.current_dir(cwd);
@@ -915,6 +1036,9 @@ pub(crate) fn auth_spawn_wait(plan: &crate::launch::LaunchPlan) -> Result<AuthEx
     // cannot use execvp's shell fallback. No allocation, locks or environment access.
     unsafe {
         command.pre_exec(move || {
+            if capture && libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
             for (signal, action) in &ignored {
                 if libc::sigaction(*signal, action, std::ptr::null_mut()) != 0 {
                     return Err(io::Error::last_os_error());
@@ -922,6 +1046,34 @@ pub(crate) fn auth_spawn_wait(plan: &crate::launch::LaunchPlan) -> Result<AuthEx
             }
             Err(prepared.execute())
         });
+    }
+    Ok(command)
+}
+
+pub(crate) fn auth_capture_command(
+    plan: &crate::launch::LaunchPlan,
+) -> Result<(std::process::Command, AuthSignals), Error> {
+    let signals = AuthSignals::install()?;
+    let command = auth_command(plan, &signals, true, false)?;
+    Ok((command, signals))
+}
+
+pub(crate) fn usage_command(
+    plan: &crate::launch::LaunchPlan,
+) -> Result<(std::process::Command, AuthSignals), Error> {
+    let signals = AuthSignals::install()?;
+    let command = auth_command(plan, &signals, true, true)?;
+    Ok((command, signals))
+}
+
+pub(crate) fn auth_spawn_wait(plan: &crate::launch::LaunchPlan) -> Result<AuthExit, Error> {
+    let signals = AuthSignals::install()?;
+    let mut command = auth_command(plan, &signals, false, false)?;
+    if auth_fault(3) {
+        return Ok(AuthExit::Signal(libc::SIGTERM));
+    }
+    if let Some(signal) = pending_auth_signal() {
+        return Ok(AuthExit::Signal(signal));
     }
     let child = command.spawn().map_err(|source| Error::Launch {
         path: plan.executable.clone(),
@@ -1041,7 +1193,7 @@ pub(crate) fn read_skill_object(
     {
         return Err(unsafe_path(path, "is not a regular package object"));
     }
-    trusted(path, &meta)?;
+    trusted(path, &meta, Ancestry::Strict)?;
     acl_file(&file, path)?;
     Ok(CheckedObject {
         file,
@@ -1112,6 +1264,12 @@ pub(crate) fn vendor_app_anchor(path: &Path) -> Result<AnchoredPath, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        // Override one lookup on the calling test thread after the directory handles are open.
+        pub(super) static NEXT_PARENT_NAME: std::cell::Cell<Option<&'static std::ffi::CStr>> = const { std::cell::Cell::new(None) };
+    }
+
     #[test]
     fn disappearing_safe_temp_is_missing_but_unsafe_observation_and_other_errors_refuse() {
         use std::os::unix::fs::PermissionsExt;
@@ -1217,6 +1375,146 @@ mod tests {
             assert_eq!(calls, 1);
             assert!(matches!(error, Error::ManagedMode { .. }));
         }
+    }
+    // A private temp holding root "Managed" with a native executable at Managed/bin/tool.
+    fn containment_fixture() -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = std::env::var_os("LARPCC_TEST_PARENT")
+            .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+        let temporary = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)
+            .unwrap();
+        let root = temporary.path().join("Managed");
+        for dir in [&root, &root.join("bin"), &temporary.path().join("outside")] {
+            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        for tool in [root.join("bin/tool"), temporary.path().join("outside/tool")] {
+            fs::copy(std::env::current_exe().unwrap(), &tool).unwrap();
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        (temporary, root)
+    }
+    #[test]
+    fn dir_id_compares_identity_and_denies_on_error() {
+        let (temporary, root) = containment_fixture();
+        let bin = root.join("bin");
+        let link = temporary.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(DirId::same_directory(&root, &bin.join("..")).unwrap());
+        assert!(!DirId::same_directory(&root, &bin).unwrap());
+        // The final component is never followed; intermediate components are.
+        assert!(DirId::open_dir(&link).is_err());
+        assert!(DirId::same_directory(&bin, &link.join("bin")).unwrap());
+        assert!(DirId::open_dir(&bin.join("tool")).is_err());
+        let within = |dir: &Path, ancestor: &Path| DirId::open_dir(ancestor)?.contains(dir);
+        assert!(within(&bin, &root).unwrap());
+        assert!(within(&root, &root).unwrap());
+        assert!(!within(&root, &bin).unwrap());
+        assert!(!within(&temporary.path().join("outside"), &root).unwrap());
+        assert!(within(&bin, Path::new("/")).unwrap());
+        assert!(within(&bin, &temporary.path().join("missing")).is_err());
+        // Once the root is held, a missing directory refuses instead of reading as outside.
+        assert!(within(&temporary.path().join("missing"), &root).is_err());
+    }
+    #[test]
+    fn dir_id_walks_directories_it_may_search_but_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let (temporary, root) = containment_fixture();
+        let sealed = root.join("sealed");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(sealed.join("inner"))
+            .unwrap();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o300)).unwrap();
+        let result = DirId::open_dir(&root).and_then(|r| r.contains(&sealed.join("inner")));
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.unwrap());
+        drop(temporary);
+    }
+    fn inside(path: &Path, root: &Path) -> bool {
+        matches!(executable(path, root),
+            Err(Error::Unsafe { reason, .. }) if reason == "is inside the Larp CC data directory")
+    }
+    #[test]
+    fn containment_baseline_and_outside_executables() {
+        let (temporary, root) = containment_fixture();
+        assert!(inside(&root.join("bin/tool"), &root));
+        let outside = temporary.path().join("outside/tool");
+        executable(&outside, &root).unwrap();
+        executable(&outside, &temporary.path().join("missing")).unwrap();
+        // A sibling sharing the root's name prefix is not inside it.
+        fs::rename(
+            temporary.path().join("outside"),
+            temporary.path().join("ManagedX"),
+        )
+        .unwrap();
+        executable(&temporary.path().join("ManagedX/tool"), &root).unwrap();
+    }
+    #[test]
+    fn containment_refuses_not_found_after_holding_root() {
+        let (temporary, root) = containment_fixture();
+        let outside = temporary.path().join("outside/tool");
+        NEXT_PARENT_NAME.set(Some(c"missing"));
+        let error = executable(&outside, &root).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Io { action: "inspect", path, source }
+                if path == root && source.kind() == io::ErrorKind::NotFound
+        ));
+    }
+    #[test]
+    fn containment_refuses_parent_walk_stalled_before_root() {
+        let (temporary, root) = containment_fixture();
+        let outside = temporary.path().join("outside/tool");
+        NEXT_PARENT_NAME.set(Some(c"."));
+        let error = executable(&outside, &root).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Io { action: "inspect", path, source }
+                if path == root && source.to_string() == "`..` stopped before the root directory"
+        ));
+    }
+    #[test]
+    fn containment_holds_for_symlinked_spellings() {
+        let (temporary, root) = containment_fixture();
+        let link = temporary.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(inside(&link.join("bin/tool"), &root));
+        let ancestor = temporary.path().join("ancestor");
+        std::os::unix::fs::symlink(temporary.path(), &ancestor).unwrap();
+        assert!(inside(&root.join("bin/tool"), &ancestor.join("Managed")));
+        assert!(inside(&ancestor.join("Managed/bin/tool"), &root));
+    }
+    #[test]
+    fn containment_holds_for_case_variant_spellings() {
+        let (temporary, root) = containment_fixture();
+        let upper = temporary.path().join("MANAGED");
+        let insensitive =
+            fs::metadata(&upper).is_ok_and(|m| m.ino() == fs::metadata(&root).unwrap().ino());
+        if !insensitive {
+            eprintln!("skipped: case-sensitive volume");
+            return;
+        }
+        assert!(inside(&upper.join("bin/tool"), &root));
+        assert!(inside(&root.join("bin/tool"), &upper));
+        assert!(inside(&temporary.path().join("managed/BIN/tool"), &root));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn containment_holds_for_the_data_volume_firmlink_spelling() {
+        let (_temporary, root) = containment_fixture();
+        let firm = Path::new("/System/Volumes/Data").join(root.strip_prefix("/").unwrap());
+        if !root.starts_with("/Users") || fs::metadata(&firm).is_err() {
+            eprintln!(
+                "skipped: no Data volume firmlink spelling for {}",
+                root.display()
+            );
+            return;
+        }
+        assert!(inside(&firm.join("bin/tool"), &root));
+        assert!(inside(&root.join("bin/tool"), &firm));
     }
     #[cfg(feature = "synthetic-launch")]
     #[test]
