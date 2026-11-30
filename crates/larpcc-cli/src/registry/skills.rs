@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -1439,6 +1439,7 @@ pub(super) fn profile_commit(
 pub(super) mod tests {
     use super::*;
     use crate::registry::{Provider, Surface};
+    use std::io::Write;
     fn name(s: &str) -> ProfileName {
         ProfileName::parse_new(s).unwrap()
     }

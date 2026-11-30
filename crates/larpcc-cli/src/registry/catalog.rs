@@ -4,19 +4,20 @@ use super::{
     mcp, paths, skills, store,
 };
 use crate::{
-    platform::{self, FileIdentity, ObjectKind},
+    platform::{self, ObjectKind},
     remote::{mcp_frame, skill_frame},
     share::{self, mcp::Transport},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+
+mod import_stage;
+use import_stage::ImportStage;
 
 pub(crate) fn list(registry: &Registry, kind: Kind) -> Result<(u64, Value), Error> {
     let (data, _guard) = store::snapshot(registry.root(), registry.expected)?;
@@ -133,8 +134,8 @@ pub(crate) fn import_skills(
 ) -> Result<(bool, u64), Error> {
     before_commit(deadline)?;
     import_preflight(registry, entry, sha256)?;
-    let stage = ImportStage::new(registry.root())?;
-    let package = stage.stage(files, sha256, deadline)?;
+    let stage = ImportStage::new(registry)?;
+    let package = stage.stage(entry, files, sha256, deadline)?;
     journal_outcome(
         registry.root(),
         skills::catalog_import(registry, entry, package, deadline),
@@ -244,95 +245,5 @@ pub(crate) fn frame_error(error: skill_frame::Error) -> Error {
             &path,
             std::io::Error::other("frame I/O failed"),
         ),
-    }
-}
-
-static STAGE_ID: AtomicU64 = AtomicU64::new(0);
-struct ImportStage {
-    root: PathBuf,
-    objects: Vec<(PathBuf, FileIdentity, ObjectKind)>,
-    _ancestors: platform::AnchoredPath,
-}
-
-impl ImportStage {
-    fn new(root: &Path) -> Result<Self, Error> {
-        let _guard = store::lock(root, Duration::from_secs(10))?;
-        let ancestors = platform::anchor(&root.join("import"))?;
-        for _ in 0..32 {
-            let sequence = STAGE_ID.fetch_add(1, Ordering::Relaxed);
-            let path = root.join(format!("skill-import-{}-{sequence}", std::process::id()));
-            match platform::create_directory(&path) {
-                Ok(object) => {
-                    return Ok(Self {
-                        root: path.clone(),
-                        objects: vec![(path, object.identity, ObjectKind::Directory)],
-                        _ancestors: ancestors,
-                    });
-                }
-                Err(Error::Io { source, .. })
-                    if source.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Err(Error::RecoveryRequired)
-    }
-
-    fn stage(
-        mut self,
-        files: Vec<(String, Vec<u8>)>,
-        sha256: &str,
-        deadline: Option<Instant>,
-    ) -> Result<share::skills::Package, Error> {
-        let mut directories = BTreeSet::new();
-        for (relative, bytes) in files {
-            before_commit(deadline)?;
-            let mut parts = relative.split('/').peekable();
-            let mut path = self.root.clone();
-            while let Some(part) = parts.next() {
-                path.push(part);
-                if parts.peek().is_some() && directories.insert(path.clone()) {
-                    let directory = platform::create_directory(&path)?;
-                    self.objects
-                        .push((path.clone(), directory.identity, ObjectKind::Directory));
-                }
-            }
-            let mut object = platform::create_file(&path)?;
-            self.objects
-                .push((path.clone(), object.identity, ObjectKind::File));
-            object
-                .file
-                .write_all(&bytes)
-                .map_err(|e| paths::io("stage skill file", &path, e))?;
-        }
-        let package = share::skills::Package::read(&self.root)?;
-        if package.sha256 != sha256 {
-            return Err(frame_error(skill_frame::Error::Corrupt));
-        }
-        before_commit(deadline)?;
-        Ok(package)
-    }
-}
-
-impl Drop for ImportStage {
-    fn drop(&mut self) {
-        for (path, identity, kind) in self.objects.iter().rev() {
-            if !platform::inspect(path, *kind).is_ok_and(|result| {
-                result.is_some_and(|object| {
-                    object.identity == *identity
-                        && (*kind != ObjectKind::File
-                            || platform::single_link(&object.file).is_ok())
-                })
-            }) {
-                continue;
-            }
-            #[cfg(windows)]
-            let _ = platform::remove_skill_leaf(path, identity, *kind);
-            #[cfg(unix)]
-            let _ = if *kind == ObjectKind::Directory {
-                std::fs::remove_dir(path)
-            } else {
-                std::fs::remove_file(path)
-            };
-        }
     }
 }

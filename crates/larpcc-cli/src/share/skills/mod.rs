@@ -145,6 +145,23 @@ impl Package {
             .map(|file| (file.path.as_str(), file.bytes.as_slice()))
     }
 
+    /// The frame decoder has already verified the paths, ordering and package digest.
+    pub(crate) fn from_catalog_frame(files: Vec<(String, Vec<u8>)>, sha256: &str) -> Self {
+        let mut directories = BTreeSet::new();
+        for (path, _) in &files {
+            directories.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
+        }
+        let directories = directories.into_iter().map(str::to_owned).collect();
+        Self {
+            files: files
+                .into_iter()
+                .map(|(path, bytes)| Entry { path, bytes })
+                .collect(),
+            directories,
+            sha256: sha256.into(),
+        }
+    }
+
     pub fn read(source: &Path) -> Result<Self> {
         Self::read_with(source, false, None)
     }
