@@ -1,3 +1,4 @@
+use super::catalog::write_atomic;
 use super::{Error, ProfileId, ProfileName, ProfileState, Registry, paths, store};
 #[cfg(unix)]
 use crate::share::skills::OwnedLink;
@@ -344,22 +345,7 @@ fn bounded<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, Error> {
     }
     Ok(bytes)
 }
-fn write_atomic(root: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
-    let path = root.join(name);
-    let tmp = root.join(format!("{name}.tmp"));
-    if let Some(object) = platform::inspect(&tmp, ObjectKind::File)? {
-        platform::single_link(&object.file)?;
-        drop(object);
-        fs::remove_file(&tmp).map_err(|e| paths::io("remove metadata temporary", &tmp, e))?;
-    }
-    let mut file = platform::create_file(&tmp)?.file;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| paths::io("write metadata", &tmp, e))?;
-    drop(file);
-    store::replace(&tmp, &path)?;
-    paths::sync(root)
-}
+
 fn validate(
     _root: &Path,
     index: &Index,
@@ -791,8 +777,7 @@ fn begin(
         mcp,
     };
     let bytes = bounded(&j, JOURNAL_LIMIT)?;
-    super::catalog::before_commit(deadline)?;
-    write_atomic(root, JOURNAL, &bytes)?;
+    super::catalog::publish_intent(root, JOURNAL, &bytes, deadline)?;
     fault("journal")?;
     apply(root, &mut j)
 }
@@ -1495,6 +1480,33 @@ pub(super) mod tests {
             default_home: Some(r.root().parent().unwrap().join("fake-home")),
         };
         r.skills_with_homes(action, Some(&homes))
+    }
+
+    #[test]
+    fn stage13_skills_cancel_before_and_after_intent_publication() {
+        use super::super::catalog::CANCEL_AFTER_PUBLICATION;
+        use crate::remote::set_test_cancellation;
+
+        let (_temp, registry, source) = fixture();
+        let package = Package::read(&source).unwrap();
+        let entry = name("example");
+
+        set_test_cancellation(true);
+        let result = catalog_import(&registry, &entry, package.clone(), None);
+        set_test_cancellation(false);
+        assert!(matches!(result, Err(Error::CatalogCancelled)));
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(!registry.root().join(format!("{JOURNAL}.tmp")).exists());
+        assert!(!skills::store_path(registry.root(), &entry).exists());
+
+        CANCEL_AFTER_PUBLICATION.set(true);
+        let result = catalog_import(&registry, &entry, package, None);
+        let cancelled = crate::remote::cancellation_requested();
+        set_test_cancellation(false);
+        assert!(cancelled);
+        assert_eq!(result.unwrap(), (true, 1));
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(skills::store_path(registry.root(), &entry).is_dir());
     }
 
     #[test]

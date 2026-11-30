@@ -8,7 +8,9 @@ pub(crate) mod skill_frame;
 mod transport;
 
 pub(crate) use address::{Address, Host};
-pub(crate) use cancel::Guard as CancellationGuard;
+#[cfg(test)]
+pub(crate) use cancel::set_test_cancellation;
+pub(crate) use cancel::{Guard as CancellationGuard, requested as cancellation_requested};
 pub(crate) use catalog_cli::Outcome as CatalogOutcome;
 pub(crate) use host_cli::HostCommand;
 #[allow(unused_imports)]

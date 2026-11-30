@@ -130,6 +130,11 @@ const COPY_TIMEOUT: Error = Error {
     message: "Catalog preparation exceeded its deadline before dispatch or commit.",
     exit: 1,
 };
+const COPY_CANCELLED: Error = Error {
+    code: "remote_timeout",
+    message: "Catalog preparation was cancelled before dispatch or commit.",
+    exit: 1,
+};
 const CATALOG_UNAVAILABLE: Error = Error {
     code: "catalog_unavailable",
     message: "The destination cannot use this MCP command or reference.",
@@ -234,7 +239,8 @@ impl CatalogCommand {
             Self::Apply { input, .. } => {
                 let transport = input.transport(cfg!(windows))?;
                 let (changed, revision) =
-                    catalog::apply_mcp(&registry, &input.entry, transport, None)?;
+                    catalog::apply_mcp(&registry, &input.entry, transport, None)
+                        .map_err(|error| preparation_error(error.into()))?;
                 (revision, receipt(&input.entry, changed))
             }
             Self::Copy {
@@ -259,10 +265,7 @@ impl CatalogCommand {
                         sha256,
                     },
                 )
-                .map_err(|error| match error {
-                    DispatchError::Local(registry::Error::CatalogDeadline) => COPY_TIMEOUT.into(),
-                    other => other,
-                });
+                .map_err(preparation_error);
             }
             Self::Export { kind, entry } => {
                 return Ok(Outcome::Frame(
@@ -287,11 +290,20 @@ impl CatalogCommand {
                 let payload = skill_frame::decode(io::stdin().lock(), &entry, &sha256)
                     .map_err(catalog::frame_error)?;
                 let (changed, revision) =
-                    catalog::import_skills(&registry, &entry, &sha256, payload, None)?;
+                    catalog::import_skills(&registry, &entry, &sha256, payload, None)
+                        .map_err(|error| preparation_error(error.into()))?;
                 (revision, receipt(&entry, changed))
             }
         };
         Ok(Outcome::Data(revision, data))
+    }
+}
+
+fn preparation_error(error: DispatchError) -> DispatchError {
+    match error {
+        DispatchError::Local(registry::Error::CatalogDeadline) => COPY_TIMEOUT.into(),
+        DispatchError::Local(registry::Error::CatalogCancelled) => COPY_CANCELLED.into(),
+        other => other,
     }
 }
 

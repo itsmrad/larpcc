@@ -128,26 +128,28 @@ pub(super) fn routed(
             "Expected profile ID requires metadata status.",
         );
     }
-    let _cancellation =
-        if !receiver && (host.is_some() || matches!(command, "host.check" | "host.catalog.copy")) {
-            match CancellationGuard::install() {
-                Ok(guard) => Some(guard),
-                Err(_) => {
-                    return emit_failure(
-                        command,
-                        Error {
-                            code: "ssh_unavailable",
-                            message: "Could not initialize SSH cancellation handling.",
-                            exit: 1,
-                        }
-                        .into(),
-                        is_json,
-                    );
-                }
+    let catalog_commit = matches!(command, "host.catalog.apply" | "host.catalog.import");
+    let _cancellation = if catalog_commit
+        || !receiver && (host.is_some() || matches!(command, "host.check" | "host.catalog.copy"))
+    {
+        match CancellationGuard::install() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                return emit_failure(
+                    command,
+                    Error {
+                        code: "ssh_unavailable",
+                        message: "Could not initialize SSH cancellation handling.",
+                        exit: 1,
+                    }
+                    .into(),
+                    is_json,
+                );
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
     let result = if let Some(host) = host {
         forward(
             &action,

@@ -11,6 +11,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    fs,
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -154,10 +155,66 @@ pub(crate) fn apply_mcp(
 }
 
 pub(crate) fn before_commit(deadline: Option<Instant>) -> Result<(), Error> {
+    if crate::remote::cancellation_requested() {
+        return Err(Error::CatalogCancelled);
+    }
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Err(Error::CatalogDeadline);
     }
     Ok(())
+}
+
+pub(super) fn write_atomic(root: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    write_before_replace(root, name, bytes, || Ok(()))
+}
+
+pub(super) fn publish_intent(
+    root: &Path,
+    name: &str,
+    bytes: &[u8],
+    deadline: Option<Instant>,
+) -> Result<(), Error> {
+    write_before_replace(root, name, bytes, || before_commit(deadline))?;
+    #[cfg(test)]
+    cancel_after_publication_if_set();
+    Ok(())
+}
+
+fn write_before_replace(
+    root: &Path,
+    name: &str,
+    bytes: &[u8],
+    before_replace: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let path = root.join(name);
+    let tmp = root.join(format!("{name}.tmp"));
+    if let Some(object) = platform::inspect(&tmp, ObjectKind::File)? {
+        platform::single_link(&object.file)?;
+        drop(object);
+        fs::remove_file(&tmp).map_err(|e| paths::io("remove metadata temporary", &tmp, e))?;
+    }
+    let mut file = platform::create_file(&tmp)?.file;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| paths::io("write metadata", &tmp, e))?;
+    drop(file);
+    if let Err(error) = before_replace() {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    store::replace(&tmp, &path)?;
+    paths::sync(root)
+}
+#[cfg(test)]
+thread_local! {
+    pub(super) static CANCEL_AFTER_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn cancel_after_publication_if_set() {
+    if CANCEL_AFTER_PUBLICATION.take() {
+        crate::remote::set_test_cancellation(true);
+    }
 }
 
 fn journal_outcome<T>(root: &Path, result: Result<T, Error>) -> Result<T, Error> {

@@ -4,6 +4,7 @@
 //! Files: `mcp.json` (catalog), `mcp-owned.json` (render manifest) and one
 //! render per profile below `profiles/<ID>/cli/larp-mcp/`. Paths are derived
 //! from validated IDs only; no persisted path is ever trusted for effects.
+use super::catalog::write_atomic;
 use super::{Error, ProfileId, ProfileState, Provider, Registry, paths, store};
 use crate::{
     platform::{self, FileIdentity, ObjectKind},
@@ -199,22 +200,6 @@ fn bounded<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, Error> {
         return Err(Error::TooLarge);
     }
     Ok(bytes)
-}
-fn write_atomic(root: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
-    let path = root.join(name);
-    let tmp = root.join(format!("{name}.tmp"));
-    if let Some(object) = platform::inspect(&tmp, ObjectKind::File)? {
-        platform::single_link(&object.file)?;
-        drop(object);
-        fs::remove_file(&tmp).map_err(|e| paths::io("remove metadata temporary", &tmp, e))?;
-    }
-    let mut file = platform::create_file(&tmp)?.file;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| paths::io("write metadata", &tmp, e))?;
-    drop(file);
-    store::replace(&tmp, &path)?;
-    paths::sync(root)
 }
 
 fn validate(catalog: &Catalog, manifest: &Manifest, data: &store::Data) -> Result<(), Error> {
@@ -757,8 +742,8 @@ fn begin(
         steps,
     )?;
     let bytes = bounded(&j, JOURNAL_LIMIT)?;
-    super::catalog::before_commit(deadline)?;
-    publish_bytes(root, &bytes)?;
+    super::catalog::publish_intent(root, JOURNAL, &bytes, deadline)?;
+    fault("journal")?;
     apply(root, &mut j)
 }
 
@@ -1663,6 +1648,37 @@ mod tests {
         fn catalog(&self) -> Value {
             serde_json::from_slice(&fs::read(self.root().join(CATALOG)).unwrap()).unwrap()
         }
+    }
+
+    #[test]
+    fn stage13_mcp_cancel_before_and_after_intent_publication() {
+        use super::super::catalog::CANCEL_AFTER_PUBLICATION;
+        use crate::remote::set_test_cancellation;
+
+        let fixture = fixture();
+        let registry = &fixture.registry;
+        registry.add(name("claude-work"), Provider::Claude).unwrap();
+        let definition = model::transport(Some(&fixture.command), &[], &[], None, &[]).unwrap();
+        let entry = name("example");
+        let revision = registry.revision().unwrap();
+
+        set_test_cancellation(true);
+        let result = catalog_apply(registry, &entry, definition.clone(), None);
+        set_test_cancellation(false);
+        assert!(matches!(result, Err(Error::CatalogCancelled)));
+        assert_eq!(registry.revision(), Some(revision));
+        assert!(!fixture.root().join(JOURNAL).exists());
+        assert!(!fixture.root().join(format!("{JOURNAL}.tmp")).exists());
+        assert!(!fixture.root().join(CATALOG).exists());
+
+        CANCEL_AFTER_PUBLICATION.set(true);
+        let result = catalog_apply(registry, &entry, definition, None);
+        let cancelled = crate::remote::cancellation_requested();
+        set_test_cancellation(false);
+        assert!(cancelled);
+        assert_eq!(result.unwrap(), (true, revision + 1));
+        assert!(!fixture.root().join(JOURNAL).exists());
+        assert_eq!(fixture.list()["servers"][0]["name"], "example");
     }
 
     #[test]

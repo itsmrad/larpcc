@@ -5,7 +5,21 @@ use std::{
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn requested() -> bool {
+#[cfg(test)]
+thread_local! {
+    static TEST_REQUESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_cancellation(requested: bool) {
+    TEST_REQUESTED.set(requested);
+}
+
+pub(crate) fn requested() -> bool {
+    #[cfg(test)]
+    if TEST_REQUESTED.get() {
+        return true;
+    }
     REQUESTED.load(Ordering::Relaxed)
 }
 

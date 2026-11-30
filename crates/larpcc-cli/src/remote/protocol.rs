@@ -171,6 +171,15 @@ pub(super) fn confirmed_error(value: &Value, command: &str, code: i32) -> Option
             "A secret reference was refused.",
             code as u8,
         ),
+        ("remote_timeout", 1)
+            if matches!(command, "host.catalog.apply" | "host.catalog.import") =>
+        {
+            (
+                "remote_timeout",
+                "The remote catalog operation stopped before commit.",
+                1,
+            )
+        }
         ("not_found", 1) => ("not_found", "The requested remote record was not found.", 1),
         ("conflict", 1) => (
             "conflict",
