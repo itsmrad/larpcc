@@ -185,7 +185,7 @@ fn write_before_replace(
     root: &Path,
     name: &str,
     bytes: &[u8],
-    before_replace: impl FnOnce() -> Result<(), Error>,
+    before_replace: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let path = root.join(name);
     let tmp = root.join(format!("{name}.tmp"));
@@ -199,11 +199,13 @@ fn write_before_replace(
         .and_then(|_| file.sync_all())
         .map_err(|e| paths::io("write metadata", &tmp, e))?;
     drop(file);
-    if let Err(error) = before_replace() {
-        let _ = fs::remove_file(&tmp);
-        return Err(error);
+    match store::replace_checked(&tmp, &path, before_replace) {
+        Err(error @ (Error::CatalogCancelled | Error::CatalogDeadline)) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
+        }
+        result => result?,
     }
-    store::replace(&tmp, &path)?;
     paths::sync(root)
 }
 #[cfg(test)]
