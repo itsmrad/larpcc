@@ -656,6 +656,9 @@ fn spawn(
     if let Some(workspace) = workspace {
         workspace.recheck()?;
     }
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
     let spawned = command.spawn();
     // Close the parent's copies of the child's write ends, or the pipes never reach EOF.
     drop(command);
