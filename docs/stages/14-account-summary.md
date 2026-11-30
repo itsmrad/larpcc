@@ -526,12 +526,16 @@ failure, overflow (`too_large` or `exhausted`) or failure before replace
 leaves the old registry bytes, version and revision intact. A parent sync
 failure after replace exits 1 with the existing applied-but-durability-uncertain
 human error. JSON uses the command-specific `unsafe_path` error envelope with
-no success receipt. This code also covers failures before replace. After an
-extras mutation returns `unsafe_path` or has no usable response, reread the
-profile and revision with `profile show NAME --extras --json` before retrying.
-Confirm whether the edit is still needed and use the reread revision for any
-retry. Readers see a complete old or new record, and concurrent writers
-serialize under the same lock.
+no success receipt. This code also covers failures before replace. For a
+retryable edit, first read the target with `profile show NAME --extras --json`,
+retain its `profile_id`, and pass the snapshot revision as
+`--expected-revision` for the edit. After `unsafe_path` or an unusable response, reread the target
+before retrying. Retry only if the reread `profile_id` matches the original
+ID and the edit is still needed, using the reread revision as
+`--expected-revision`. Stop automatic retry if the original ID is unknown,
+the reread fails, or the name now resolves to a different ID. Readers see a
+complete old or new record, and concurrent writers serialize under the same
+lock.
 
 An older CLI that opens v4 returns `newer_schema` (exit 1) without writing.
 Existing pre-registry gates keep their precedence. Registry v4 also affects
@@ -579,7 +583,7 @@ Use synthetic fixtures and the project Cargo wrapper for CLI verification.
 | Area | Required proof |
 |---|---|
 | Old data and lossless upgrade | V1/v2 reads and explicit layout migration, v3 reads and ordinary v3 edits, and first effective extras edit; preserved IDs, next ID, aliases/receipts, surfaces, bindings, deletion tombstones and filesystem layout. V4 list/show, rename, bind and other normal writers preserve extras. Old CLI refuses v4. |
-| Atomicity and concurrency | Stale revision before lookup, including rename plus name reuse; concurrent edits from the same revision; set-same and clear-absent on v3/v4; final clear stays v4. Inject failure at write, file sync and replace; assert original bytes/revision. Inject post-replace parent sync failure and assert exit 1, the command-specific JSON `unsafe_path` envelope, and a reread showing the complete edit with one revision increment. Also cover the size limit and exhausted revision. |
+| Atomicity and concurrency | Stale revision before lookup, including rename plus name reuse; concurrent edits from the same revision; set-same and clear-absent on v3/v4; final clear stays v4. Inject failure at write, file sync and replace; assert original bytes/revision. Inject post-replace parent sync failure and assert exit 1, the command-specific JSON `unsafe_path` envelope, and a reread showing the complete edit with one revision increment. Then rename the target and reuse its former name before a retry reread. Assert the caller stops on the different ID and leaves the new target unchanged. Also cover the size limit and exhausted revision. |
 | Validation and wire | Boundary sizes, interior label spaces, duplicate labels, `@`, control bytes, non-UTF-8 argv, extra separators and missing values. Set and read back the literal label `--clear` after the separator. Verify fixed errors with sentinel values absent. Reject malformed/duplicate/unknown registry fields, extras in v3, broken references and future versions without rewriting. Verify all five unchanged profile projections with frozen consumers and cover the new success/error variants, framing and no-op receipts. |
 | Admission and argv | Production closed-table refusal and zero provider executions. Synthetic reviewed-row fixtures cover setting and clearing a nonempty vector, exact argv and token order, default application, explicit replacement, bare suppression, qualification after rebind/replacement, stale-vector refusal, snapshot change before dispatch and no defaults for alias/auth/desktop. Confirm `run --json` still fails before registry IO or child launch. |
 | Installed copies | With synthetic pre-v4 and unverified helpers, assert that the first effective extras edit returns `recovery_required` and leaves the v3 bytes and revision intact. Verify the existing owned alias remove/add path and verify capture continuity with synthetic data through the approved hook transition before enabling migration on affected roots. |
