@@ -279,10 +279,8 @@ fn stage13_revision_forwarding_check_and_one_shot_mutation() {
     );
     assert!(!fake.join("version-checked").exists());
 
-    replay(
-        "probe-reply",
-        &json!({"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.1"}}),
-    );
+    let version = target.run(&["--json", "--version"], 0);
+    fs::write(fake.join("probe-reply"), version.stdout).unwrap();
     fs::write(fake.join("scenario"), "reply").unwrap();
     assert_eq!(
         run(&["host", "check", "claude-work"], 0)["data"]["status"],

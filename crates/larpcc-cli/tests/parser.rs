@@ -67,7 +67,7 @@ fn version_and_usage_errors_do_not_create_root() {
     let f = Fixture::new();
     let before = f.outside_snapshot();
     for flag in ["--version", "-V"] {
-        assert_eq!(stdout(&f.run(&[flag], 0)), "larp 0.1.0\n");
+        assert_eq!(stdout(&f.run(&[flag], 0)), "larp 0.1.1\n");
     }
     for args in [
         vec!["cc", "run"],
