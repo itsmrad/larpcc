@@ -1,5 +1,8 @@
 use super::{Error, Profile, ProfileName, ProfileState, Provider, Registry, paths, store};
-use crate::platform::{self, ObjectKind};
+use crate::{
+    platform::{self, ObjectKind},
+    registry::json_object::{ObjectOnly, object},
+};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, MapAccess, Visitor},
@@ -60,27 +63,6 @@ struct Settings {
     refresh_interval_seconds: Option<u32>,
     #[serde(deserialize_with = "unique_profiles")]
     profiles: BTreeMap<String, Options>,
-}
-
-fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
-    struct Object<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-        type Value = T;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a JSON object")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-            T::deserialize(de::value::MapAccessDeserializer::new(map))
-        }
-    }
-    d.deserialize_map(Object(std::marker::PhantomData))
-}
-
-struct ObjectOnly<T>(T);
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        object(d).map(Self)
-    }
 }
 
 fn required_option<'de, D: Deserializer<'de>, T: Deserialize<'de>>(

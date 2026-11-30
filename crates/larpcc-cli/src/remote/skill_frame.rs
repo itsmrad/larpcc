@@ -1,6 +1,7 @@
 use super::protocol::{decimal, digest};
 use crate::{
     registry::ProfileName,
+    registry::json_object::ObjectOnly,
     share::skills::{MAX_BYTES, MAX_DEPTH, MAX_FILES},
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ pub(crate) enum Error {
 struct Manifest {
     name: ProfileName,
     sha256: String,
+    #[serde(deserialize_with = "crate::registry::json_object::objects")]
     files: Vec<Entry>,
 }
 
@@ -183,7 +185,8 @@ pub(crate) fn decode(
     let len = manifest_length(&mut input)?;
     let mut bytes = vec![0; len];
     read_exact(&mut input, &mut bytes)?;
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| Error::Corrupt)?;
+    let ObjectOnly(manifest): ObjectOnly<Manifest> =
+        serde_json::from_slice(&bytes).map_err(|_| Error::Corrupt)?;
     if manifest.name != *expected_name
         || !digest(&manifest.sha256)
         || manifest.sha256 != expected_sha256
@@ -300,6 +303,8 @@ mod tests {
         test(&[("SKILL.md", "16777217")], Error::TooLarge);
         test(&[("SKILL.md", "01")], Error::Corrupt);
         for fields in [
+            format!(r#"["codex-45","{sha}",[{{"path":"SKILL.md","size":"0"}}]]"#),
+            format!(r#"{{"name":"codex-45","sha256":"{sha}","files":[["SKILL.md","0"]]}}"#),
             format!(r#"{{"name":"codex-45","name":"codex-45","sha256":"{sha}","files":[]}}"#),
             format!(
                 r#"{{"name":"codex-45","sha256":"{sha}","files":[{{"path":"SKILL.md","size":"0","type":"symlink"}}]}}"#

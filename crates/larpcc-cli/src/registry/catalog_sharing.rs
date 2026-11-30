@@ -1,5 +1,5 @@
 use super::{Error, ProfileName, paths, store};
-use crate::platform;
+use crate::{platform, registry::json_object::ObjectOnly};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
@@ -59,7 +59,9 @@ impl State {
 #[serde(deny_unknown_fields)]
 pub(super) struct Sharing {
     version: u64,
+    #[serde(deserialize_with = "crate::registry::json_object::object")]
     mcp: State,
+    #[serde(deserialize_with = "crate::registry::json_object::object")]
     skills: State,
 }
 
@@ -96,7 +98,8 @@ impl Sharing {
             path: path.clone(),
             reason: "invalid catalog sharing metadata".into(),
         };
-        let flags: Self = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+        let ObjectOnly(flags): ObjectOnly<Self> =
+            serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
         if flags.version != 1 || !flags.mcp.valid() || !flags.skills.valid() {
             return Err(corrupt());
         }
@@ -152,7 +155,9 @@ fn write(root: &Path, name: &str, value: &impl Serialize, limit: usize) -> Resul
 #[serde(deny_unknown_fields)]
 pub(super) struct Change {
     kind: Kind,
+    #[serde(deserialize_with = "crate::registry::json_object::object")]
     before: State,
+    #[serde(deserialize_with = "crate::registry::json_object::object")]
     after: State,
 }
 
@@ -243,6 +248,7 @@ struct Journal {
     kind: String,
     before_registry: String,
     after_registry: String,
+    #[serde(deserialize_with = "crate::registry::json_object::object")]
     change: Change,
 }
 
@@ -308,11 +314,13 @@ pub(super) fn recover(root: &Path, current: &store::Data) -> Result<bool, Error>
         Ok(None) | Err(Error::TooLarge) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let header: Header = serde_json::from_slice(&bytes).map_err(|_| Error::RecoveryRequired)?;
+    let ObjectOnly(header): ObjectOnly<Header> =
+        serde_json::from_slice(&bytes).map_err(|_| Error::RecoveryRequired)?;
     if header.kind != JOURNAL_KIND {
         return Ok(false);
     }
-    let journal = serde_json::from_slice(&bytes).map_err(|_| Error::RecoveryRequired)?;
+    let ObjectOnly(journal) =
+        serde_json::from_slice(&bytes).map_err(|_| Error::RecoveryRequired)?;
     apply_journal(root, current, journal)?;
     Ok(true)
 }
@@ -410,5 +418,14 @@ mod tests {
         assert!(recover(&root, &registry).unwrap());
         assert_eq!(store::load(&root).unwrap().revision, 2);
         assert!(!Sharing::load(&root).unwrap().opted_in(Kind::Mcp, 2, &name));
+
+        for invalid in [
+            r#"[1,{"catalog_revision":"2","names":[]},{"catalog_revision":"0","names":[]}]"#,
+            r#"{"version":1,"mcp":["2",[]],"skills":{"catalog_revision":"0","names":[]}}"#,
+            r#"{"version":1,"mcp":{"catalog_revision":"2","catalog_revision":"2","names":[]},"skills":{"catalog_revision":"0","names":[]}}"#,
+        ] {
+            fs::write(root.join(FILE), invalid).unwrap();
+            assert!(matches!(Sharing::load(&root), Err(Error::Corrupt { .. })));
+        }
     }
 }

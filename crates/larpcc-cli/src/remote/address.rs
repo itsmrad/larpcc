@@ -11,6 +11,7 @@ const OS_CHECK: &str =
 #[serde(deny_unknown_fields)]
 pub(crate) struct Host {
     pub name: ProfileName,
+    #[serde(deserialize_with = "crate::registry::json_object::object")]
     pub ssh: Address,
     #[serde(deserialize_with = "required_nullable")]
     pub larp: Option<String>,

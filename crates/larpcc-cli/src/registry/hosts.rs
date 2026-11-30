@@ -1,5 +1,5 @@
 use super::{Error, ProfileName, paths, store};
-use crate::{platform, remote::Host};
+use crate::{platform, registry::json_object::ObjectOnly, remote::Host};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path, time::Duration};
 
@@ -12,6 +12,7 @@ const MAX_HOSTS: usize = 32;
 pub(crate) struct Hosts {
     version: u64,
     revision: String,
+    #[serde(deserialize_with = "crate::registry::json_object::objects")]
     pub hosts: Vec<Host>,
 }
 
@@ -41,7 +42,8 @@ fn load(root: &Path) -> Result<Hosts, Error> {
     if bytes.len() > store::LIMIT {
         return Err(corrupt(&path));
     }
-    let data: Hosts = serde_json::from_slice(&bytes).map_err(|_| corrupt(&path))?;
+    let ObjectOnly(data): ObjectOnly<Hosts> =
+        serde_json::from_slice(&bytes).map_err(|_| corrupt(&path))?;
     if data.version != 1
         || data.revision.parse::<u64>().map(|r| r.to_string()).as_ref() != Ok(&data.revision)
         || data.hosts.len() > MAX_HOSTS
@@ -239,5 +241,15 @@ mod tests {
             Route::resolve(&root, Some(1), &"claude-work".parse().unwrap()),
             Err(Error::Conflict)
         ));
+
+        for invalid in [
+            r#"[1,"3",[]]"#,
+            r#"{"version":1,"revision":"3","hosts":[["codex-45",{"mode":"config","alias":"route.test"},null,null,null]]}"#,
+            r#"{"version":1,"revision":"3","hosts":[{"name":"codex-45","ssh":["config","route.test"],"larp":null,"larpcc_home":null,"identity_file":null}]}"#,
+            r#"{"version":1,"version":1,"revision":"3","hosts":[]}"#,
+        ] {
+            fs::write(root.join(FILE), invalid).unwrap();
+            assert!(matches!(load(&root), Err(Error::Corrupt { .. })));
+        }
     }
 }

@@ -8,6 +8,7 @@ pub mod display;
 mod error;
 pub(crate) mod hosts;
 mod json;
+pub(crate) mod json_object;
 pub(crate) mod mcp;
 mod model;
 pub(crate) use model::parse_recorded_version;
