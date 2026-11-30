@@ -394,6 +394,7 @@ requires the merged plan, Stage 11, and a separate CORE grant.
 
 ```text
 larp cc profile display-name NAME LABEL
+larp cc profile display-name NAME -- LABEL
 larp cc profile display-name NAME --clear
 larp cc profile launch-args NAME -- ARG [ARG ...]
 larp cc profile launch-args NAME --clear
@@ -402,7 +403,9 @@ larp cc profile show NAME --extras --json
 
 Both edits accept global `--json`. Edits and inspection accept
 `--expected-revision REV` using the existing canonical decimal u64 grammar.
-Place global options before `--`. The extras operations are local only.
+Place global options before `--`. The literal-label form takes exactly one
+token after `--`, so `profile display-name NAME -- --clear` sets the label
+`--clear`. The extras operations are local only.
 The `--extras` flag is accepted only on `profile show` with `--json`.
 Reject extras requests on a remote route or receiver before SSH or registry
 I/O, using the existing remote command refusal.
@@ -493,7 +496,8 @@ and `newer_schema` for a well-formed version marker above 4, with no rewrite.
 
 Open v3 with absent extras in memory. Reading, ordinary v3 mutations and no-op
 extras edits retain v3. A new root starts with v3 as today. The first **effective
-extras edit** writes v4 and the edited value in one commit. A v4 root stays v4
+extras edit** on a root that passes the installed-copy gate below writes v4
+and the edited value in one commit. A v4 root stays v4
 even after both fields are cleared. V1/v2 reads retain their legacy
 representation and show absent extras. Extras edits require explicit
 [Stage 04 layout migration](04-layout-and-delete.md#v2-migration-transaction)
@@ -520,9 +524,14 @@ file, file sync, atomic replace and parent sync. The migration does no
 profile-home reads or moves and creates no migration journal. Preflight
 failure, overflow (`too_large` or `exhausted`) or failure before replace
 leaves the old registry bytes, version and revision intact. A parent sync
-failure after replace uses the existing applied-but-durability-uncertain
-error. Reread before retrying in that case. Readers see a complete old or
-new record, and concurrent writers serialize under the same lock.
+failure after replace exits 1 with the existing applied-but-durability-uncertain
+human error. JSON uses the command-specific `unsafe_path` error envelope with
+no success receipt. This code also covers failures before replace. After an
+extras mutation returns `unsafe_path` or has no usable response, reread the
+profile and revision with `profile show NAME --extras --json` before retrying.
+Confirm whether the edit is still needed and use the reread revision for any
+retry. Readers see a complete old or new record, and concurrent writers
+serialize under the same lock.
 
 An older CLI that opens v4 returns `newer_schema` (exit 1) without writing.
 Existing pre-registry gates keep their precedence. Registry v4 also affects
@@ -531,17 +540,23 @@ opening v4 even though its mapping and receipt are preserved. For an intact
 owned alias, the existing explicit remove/add flow with the current CLI
 recreates the launcher and mapping. A pre-v4 Stage 11 Claude capture hook
 cannot load v4 and can silently stop recording fresh captures. Its upgrade
-path is unresolved. **Release gate:** before enabling migration on roots
-with pre-v4 helpers, CORE must approve and verify the installed-copy
-transition, including the hook. The migration itself rewrites neither
-helper images nor their receipts.
+path is unresolved. **Installed-copy gate:** before the first effective
+extras write on v3, hold the registry lock and verify that no installed
+Larp alias launcher or capture hook depends on v3, or that all such helpers
+have completed a CORE-approved, verified transition. If a pre-v4 helper
+remains, or the CLI cannot establish compatibility, return
+`recovery_required` (exit 1) without writing. Reads and no-op edits retain
+v3 and require no transition. The migration itself rewrites neither helper
+images nor their receipts.
 
 #### Selecting argv at launch
 
 For direct interactive `larp cc run NAME`, take the saved vector from the
 same profile snapshot used for admission. `run NAME -- ARG ...` uses the
 explicit vector for that invocation, and `run NAME --` selects an empty
-vector. Preserve the presence of the literal separator separately from the
+vector. With a nonempty saved default, this supersedes Stage 03's equivalence
+of those two spellings for direct interactive Run only. Preserve the
+presence of the literal separator separately from the
 parsed vector. The override and suppression leave storage untouched.
 
 Validate the selected vector's token bounds and grammar against the current
@@ -564,10 +579,10 @@ Use synthetic fixtures and the project Cargo wrapper for CLI verification.
 | Area | Required proof |
 |---|---|
 | Old data and lossless upgrade | V1/v2 reads and explicit layout migration, v3 reads and ordinary v3 edits, and first effective extras edit; preserved IDs, next ID, aliases/receipts, surfaces, bindings, deletion tombstones and filesystem layout. V4 list/show, rename, bind and other normal writers preserve extras. Old CLI refuses v4. |
-| Atomicity and concurrency | Stale revision before lookup, including rename plus name reuse; concurrent edits from the same revision; set-same and clear-absent on v3/v4; final clear stays v4. Inject failure at write, file sync and replace; assert original bytes/revision. Exercise post-replace parent sync failure, size limit and exhausted revision. |
-| Validation and wire | Boundary sizes, interior label spaces, duplicate labels, `@`, control bytes, non-UTF-8 argv, extra separators and missing values. Verify fixed errors with sentinel values absent. Reject malformed/duplicate/unknown registry fields, extras in v3, broken references and future versions without rewriting. Verify all five unchanged profile projections with frozen consumers and cover the new success/error variants, framing and no-op receipts. |
+| Atomicity and concurrency | Stale revision before lookup, including rename plus name reuse; concurrent edits from the same revision; set-same and clear-absent on v3/v4; final clear stays v4. Inject failure at write, file sync and replace; assert original bytes/revision. Inject post-replace parent sync failure and assert exit 1, the command-specific JSON `unsafe_path` envelope, and a reread showing the complete edit with one revision increment. Also cover the size limit and exhausted revision. |
+| Validation and wire | Boundary sizes, interior label spaces, duplicate labels, `@`, control bytes, non-UTF-8 argv, extra separators and missing values. Set and read back the literal label `--clear` after the separator. Verify fixed errors with sentinel values absent. Reject malformed/duplicate/unknown registry fields, extras in v3, broken references and future versions without rewriting. Verify all five unchanged profile projections with frozen consumers and cover the new success/error variants, framing and no-op receipts. |
 | Admission and argv | Production closed-table refusal and zero provider executions. Synthetic reviewed-row fixtures cover setting and clearing a nonempty vector, exact argv and token order, default application, explicit replacement, bare suppression, qualification after rebind/replacement, stale-vector refusal, snapshot change before dispatch and no defaults for alias/auth/desktop. Confirm `run --json` still fails before registry IO or child launch. |
-| Installed copies | Exercise a pre-v4 alias launcher and the existing owned remove/add path using synthetic files. Record the approved hook transition and verify capture continuity with synthetic data before enabling migration on affected roots. |
+| Installed copies | With synthetic pre-v4 and unverified helpers, assert that the first effective extras edit returns `recovery_required` and leaves the v3 bytes and revision intact. Verify the existing owned alias remove/add path and verify capture continuity with synthetic data through the approved hook transition before enabling migration on affected roots. |
 
 ### Usage text graph
 
