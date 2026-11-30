@@ -156,6 +156,7 @@ impl Exclusions {
         self.allows(path) && !self.denied_child(path, parent)
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn allows_probe_dir(&self, path: &Path, parent: &File) -> bool {
         let workspace = comparable(&normalize(path));
         self.allows_child(path, Some(parent))

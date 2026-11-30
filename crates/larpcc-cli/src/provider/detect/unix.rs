@@ -496,25 +496,19 @@ impl Scan {
         }
     }
 
-    fn probe_root(&self) -> Option<(&Path, CheckedObject)> {
-        let probes = self.managed_root.join("probes");
-        let entry = walk(
-            &self.managed_root,
-            |path, parent| self.time_left() && self.exclusions.allows_child(path, parent),
-            true,
-        )
-        .ok()?;
-        let dir = entry.directory?;
-        if entry.path != self.managed_root || !self.exclusions.allows_probe_dir(&probes, &dir) {
-            return None;
+    fn probe_root(&self) -> Option<version::ProbeRoot> {
+        #[cfg(target_os = "linux")]
+        {
+            let root = version::ProbeRoot::open(&self.managed_root, |path, parent| {
+                self.time_left() && self.exclusions.allows_child(path, parent)
+            })
+            .ok()??;
+            self.exclusions
+                .allows_probe_dir(&self.managed_root.join("probes"), root.file())
+                .then_some(root)
         }
-        let root = crate::platform::verify_opened(
-            dir,
-            &self.managed_root,
-            crate::platform::ObjectKind::Directory,
-        )
-        .ok()?;
-        Some((&self.managed_root, root))
+        #[cfg(not(target_os = "linux"))]
+        None
     }
 
     fn results(mut self, desktop_apps: Vec<Value>) -> Result<Value, Error> {

@@ -1,9 +1,10 @@
 //! Stage 08 version-only probe: a separate reviewed descriptor table, never an
 //! ArtifactRow, so it can never admit run/login/logout/status. Detected versions
 //! are result-local; nothing is cached or persisted.
+#[cfg(target_os = "linux")]
+use crate::platform::CheckedObject;
 use crate::{
     launch::admission,
-    platform::CheckedObject,
     registry::{Error, Provider},
 };
 #[cfg(target_os = "linux")]
@@ -16,6 +17,9 @@ use std::{
     time::Duration,
 };
 use std::{path::Path, time::Instant};
+
+mod root;
+pub(crate) use root::ProbeRoot;
 
 /// Combined stdout+stderr capture cap.
 #[cfg(any(target_os = "linux", test))]
@@ -121,24 +125,18 @@ pub(crate) fn detect(
         provider,
         &resolved,
         &artifact,
-        || {
-            let _ancestors = crate::platform::anchor(root)?.ancestors;
-            Ok(
-                crate::platform::inspect(root, crate::platform::ObjectKind::Directory)?
-                    .map(|dir| (root, dir)),
-            )
-        },
+        || ProbeRoot::open(root, |_, _| true),
         None,
     )
 }
 
 /// Discovery passes the artifact from its guarded walk and supplies a checked
 /// workspace root lazily, only if a unique descriptor authorizes the probe.
-pub(crate) fn probe_checked<'a>(
+pub(crate) fn probe_checked(
     provider: Provider,
     resolved: &Path,
     artifact: &admission::CheckedArtifact,
-    root: impl FnOnce() -> Result<Option<(&'a Path, CheckedObject)>, Error>,
+    root: impl FnOnce() -> Result<Option<ProbeRoot>, Error>,
     deadline: Option<Instant>,
 ) -> Result<Detection, Error> {
     let mut candidates = table()
@@ -152,10 +150,10 @@ pub(crate) fn probe_checked<'a>(
     }
     #[cfg(target_os = "linux")]
     {
-        let Some((path, root)) = root()? else {
+        let Some(root) = root()? else {
             return Ok(Detection::Failed);
         };
-        probe(&descriptor, resolved, artifact, path, root, deadline)
+        probe(&descriptor, resolved, artifact, root, deadline)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -223,7 +221,7 @@ fn valid_version(version: &str) -> bool {
 /// Holds the shared probe parent and every directory created for this invocation.
 #[cfg(target_os = "linux")]
 struct Workspace {
-    root: CheckedObject,
+    root: ProbeRoot,
     probes: CheckedObject,
     path: PathBuf,
     dirs: Vec<ProbeDir>,
@@ -278,14 +276,15 @@ impl Workspace {
         Ok(object)
     }
 
-    fn acquire(root_path: &Path, root: CheckedObject) -> Result<Self, Error> {
-        let path = root_path.join("probes");
-        match Self::mkdir(&root.file, c"probes") {
+    fn acquire(root: ProbeRoot) -> Result<Self, Error> {
+        root.recheck()?;
+        let path = root.path().join("probes");
+        match Self::mkdir(root.file(), c"probes") {
             Ok(()) => (),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             Err(error) => return Self::io(&path, Err(error)),
         }
-        let probes = Self::open_child(&root.file, c"probes", &path)?;
+        let probes = Self::open_child(root.file(), c"probes", &path)?;
         // Leave the checked shared parent in place. Another probe might already hold it.
         Ok(Self {
             root,
@@ -300,6 +299,7 @@ impl Workspace {
     }
 
     fn create_dir(&mut self, name: CString, parent: Option<usize>) -> Result<(), Error> {
+        self.recheck()?;
         let parent_path = parent.map_or(&self.path, |index| &self.dirs[index].path);
         let path = parent_path.join(name.to_str().map_err(|_| Error::Drift)?);
         let dir = self.parent(parent);
@@ -344,9 +344,10 @@ impl Workspace {
 
     fn recheck(&self) -> Result<(), Error> {
         use crate::platform::removal::link_matches;
+        self.root.recheck()?;
         if !Self::io(
             &self.path,
-            link_matches(&self.root.file, c"probes", &self.probes.identity),
+            link_matches(self.root.file(), c"probes", &self.probes.identity),
         )? {
             return Err(Error::Drift);
         }
@@ -430,26 +431,31 @@ fn probe(
     d: &VersionDescriptor,
     resolved: &Path,
     artifact: &admission::CheckedArtifact,
-    root_path: &Path,
-    root: CheckedObject,
+    root: ProbeRoot,
     deadline: Option<Instant>,
 ) -> Result<Detection, Error> {
     let Some(image) = sealed_image(artifact, || deadline.is_none_or(|end| Instant::now() < end))
     else {
         return Ok(Detection::Failed);
     };
-    let mut workspace = Workspace::acquire(root_path, root)?;
+    let mut workspace = Workspace::acquire(root)?;
     if let Err(error) = workspace.populate(d.provider) {
         workspace.remove(false)?;
         return Err(error);
     }
     let mut ran = false;
     let result = if let Some(env) = workspace.environment(d.provider) {
-        workspace.recheck().and_then(|()| {
-            let files = workspace.env_files();
-            ran = true;
-            spawn(&image, resolved, d.argv, &env, files[0], &files, deadline)
-        })
+        let home = workspace.env_files()[0];
+        ran = true;
+        spawn(
+            &image,
+            resolved,
+            d.argv,
+            &env,
+            home,
+            Some(&workspace),
+            deadline,
+        )
     } else {
         Ok(None)
     }
@@ -575,7 +581,7 @@ impl Exec {
 }
 
 /// Direct child only: stdin closed, explicit env, bounded capture, kill and reap.
-/// `Ok(None)` is a rejected probe; `Err` means the child's reap could not be proved.
+/// `Ok(None)` is a rejected probe; `Err` reports workspace drift or unproven reap.
 ///
 /// The `pre_exec` hook makes std fork rather than posix_spawn. It is compiled
 /// only on Linux so a probe fork cannot overlap Security.framework calls (#54).
@@ -586,7 +592,7 @@ fn spawn(
     argv: &[&str],
     env: &[(OsString, OsString)],
     home: &File,
-    inherited: &[&File],
+    workspace: Option<&Workspace>,
     deadline: Option<Instant>,
 ) -> Result<Option<Captured>, Error> {
     use std::{
@@ -606,7 +612,7 @@ fn spawn(
     };
     let home_fd = home.as_raw_fd();
     let image_fd = image.as_raw_fd();
-    let inherited: Vec<_> = inherited.iter().map(|file| file.as_raw_fd()).collect();
+    let inherited = workspace.map(|workspace| workspace.env_files().map(AsRawFd::as_raw_fd));
     // No env builder call: std would allocate an env array at spawn, after the final
     // check. The child's environment is only the prepared list passed to execveat.
     // The hook always execs or returns an error. The candidate's path is only argv[0].
@@ -626,7 +632,7 @@ fn spawn(
                 return Err(std::io::Error::last_os_error());
             }
             // Keep the environment-directory descriptors open across exec.
-            for &fd in &inherited {
+            for &fd in inherited.iter().flatten() {
                 if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -646,6 +652,9 @@ fn spawn(
     let deadline = deadline.map_or(now + TIMEOUT, |end| end.min(now + TIMEOUT));
     if now >= deadline {
         return Ok(None);
+    }
+    if let Some(workspace) = workspace {
+        workspace.recheck()?;
     }
     let spawned = command.spawn();
     // Close the parent's copies of the child's write ends, or the pipes never reach EOF.
@@ -842,13 +851,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn stage08_overlapping_probes_keep_the_checked_parent() {
-        use crate::platform::{self, ObjectKind};
         let root = private_tempdir();
         let acquire = || {
-            let dir = platform::inspect(root.path(), ObjectKind::Directory)
-                .unwrap()
-                .unwrap();
-            Workspace::acquire(root.path(), dir).unwrap()
+            Workspace::acquire(ProbeRoot::open(root.path(), |_, _| true).unwrap().unwrap()).unwrap()
         };
         let mut first = acquire();
         first.populate(Provider::Codex).unwrap();
@@ -876,12 +881,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn stage08_cleanup_refuses_a_directory_with_another_identity() {
-        use crate::platform::{self, ObjectKind};
+        use crate::platform;
         let root = private_tempdir();
-        let dir = platform::inspect(root.path(), ObjectKind::Directory)
-            .unwrap()
-            .unwrap();
-        let mut workspace = Workspace::acquire(root.path(), dir).unwrap();
+        let pin = ProbeRoot::open(root.path(), |_, _| true).unwrap().unwrap();
+        let mut workspace = Workspace::acquire(pin).unwrap();
         workspace.populate(Provider::Codex).unwrap();
         let home = workspace.dirs[Workspace::HOME].path.clone();
         std::fs::rename(&home, home.with_extension("old")).unwrap();
@@ -891,6 +894,45 @@ mod tests {
         assert!(matches!(workspace.recheck(), Err(Error::Drift)));
         assert!(matches!(workspace.remove(true), Err(Error::Drift)));
         assert_eq!(std::fs::read(kept).unwrap(), b"fixture");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage08_probe_refuses_replaced_data_root_and_ancestor() {
+        use crate::platform;
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = private_tempdir();
+        let parent = fixture.path().join("parent");
+        let root = parent.join("managed");
+        platform::create_directory(&parent).unwrap();
+        platform::create_directory(&root).unwrap();
+        let pin = || ProbeRoot::open(&root, |_, _| true);
+
+        let original = pin().unwrap().unwrap();
+        let moved = parent.join("moved");
+        std::fs::rename(&root, &moved).unwrap();
+        platform::create_directory(&root).unwrap();
+        assert!(matches!(Workspace::acquire(original), Err(Error::Drift)));
+        assert!(!root.join("probes").exists());
+        assert!(!moved.join("probes").exists());
+
+        let mut workspace = Workspace::acquire(pin().unwrap().unwrap()).unwrap();
+        workspace.populate(Provider::Codex).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(pin().is_err());
+        assert!(workspace.recheck().is_err());
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        workspace.recheck().unwrap();
+
+        let detached = fixture.path().join("detached");
+        std::fs::rename(&parent, &detached).unwrap();
+        platform::create_directory(&parent).unwrap();
+        platform::create_directory(&root).unwrap();
+        assert!(matches!(workspace.recheck(), Err(Error::Drift)));
+        assert!(matches!(workspace.remove(false), Err(Error::Drift)));
+        assert!(!root.join("probes").exists());
+        assert!(detached.join("managed/probes").exists());
     }
 
     #[cfg(target_os = "linux")]
@@ -946,7 +988,7 @@ mod tests {
             &["--exact", &test, "--nocapture"],
             &[(CHILD.into(), "1".into())],
             &held.file,
-            &[],
+            None,
             None,
         )
         .unwrap()

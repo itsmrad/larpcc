@@ -61,8 +61,9 @@ throwaway `profiles/claude-work` or `profiles/codex-45` holding `home`, `cli`
 directory fails the trusted-ancestry checks, so it is not used. The registry
 ignores `probes/`, which is never a profile or registry entry. A tree left
 behind by a crash stays inert, never blocks list, add, delete, migrate or a
-later probe, and may be deleted by hand. Probes retain the checked data-root
-handle for creation and keep the shared private `probes/` directory in place
+later probe, and may be deleted by hand. Probes pin the strictly trusted
+physical path to the data root and recheck its attachment before creation,
+spawn and cleanup. The shared private `probes/` directory stays in place
 so that another invocation can safely acquire and use it. Cleanup verifies
 the recorded identities and removes the invocation's directories relative
 to their held parents.
