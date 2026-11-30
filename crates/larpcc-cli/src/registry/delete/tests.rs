@@ -169,6 +169,66 @@ fn stage04_delete_recovery_stage07_mcp_cleanup() {
 }
 
 #[test]
+fn stage13_legacy_delete_journal_refuses_to_orphan_bound_mcp_opt_ins() {
+    use crate::registry::{
+        catalog,
+        catalog_sharing::{Kind, Sharing},
+    };
+    use serde_json::Value;
+
+    for phase in ["delete journal", "delete mcp catalog", "delete registry"] {
+        let (_temp, registry) = fixture();
+        let label = name("claude-work");
+        let entry = name("files");
+        registry.add(label.clone(), Provider::Claude).unwrap();
+        enable_mcp(&registry);
+        let root = registry.root();
+        let catalog_path = root.join("mcp.json");
+        let before_catalog: Value =
+            serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+        let revision = before_catalog["revision"].as_u64().unwrap();
+        assert!(
+            catalog::share(&registry, Kind::Mcp, &entry, true)
+                .unwrap()
+                .0
+        );
+        let sharing_path = root.join("catalog-sharing.json");
+        let sharing = fs::read(&sharing_path).unwrap();
+
+        interrupted(phase, || registry.delete_profile(label.clone(), false));
+        // The legacy writer recorded MCP cleanup without a sharing transition.
+        let journal_path = root.join(JOURNAL);
+        let mut journal: Value = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+        assert!(
+            journal["transaction"]["references"]["mcp"]
+                .as_object_mut()
+                .unwrap()
+                .remove("sharing")
+                .is_some()
+        );
+        let journal = serde_json::to_vec(&journal).unwrap();
+        fs::write(&journal_path, &journal).unwrap();
+        fs::write(&sharing_path, &sharing).unwrap();
+
+        let registry_path = root.join("registry.json");
+        let registry_before = fs::read(&registry_path).unwrap();
+        let catalog_before = fs::read(&catalog_path).unwrap();
+        assert!(matches!(
+            registry.delete_profile(label, true),
+            Err(Error::RecoveryRequired)
+        ));
+        assert_eq!(fs::read(&registry_path).unwrap(), registry_before);
+        assert_eq!(fs::read(&catalog_path).unwrap(), catalog_before);
+        assert_eq!(fs::read(&journal_path).unwrap(), journal);
+        assert!(
+            Sharing::load(root)
+                .unwrap()
+                .opted_in(Kind::Mcp, revision, &entry)
+        );
+    }
+}
+
+#[test]
 fn stage04_delete_recovery_stage07_mcp_drift_keeps_tombstone() {
     for edit_catalog in [false, true] {
         let (_temp, registry) = fixture();

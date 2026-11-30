@@ -1398,13 +1398,7 @@ pub(super) fn prepare_profile_cleanup(
     }
     let mut cleanup = cleanup_plan(before_catalog, before_manifest, id)?;
     if let Some(cleanup) = &mut cleanup {
-        cleanup.sharing = super::catalog_sharing::Change::for_catalog(
-            root,
-            super::catalog_sharing::Kind::Mcp,
-            cleanup.before_catalog.revision,
-            cleanup.catalog.revision,
-            cleanup.catalog.servers.iter().map(|server| &server.name),
-        )?;
+        cleanup.sharing = cleanup.sharing_transition(root)?;
         cleanup.check_metadata(root, false)?;
         bounded(&cleanup.catalog, model::MAX_CATALOG_BYTES)?;
         bounded(&cleanup.manifest, store::LIMIT)?;
@@ -1465,10 +1459,7 @@ pub(super) fn validate_profile_cleanup(
     if &expected != cleanup {
         return Err(Error::RecoveryRequired);
     }
-    if let Some(sharing) = &cleanup.sharing {
-        cleanup.validate_sharing(sharing)?;
-        sharing.verify_state(root, true, resuming)?;
-    }
+    cleanup.verify_sharing(root, true, resuming)?;
     cleanup.check_metadata(root, resuming)?;
     if let Some(owned) = cleanup.before_manifest.find(id)
         && !verify_owned(root, owned, false)?
@@ -1501,13 +1492,33 @@ fn cleanup_metadata<T: Serialize>(
 }
 
 impl ProfileCleanup {
-    fn validate_sharing(&self, sharing: &super::catalog_sharing::Change) -> Result<(), Error> {
-        sharing.validate_catalog(
+    fn sharing_transition(
+        &self,
+        root: &Path,
+    ) -> Result<Option<super::catalog_sharing::Change>, Error> {
+        super::catalog_sharing::Change::for_catalog(
+            root,
             super::catalog_sharing::Kind::Mcp,
             self.before_catalog.revision,
             self.catalog.revision,
             self.catalog.servers.iter().map(|server| &server.name),
         )
+    }
+
+    fn verify_sharing(&self, root: &Path, before: bool, after: bool) -> Result<(), Error> {
+        if let Some(sharing) = &self.sharing {
+            sharing.validate_catalog(
+                super::catalog_sharing::Kind::Mcp,
+                self.before_catalog.revision,
+                self.catalog.revision,
+                self.catalog.servers.iter().map(|server| &server.name),
+            )?;
+            sharing.verify_state(root, before, after)?;
+        } else if self.sharing_transition(root)?.is_some() {
+            // An older deletion intent cannot authorize rebinding live opt-ins.
+            return Err(Error::RecoveryRequired);
+        }
+        Ok(())
     }
 
     fn check_metadata(&self, root: &Path, resuming: bool) -> Result<(bool, bool), Error> {
@@ -1540,10 +1551,7 @@ impl ProfileCleanup {
             None,
             Some(&self.catalog),
         )?;
-        if let Some(sharing) = &self.sharing {
-            self.validate_sharing(sharing)?;
-            sharing.verify_state(root, false, true)?;
-        }
+        self.verify_sharing(root, false, true)?;
         if self.before_manifest.find(id).is_some() {
             let directory = render_dir(root, id);
             let _ancestors = platform::anchor(&directory)?;
