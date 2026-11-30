@@ -3,10 +3,18 @@
 //! are result-local; nothing is cached or persisted.
 use crate::{
     launch::admission,
+    platform::CheckedObject,
     registry::{Error, Provider},
 };
 #[cfg(target_os = "linux")]
-use std::{ffi::OsString, fs::File, path::PathBuf, time::Duration};
+use std::{
+    ffi::{CStr, CString, OsString},
+    fs::File,
+    io,
+    os::fd::AsRawFd,
+    path::PathBuf,
+    time::Duration,
+};
 use std::{path::Path, time::Instant};
 
 /// Combined stdout+stderr capture cap.
@@ -82,10 +90,10 @@ pub(crate) fn home_env(provider: Provider) -> &'static str {
     }
 }
 #[cfg(target_os = "linux")]
-fn fixture(provider: Provider) -> &'static str {
+fn fixture(provider: Provider) -> &'static CStr {
     match provider {
-        Provider::Claude => "claude-work",
-        Provider::Codex => "codex-45",
+        Provider::Claude => c"claude-work",
+        Provider::Codex => c"codex-45",
     }
 }
 
@@ -109,7 +117,19 @@ pub(crate) fn detect(
     if artifact.identity != identity {
         return Ok(Detection::Failed);
     }
-    probe_checked(provider, &resolved, &artifact, || Some(root), None)
+    probe_checked(
+        provider,
+        &resolved,
+        &artifact,
+        || {
+            let _ancestors = crate::platform::anchor(root)?.ancestors;
+            Ok(
+                crate::platform::inspect(root, crate::platform::ObjectKind::Directory)?
+                    .map(|dir| (root, dir)),
+            )
+        },
+        None,
+    )
 }
 
 /// Discovery passes the artifact from its guarded walk and supplies a checked
@@ -118,7 +138,7 @@ pub(crate) fn probe_checked<'a>(
     provider: Provider,
     resolved: &Path,
     artifact: &admission::CheckedArtifact,
-    root: impl FnOnce() -> Option<&'a Path>,
+    root: impl FnOnce() -> Result<Option<(&'a Path, CheckedObject)>, Error>,
     deadline: Option<Instant>,
 ) -> Result<Detection, Error> {
     let mut candidates = table()
@@ -132,10 +152,10 @@ pub(crate) fn probe_checked<'a>(
     }
     #[cfg(target_os = "linux")]
     {
-        let Some(root) = root() else {
+        let Some((path, root)) = root()? else {
             return Ok(Detection::Failed);
         };
-        probe(&descriptor, resolved, artifact, root, deadline)
+        probe(&descriptor, resolved, artifact, path, root, deadline)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -200,102 +220,190 @@ fn valid_version(version: &str) -> bool {
         })
 }
 
-/// Temporary LARPCC_HOME `<root>/probes/<nonce>` with one throwaway fixture profile.
+/// Holds the shared probe parent and every directory created for this invocation.
 #[cfg(target_os = "linux")]
 struct Workspace {
-    probes: PathBuf,
-    temp: PathBuf,
-    fixture: &'static str,
+    root: CheckedObject,
+    probes: CheckedObject,
+    path: PathBuf,
+    dirs: Vec<ProbeDir>,
 }
+
+#[cfg(target_os = "linux")]
+struct ProbeDir {
+    name: CString,
+    path: PathBuf,
+    object: CheckedObject,
+    parent: Option<usize>,
+}
+
 #[cfg(target_os = "linux")]
 impl Workspace {
-    fn create(root: &Path, provider: Provider) -> Result<Self, Error> {
-        use crate::platform::{self, ObjectKind};
-        let probes = root.join("probes");
-        match platform::create_directory(&probes) {
-            Ok(_) => (),
-            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                platform::inspect(&probes, ObjectKind::Directory)?.ok_or(Error::Drift)?;
-            }
-            Err(error) => return Err(error),
+    const TEMP: usize = 0;
+    const PROFILES: usize = 1;
+    const PROFILE: usize = 2;
+    const HOME: usize = 3;
+    const CLI: usize = 4;
+    const TMP: usize = 5;
+
+    fn io<T>(path: &Path, result: io::Result<T>) -> Result<T, Error> {
+        result.map_err(|source| Error::Io {
+            action: "access probe directory",
+            path: path.into(),
+            source,
+        })
+    }
+
+    fn mkdir(parent: &File, name: &CStr) -> io::Result<()> {
+        // SAFETY: parent is a live directory fd and name is a single NUL-terminated component.
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
         }
+    }
+
+    fn open_child(parent: &File, name: &CStr, path: &Path) -> Result<CheckedObject, Error> {
+        use crate::platform::{self, ObjectKind, removal};
+        let expected =
+            Self::io(path, removal::directory_identity_at(parent, name))?.ok_or(Error::Drift)?;
+        let dir = Self::io(path, removal::open_dir(parent, name))?;
+        let object = platform::verify_opened(dir, path, ObjectKind::Directory)?;
+        if object.identity != expected
+            || !Self::io(path, removal::same_mount(parent, &object.file))?
+            || !Self::io(path, removal::link_matches(parent, name, &object.identity))?
+        {
+            return Err(Error::Drift);
+        }
+        Ok(object)
+    }
+
+    fn acquire(root_path: &Path, root: CheckedObject) -> Result<Self, Error> {
+        let path = root_path.join("probes");
+        match Self::mkdir(&root.file, c"probes") {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Self::io(&path, Err(error)),
+        }
+        let probes = Self::open_child(&root.file, c"probes", &path)?;
+        // Leave the checked shared parent in place. Another probe might already hold it.
+        Ok(Self {
+            root,
+            probes,
+            path,
+            dirs: Vec::new(),
+        })
+    }
+
+    fn parent(&self, index: Option<usize>) -> &File {
+        index.map_or(&self.probes.file, |index| &self.dirs[index].object.file)
+    }
+
+    fn create_dir(&mut self, name: CString, parent: Option<usize>) -> Result<(), Error> {
+        let parent_path = parent.map_or(&self.path, |index| &self.dirs[index].path);
+        let path = parent_path.join(name.to_str().map_err(|_| Error::Drift)?);
+        let dir = self.parent(parent);
+        Self::io(&path, Self::mkdir(dir, &name))?;
+        let object = Self::open_child(dir, &name, &path)?;
+        self.dirs.push(ProbeDir {
+            name,
+            path,
+            object,
+            parent,
+        });
+        Ok(())
+    }
+
+    fn populate(&mut self, provider: Provider) -> Result<(), Error> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         for attempt in 0..16u32 {
-            let temp = probes.join(format!("{}-{nanos}-{attempt}", std::process::id()));
-            match platform::create_directory(&temp) {
-                Ok(_) => {
-                    let workspace = Self {
-                        probes,
-                        temp,
-                        fixture: fixture(provider),
-                    };
-                    if let Err(error) = workspace.populate() {
-                        let _ = workspace.remove();
-                        return Err(error);
-                    }
-                    return Ok(workspace);
-                }
-                Err(Error::Io { source, .. })
-                    if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+            let nonce = CString::new(format!("{}-{nanos}-{attempt}", std::process::id()))
+                .map_err(|_| Error::Drift)?;
+            match self.create_dir(nonce, None) {
+                Ok(()) => break,
+                Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         }
-        Err(Error::Drift)
-    }
-    fn profile(&self) -> PathBuf {
-        self.temp.join("profiles").join(self.fixture)
-    }
-    fn home(&self) -> PathBuf {
-        self.profile().join("home")
-    }
-    fn cli(&self) -> PathBuf {
-        self.profile().join("cli")
-    }
-    fn tmp(&self) -> PathBuf {
-        self.profile().join("tmp")
-    }
-    fn populate(&self) -> Result<(), Error> {
-        let profiles = self.temp.join("profiles");
-        for path in [
-            profiles,
-            self.profile(),
-            self.home(),
-            self.cli(),
-            self.tmp(),
+        if self.dirs.is_empty() {
+            return Err(Error::Drift);
+        }
+        for (name, parent) in [
+            (c"profiles", Self::TEMP),
+            (fixture(provider), Self::PROFILES),
+            (c"home", Self::PROFILE),
+            (c"cli", Self::PROFILE),
+            (c"tmp", Self::PROFILE),
         ] {
-            crate::platform::create_directory(&path)?;
+            self.create_dir(name.to_owned(), Some(parent))?;
         }
         Ok(())
     }
-    /// Checked handle-relative tree removal, then the now-empty directories.
-    fn remove(&self) -> Result<(), Error> {
-        use crate::platform::{self, ObjectKind};
-        let profiles = self.temp.join("profiles");
-        if platform::inspect(&profiles, ObjectKind::Directory)?.is_some() {
-            let tree = platform::removal::Profiles::open(&self.temp)?;
-            if let Some(object) = platform::inspect(&self.profile(), ObjectKind::Directory)? {
-                tree.remove(self.fixture, &object.identity)?;
+
+    fn recheck(&self) -> Result<(), Error> {
+        use crate::platform::removal::link_matches;
+        if !Self::io(
+            &self.path,
+            link_matches(&self.root.file, c"probes", &self.probes.identity),
+        )? {
+            return Err(Error::Drift);
+        }
+        for dir in &self.dirs {
+            if !Self::io(
+                &dir.path,
+                link_matches(self.parent(dir.parent), &dir.name, &dir.object.identity),
+            )? {
+                return Err(Error::Drift);
             }
-            drop(tree);
-            std::fs::remove_dir(&profiles).map_err(|source| Error::Io {
-                action: "remove probe directory",
-                path: profiles.clone(),
-                source,
-            })?;
         }
-        std::fs::remove_dir(&self.temp).map_err(|source| Error::Io {
-            action: "remove probe directory",
-            path: self.temp.clone(),
-            source,
-        })?;
-        // Another concurrent probe may still use the shared parent.
-        let _ = std::fs::remove_dir(&self.probes);
         Ok(())
     }
-    fn environment(&self, provider: Provider) -> Vec<(OsString, OsString)> {
-        let home = self.home();
+
+    fn remove(mut self, ran: bool) -> Result<(), Error> {
+        use crate::platform::removal::{RemovalBudget, remove_tree_at, unlink_at};
+        let mut budget = RemovalBudget::new();
+        while let Some(dir) = self.dirs.last() {
+            self.recheck()?;
+            let parent = self.parent(dir.parent);
+            if ran && dir.parent == Some(Self::PROFILE) {
+                let file = Self::io(&dir.path, dir.object.file.try_clone())?;
+                remove_tree_at(
+                    parent,
+                    dir.name.clone(),
+                    file,
+                    &dir.path,
+                    &mut budget,
+                    &|| self.recheck(),
+                )?;
+            } else {
+                Self::io(&dir.path, unlink_at(parent, &dir.name, true))?;
+            }
+            self.dirs.pop();
+        }
+        Ok(())
+    }
+
+    fn env_files(&self) -> [&File; 3] {
+        [Self::HOME, Self::CLI, Self::TMP].map(|index| &self.dirs[index].object.file)
+    }
+
+    fn environment(&self, provider: Provider) -> Option<Vec<(OsString, OsString)>> {
+        use std::os::unix::fs::MetadataExt;
+        let files = self.env_files();
+        let paths = files.map(|file| PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())));
+        for (path, file) in paths.iter().zip(files) {
+            if file.as_raw_fd() <= libc::STDERR_FILENO {
+                return None;
+            }
+            let link = std::fs::metadata(path).ok()?;
+            let held = file.metadata().ok()?;
+            if (link.dev(), link.ino()) != (held.dev(), held.ino()) {
+                return None;
+            }
+        }
+        let [home, cli, tmp] = paths;
         let mut env: Vec<(OsString, OsString)> = [
             ("HOME", home.clone()),
             ("USERPROFILE", home.clone()),
@@ -305,15 +413,15 @@ impl Workspace {
             ("XDG_CACHE_HOME", home.join(".cache")),
             ("APPDATA", home.join("AppData/Roaming")),
             ("LOCALAPPDATA", home.join("AppData/Local")),
-            ("TMPDIR", self.tmp()),
+            ("TMPDIR", tmp),
             ("PATH", PathBuf::from("/usr/bin:/bin")),
-            (home_env(provider), self.cli()),
+            (home_env(provider), cli),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into_os_string()))
         .collect();
         env.sort();
-        env
+        Some(env)
     }
 }
 
@@ -322,27 +430,32 @@ fn probe(
     d: &VersionDescriptor,
     resolved: &Path,
     artifact: &admission::CheckedArtifact,
-    root: &Path,
+    root_path: &Path,
+    root: CheckedObject,
     deadline: Option<Instant>,
 ) -> Result<Detection, Error> {
-    use crate::platform::{self, ObjectKind};
-    let _ancestors = platform::anchor(root)?.ancestors;
-    if platform::inspect(root, ObjectKind::Directory)?.is_none() {
-        return Ok(Detection::Failed);
-    }
     let Some(image) = sealed_image(artifact, || deadline.is_none_or(|end| Instant::now() < end))
     else {
         return Ok(Detection::Failed);
     };
-    let workspace = Workspace::create(root, d.provider)?;
-    let env = workspace.environment(d.provider);
-    let result = match platform::inspect(&workspace.home(), ObjectKind::Directory) {
-        Ok(Some(home)) => spawn(&image, resolved, d.argv, &env, &home.file, deadline),
-        _ => Ok(None),
+    let mut workspace = Workspace::acquire(root_path, root)?;
+    if let Err(error) = workspace.populate(d.provider) {
+        workspace.remove(false)?;
+        return Err(error);
+    }
+    let mut ran = false;
+    let result = if let Some(env) = workspace.environment(d.provider) {
+        workspace.recheck().and_then(|()| {
+            let files = workspace.env_files();
+            ran = true;
+            spawn(&image, resolved, d.argv, &env, files[0], &files, deadline)
+        })
+    } else {
+        Ok(None)
     }
     .map(|captured| captured.and_then(|c| parse(d, &c.stdout, &c.stderr, c.exit)));
     // Cleanup always runs; its failure is an operational failure, never a pass.
-    let cleanup = workspace.remove();
+    let cleanup = workspace.remove(ran);
     let version = result?;
     cleanup?;
     Ok(match version {
@@ -473,10 +586,11 @@ fn spawn(
     argv: &[&str],
     env: &[(OsString, OsString)],
     home: &File,
+    inherited: &[&File],
     deadline: Option<Instant>,
 ) -> Result<Option<Captured>, Error> {
     use std::{
-        os::unix::{io::AsRawFd, process::CommandExt},
+        os::unix::process::CommandExt,
         process::{Command, Stdio},
     };
     let Some(exec) = Exec::prepare(argv0, argv, env) else {
@@ -492,6 +606,7 @@ fn spawn(
     };
     let home_fd = home.as_raw_fd();
     let image_fd = image.as_raw_fd();
+    let inherited: Vec<_> = inherited.iter().map(|file| file.as_raw_fd()).collect();
     // No env builder call: std would allocate an env array at spawn, after the final
     // check. The child's environment is only the prepared list passed to execveat.
     // The hook always execs or returns an error. The candidate's path is only argv[0].
@@ -509,6 +624,12 @@ fn spawn(
             let exec = &exec;
             if libc::fchdir(home_fd) != 0 {
                 return Err(std::io::Error::last_os_error());
+            }
+            // Keep the environment-directory descriptors open across exec.
+            for &fd in &inherited {
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
             libc::syscall(
                 libc::SYS_execveat,
@@ -706,6 +827,60 @@ mod tests {
     }
     #[cfg(target_os = "linux")]
     #[test]
+    fn stage08_overlapping_probes_keep_the_checked_parent() {
+        use crate::platform::{self, ObjectKind};
+        let root = tempfile::tempdir().unwrap();
+        let acquire = || {
+            let dir = platform::inspect(root.path(), ObjectKind::Directory)
+                .unwrap()
+                .unwrap();
+            Workspace::acquire(root.path(), dir).unwrap()
+        };
+        let mut first = acquire();
+        first.populate(Provider::Codex).unwrap();
+        let mut second = acquire();
+        let shared = second.probes.identity.clone();
+        assert_eq!(first.probes.identity, shared);
+        // The first invocation cleans up while the second holds the shared
+        // directory but has yet to create its own workspace.
+        first.remove(false).unwrap();
+        second.populate(Provider::Codex).unwrap();
+        let mut third = acquire();
+        third.populate(Provider::Claude).unwrap();
+        second.remove(true).unwrap();
+        third.recheck().unwrap();
+        third.remove(true).unwrap();
+        assert_eq!(acquire().probes.identity, shared);
+        assert!(
+            std::fs::read_dir(root.path().join("probes"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage08_cleanup_refuses_a_directory_with_another_identity() {
+        use crate::platform::{self, ObjectKind};
+        let root = tempfile::tempdir().unwrap();
+        let dir = platform::inspect(root.path(), ObjectKind::Directory)
+            .unwrap()
+            .unwrap();
+        let mut workspace = Workspace::acquire(root.path(), dir).unwrap();
+        workspace.populate(Provider::Codex).unwrap();
+        let home = workspace.dirs[Workspace::HOME].path.clone();
+        std::fs::rename(&home, home.with_extension("old")).unwrap();
+        platform::create_directory(&home).unwrap();
+        let kept = home.join("keep");
+        std::fs::write(&kept, b"fixture").unwrap();
+        assert!(matches!(workspace.recheck(), Err(Error::Drift)));
+        assert!(matches!(workspace.remove(true), Err(Error::Drift)));
+        assert_eq!(std::fs::read(kept).unwrap(), b"fixture");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn stage08_spawn_uses_sealed_bytes_and_held_home() {
         use std::{
             fs,
@@ -763,6 +938,7 @@ mod tests {
             &["--exact", &test, "--nocapture"],
             &[(CHILD.into(), "1".into())],
             &held.file,
+            &[],
             None,
         )
         .unwrap()

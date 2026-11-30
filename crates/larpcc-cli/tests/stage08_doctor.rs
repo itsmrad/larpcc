@@ -79,10 +79,13 @@ fn record(fake: &Path, mode: &str) -> Option<serde_json::Value> {
 }
 
 fn assert_clean(f: &Fixture) {
-    assert!(
-        !f.root.join("probes").exists(),
-        "temporary probe home was not removed"
-    );
+    match fs::read_dir(f.root.join("probes")) {
+        Ok(mut entries) => assert!(
+            entries.next().is_none(),
+            "temporary probe home was not removed"
+        ),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    }
 }
 
 fn cli_binding(value: &serde_json::Value) -> &serde_json::Value {
@@ -129,15 +132,22 @@ fn stage08_doctor_matching_descriptor_detects_version_with_clean_env() {
         ],
         "child env must be exactly the explicit clean set"
     );
-    let home = PathBuf::from(env["HOME"].as_str().unwrap());
+    let home = PathBuf::from(record["cwd"].as_str().unwrap());
     assert!(home.starts_with(f.root.join("probes")), "{home:?}");
     assert!(home.ends_with("profiles/codex-45/home"), "{home:?}");
     assert_eq!(
-        PathBuf::from(env["CODEX_HOME"].as_str().unwrap()),
+        PathBuf::from(record["resolved_env"]["CODEX_HOME"].as_str().unwrap()),
         home.parent().unwrap().join("cli")
     );
+    assert_eq!(record["resolved_env"]["HOME"], record["cwd"]);
+    assert_eq!(
+        PathBuf::from(record["resolved_env"]["TMPDIR"].as_str().unwrap()),
+        home.parent().unwrap().join("tmp")
+    );
+    for key in ["HOME", "CODEX_HOME", "TMPDIR"] {
+        assert!(env[key].as_str().unwrap().starts_with("/proc/self/fd/"));
+    }
     assert_eq!(env["PATH"], "/usr/bin:/bin");
-    assert_eq!(record["cwd"], env["HOME"]);
     assert_eq!(record["args"], serde_json::json!(["invented-version-ok"]));
     assert_eq!(record["stdin_eof"], true);
     // The child wrote into both homes; the whole temporary LARPCC_HOME is gone.
@@ -403,7 +413,7 @@ fn stage08_doctor_cleanup_failure_is_operational() {
     assert_eq!(value["error"]["code"], "io");
     // Restore the child's read-only directory, then remove the leftover ourselves.
     let record = record(&fake, "stuck").unwrap();
-    let stuck = PathBuf::from(record["env"]["HOME"].as_str().unwrap()).join("stuck");
+    let stuck = PathBuf::from(record["cwd"].as_str().unwrap()).join("stuck");
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_dir_all(f.root.join("probes")).unwrap();

@@ -61,18 +61,24 @@ throwaway `profiles/claude-work` or `profiles/codex-45` holding `home`, `cli`
 directory fails the trusted-ancestry checks, so it is not used. The registry
 ignores `probes/`, which is never a profile or registry entry. A tree left
 behind by a crash stays inert, never blocks list, add, delete, migrate or a
-later probe, and may be deleted by hand. Each probe removes only its own tree,
-using the checked handle-relative profile removal.
+later probe, and may be deleted by hand. Probes retain the checked data-root
+handle for creation and keep the shared private `probes/` directory in place
+so that another invocation can safely acquire and use it. Cleanup verifies
+the recorded identities and removes the invocation's directories relative
+to their held parents.
 
 On Linux, the probe copies the bounded contents of the checked executable into
 an anonymous memfd. It seals the image against writes, truncation, growth and
 further seals, then verifies its SHA-256 against the approved digest and checks
 the ELF header. The child enters the held probe-home directory via `fchdir` and
-executes that sealed descriptor with `execveat(AT_EMPTY_PATH)`. The resolved
+executes that sealed descriptor with `execveat(AT_EMPTY_PATH)`. The process
+receives `/proc/self/fd` paths to its held home, CLI config and temporary
+directories. It refuses to probe if those paths cannot be verified. The resolved
 path is used only as `argv[0]`. A kernel or security policy that prevents
 creating, sealing or executing the image leaves the version unavailable.
-The descriptor review must cover loads and launch behavior from the anonymous
-image, including dependencies and any use of the installed executable's path.
+The descriptor review must cover launch from the anonymous image, use of the
+descriptor-backed environment paths, dependencies and any access to the
+installed executable's path.
 [Linux execveat(2)](https://man7.org/linux/man-pages/man2/execveat.2.html)
 
 The fork-based runner compiles only on Linux. Issue #54 found intermittent

@@ -496,7 +496,7 @@ impl Scan {
         }
     }
 
-    fn probe_root(&self) -> Option<&Path> {
+    fn probe_root(&self) -> Option<(&Path, CheckedObject)> {
         let probes = self.managed_root.join("probes");
         let entry = walk(
             &self.managed_root,
@@ -504,11 +504,17 @@ impl Scan {
             true,
         )
         .ok()?;
-        (entry.path == self.managed_root
-            && self
-                .exclusions
-                .allows_probe_dir(&probes, entry.directory.as_ref()?))
-        .then_some(self.managed_root.as_path())
+        let dir = entry.directory?;
+        if entry.path != self.managed_root || !self.exclusions.allows_probe_dir(&probes, &dir) {
+            return None;
+        }
+        let root = crate::platform::verify_opened(
+            dir,
+            &self.managed_root,
+            crate::platform::ObjectKind::Directory,
+        )
+        .ok()?;
+        Some((&self.managed_root, root))
     }
 
     fn results(mut self, desktop_apps: Vec<Value>) -> Result<Value, Error> {
@@ -604,7 +610,7 @@ impl Scan {
                         c.provider,
                         &c.resolved,
                         item,
-                        || self.probe_root(),
+                        || Ok(self.probe_root()),
                         Some(self.deadline),
                     )?,
                     Err(_) => Detection::Unapproved,

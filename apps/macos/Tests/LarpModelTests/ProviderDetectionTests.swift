@@ -28,27 +28,36 @@ final class ProviderDetectionTests: XCTestCase {
         XCTAssertNil(executable.version)
         XCTAssertEqual(executable.version_diagnostic, "version_probe_unavailable")
 
-        var executables = try XCTUnwrap(data["executables"] as? [[String: Any]])
-        executables[0]["version_diagnostic"] = "version_unapproved"
-        data["executables"] = executables
-        envelope["data"] = data
-        XCTAssertThrowsError(try decode(envelope))
-
-        executables[0]["version"] = "unapproved"
-        data["executables"] = executables
-        envelope["data"] = data
-        let unapproved = try XCTUnwrap(decode(envelope).executables.first)
-        XCTAssertEqual(unapproved.version, "unapproved")
-        XCTAssertEqual(unapproved.version_diagnostic, "version_unapproved")
-
-        executables[0]["version_diagnostic"] = "version_detected"
-        data["executables"] = executables
-        envelope["data"] = data
-        XCTAssertThrowsError(try decode(envelope))
-        executables[0]["version"] = "1.2.3-rc.1"
-        data["executables"] = executables
-        envelope["data"] = data
-        XCTAssertEqual(try decode(envelope).executables.first?.version, "1.2.3-rc.1")
+        let executables = try XCTUnwrap(data["executables"] as? [[String: Any]])
+        let fixtures: [(version: String?, diagnostic: String)] = [
+            (nil, "version_probe_unavailable"),
+            ("unapproved", "version_unapproved"),
+            ("1.2.3-rc.1", "version_detected")
+        ]
+        for expected in fixtures {
+            for candidate in fixtures {
+                var rows = executables
+                rows[0]["version"] = expected.version.map { $0 as Any } ?? NSNull()
+                rows[0]["version_diagnostic"] = candidate.diagnostic
+                data["executables"] = rows
+                envelope["data"] = data
+                if candidate.diagnostic == expected.diagnostic {
+                    let accepted = try XCTUnwrap(decode(envelope).executables.first)
+                    XCTAssertEqual(accepted.version, expected.version)
+                    XCTAssertEqual(accepted.version_diagnostic, expected.diagnostic)
+                } else {
+                    XCTAssertThrowsError(try decode(envelope))
+                }
+            }
+        }
+        for version in ["01.2.3", "1.2.3\n"] {
+            var malformed = executables
+            malformed[0]["version"] = version
+            malformed[0]["version_diagnostic"] = "version_detected"
+            data["executables"] = malformed
+            envelope["data"] = data
+            XCTAssertThrowsError(try decode(envelope))
+        }
     }
 
     func testDetectionErrorEnvelopeHasNoData() throws {
