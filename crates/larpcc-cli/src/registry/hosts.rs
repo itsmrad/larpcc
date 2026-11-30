@@ -34,12 +34,9 @@ fn corrupt(path: &Path) -> Error {
 
 fn load(root: &Path) -> Result<Hosts, Error> {
     let path = root.join(FILE);
-    let Some(object) =
-        platform::acquire_replaceable(&path, || platform::inspect_replaceable(&path))?
-    else {
+    let Some(object) = super::open_remote_metadata(&path)? else {
         return Ok(Hosts::default());
     };
-    platform::single_link(&object.file)?;
     let bytes = store::bounded(object.file).map_err(|e| paths::io("read", &path, e))?;
     if bytes.len() > store::LIMIT {
         return Err(corrupt(&path));

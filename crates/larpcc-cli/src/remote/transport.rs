@@ -545,9 +545,16 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let temp = tempfile::tempdir_in(parent).unwrap();
         let own_binary = std::env::current_exe().unwrap();
-        let build = own_binary.parent().unwrap().parent().unwrap();
         let suffix = std::env::consts::EXE_SUFFIX;
-        let source = build.join(format!("larpcc-fake-ssh{suffix}"));
+        let fixture = format!("larpcc-fake-ssh{suffix}");
+        // Cargo can place the unit harness in deps or in a nested build output directory.
+        let source = own_binary
+            .ancestors()
+            .skip(1)
+            .take(5)
+            .map(|dir| dir.join(&fixture))
+            .find(|path| path.is_file())
+            .expect("Cargo did not build the fake SSH fixture");
         let path = temp.path().join(format!("ssh{suffix}"));
         fs::copy(source, &path).unwrap();
         (temp, path.canonicalize().unwrap())

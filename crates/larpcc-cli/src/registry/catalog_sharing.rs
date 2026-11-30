@@ -111,11 +111,9 @@ impl Sharing {
 
 fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
     use std::io::Read;
-    let Some(file) = platform::acquire_replaceable(path, || platform::inspect_replaceable(path))?
-    else {
+    let Some(file) = super::open_remote_metadata(path)? else {
         return Ok(None);
     };
-    platform::single_link(&file.file)?;
     let mut bytes = Vec::new();
     file.file
         .take(limit as u64 + 1)
