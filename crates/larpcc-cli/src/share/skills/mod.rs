@@ -854,6 +854,30 @@ impl OwnedLink {
 }
 
 impl Package {
+    pub(crate) fn validate_copy_destination(&self, path: &Path) -> Result<()> {
+        validate_native_path(path, ObjectKind::Directory)?;
+        let ancestors = platform::anchor(path).map_err(safety_error)?;
+        let parent = ancestors.ancestors.last().ok_or(Error::Unsafe)?;
+        let name_limit = native_name_limit(&parent.file)?;
+        for (relative, kind) in self
+            .directories
+            .iter()
+            .map(|dir| (dir.as_str(), ObjectKind::Directory))
+            .chain(
+                self.files
+                    .iter()
+                    .map(|entry| (entry.path.as_str(), ObjectKind::File)),
+            )
+        {
+            // Frame and package paths are portable ASCII components.
+            if relative.rsplit('/').next().unwrap().len() > name_limit {
+                return Err(Error::TooLarge);
+            }
+            validate_native_path(&path.join(relative), kind)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn manifest_bound(&self) -> Result<usize> {
         let paths = serde_json::to_vec(
             &self
@@ -868,6 +892,72 @@ impl Package {
         // Each receipt adds bounded identity, hash and length fields to each path.
         Ok(paths + (self.files.len() + self.directories.len()) * 256 + 1024)
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn validate_native_path(path: &Path, _kind: ObjectKind) -> Result<()> {
+    if path.as_os_str().as_encoded_bytes().len() >= libc::PATH_MAX as usize {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn native_name_limit(parent: &File) -> Result<usize> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the handle is live and fpathconf reads a filesystem limit.
+    let limit = unsafe { libc::fpathconf(parent.as_raw_fd(), libc::_PC_NAME_MAX) };
+    usize::try_from(limit).map_err(|_| Error::Unsafe)
+}
+
+#[cfg(windows)]
+pub(crate) fn validate_native_path(path: &Path, kind: ObjectKind) -> Result<()> {
+    use std::{os::windows::ffi::OsStrExt, path::Prefix};
+
+    // The checked Win32 calls receive the original spelling; this binary does
+    // not opt into long paths for ordinary drive prefixes.
+    let extended = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+    );
+    let units = path.as_os_str().encode_wide().count();
+    let limit = match (extended, kind) {
+        // Leave room for the NUL and directory enumeration suffix.
+        (true, ObjectKind::Directory) => 32_764,
+        (true, ObjectKind::File) => 32_766,
+        (false, ObjectKind::Directory) => 248,
+        (false, ObjectKind::File) => 259,
+    };
+    if units > limit {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn native_name_limit(parent: &File) -> Result<usize> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut limit = 0;
+    // SAFETY: live directory handle and writable component-length output.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            parent.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut limit,
+            null_mut(),
+            null_mut(),
+            0,
+        )
+    } == 0
+        || limit == 0
+    {
+        return Err(Error::Unsafe);
+    }
+    Ok(limit as usize)
 }
 
 // Persist the exact native link target, including non-Unicode managed roots.

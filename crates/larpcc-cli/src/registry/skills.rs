@@ -720,10 +720,15 @@ fn begin(
     let mut manifest_size = bounded(&manifest, store::LIMIT)?.len();
     for step in &steps {
         let cost = match step {
-            Step::Store { package, .. } => package.manifest_bound()?,
-            Step::Profile { name, .. } => {
+            Step::Store { name, package } => {
+                package.validate_copy_destination(&skills::store_path(root, name))?;
+                package.manifest_bound()?
+            }
+            Step::Profile { name, id } => {
+                let destination = artifact_path(root, name, Some(*id));
                 #[cfg(unix)]
                 {
+                    skills::validate_native_path(&destination, ObjectKind::File)?;
                     skills::store_path(root, name)
                         .as_os_str()
                         .as_encoded_bytes()
@@ -737,9 +742,12 @@ fn begin(
                         .iter()
                         .find(|s| matches!(s,Step::Store{name:n,..} if n==name))
                     {
+                        package.validate_copy_destination(&destination)?;
                         package.manifest_bound()?
                     } else {
-                        Package::read(&skills::store_path(root, name))?.manifest_bound()?
+                        let package = Package::read(&skills::store_path(root, name))?;
+                        package.validate_copy_destination(&destination)?;
+                        package.manifest_bound()?
                     }
                 }
             }
@@ -1481,6 +1489,55 @@ pub(super) mod tests {
             default_home: Some(r.root().parent().unwrap().join("fake-home")),
         };
         r.skills_with_homes(action, Some(&homes))
+    }
+
+    #[test]
+    fn stage13_portable_package_exceeding_native_path_limit_refuses_before_journal() {
+        use sha2::{Digest, Sha256};
+
+        let (_temp, registry, _source) = fixture();
+        #[cfg(windows)]
+        // Use the ordinary drive spelling to exercise the Win32 path limit.
+        let registry = {
+            let root = registry.root().to_str().unwrap();
+            Registry::at(root.strip_prefix(r"\\?\").unwrap_or(root).into()).unwrap()
+        };
+        let entry = name("example");
+        registry
+            .add(name("codex-45"), super::super::Provider::Codex)
+            .unwrap();
+        let long = vec!["x".repeat(255); 16].join("/");
+        let files = vec![("SKILL.md".into(), b"fixture".to_vec()), (long, Vec::new())];
+        let mut hash = Sha256::new();
+        for (path, bytes) in &files {
+            hash.update((path.len() as u64).to_be_bytes());
+            hash.update(path.as_bytes());
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+        let sha256 = format!("{:x}", hash.finalize());
+        let frame = crate::remote::skill_frame::encode(
+            &entry,
+            &sha256,
+            files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::remote::skill_frame::decode(frame.as_slice(), &entry, &sha256).unwrap(),
+            files,
+        );
+        let registry_path = registry.root().join("registry.json");
+        let before = fs::read(&registry_path).unwrap();
+        assert!(matches!(
+            super::super::catalog::import_skills(&registry, &entry, &sha256, files, None),
+            Err(Error::TooLarge)
+        ));
+        assert_eq!(fs::read(&registry_path).unwrap(), before);
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(!registry.root().join(INDEX).exists());
+        assert!(!registry.root().join("shared").exists());
     }
 
     #[test]
