@@ -1,0 +1,17 @@
+Manage SSH hosts and machine catalogs
+
+Usage: larp cc host [OPTIONS] <COMMAND>
+
+Commands:
+  add      Add an SSH route to the local host store
+  list     List locally configured SSH routes
+  show     Show a locally configured SSH route
+  remove   Remove the local route record
+  check    Explicitly check the remote Larp version
+  catalog  List, share or copy catalog entries between machines
+
+Options:
+      --json                                   Emit one local metadata JSON envelope
+      --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
+      --host <NAME>                            Route a supported command to a configured SSH host
+  -h, --help                                   Print help

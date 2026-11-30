@@ -19,14 +19,14 @@ pub(super) const WEEKLY: i64 = 604_800;
 pub(super) const MAX_WINDOW: i64 = 31_622_400;
 
 #[derive(Serialize)]
-struct Pace {
+pub(crate) struct Pace {
     elapsed_percent: f64,
     reserve_percent: f64,
     runs_out_at: Option<String>,
     lasts_until_reset: Option<bool>,
 }
 
-fn pace(used: i64, reset: i64, captured: i64, length: i64) -> Option<Pace> {
+pub(crate) fn pace(used: i64, reset: i64, captured: i64, length: i64) -> Option<Pace> {
     let left = reset - captured;
     if left <= 0 || left > length + 300 {
         return None;

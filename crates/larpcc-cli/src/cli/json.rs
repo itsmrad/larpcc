@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-fn emit(value: Value, code: u8) -> ExitCode {
+pub(super) fn emit(value: Value, code: u8) -> ExitCode {
     let mut bytes = match serde_json::to_vec(&value) {
         Ok(b) => b,
         Err(_) => return ExitCode::FAILURE,
@@ -45,7 +45,7 @@ pub(super) fn json_or_usage(is_json: bool, command: &str, code: &str, message: &
         ExitCode::from(2)
     }
 }
-fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
+pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
     match error {
         Error::UsagePlanLabel => ("usage", "Provide a valid plan label or --clear.", 2),
         Error::UsageMode => ("usage", "Inherit requires --profile.", 2),
@@ -128,6 +128,7 @@ fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
         }
         Error::AlreadyBound { .. } => ("conflict", "Rebinding requires --replace.", 2),
         Error::NotFound { .. } => ("not_found", "Profile was not found.", 1),
+        Error::HostNotFound => ("not_found", "SSH host was not found.", 1),
         Error::RecoveryRequired => (
             "recovery_required",
             "Explicit profile migration or recovery is required.",
@@ -171,13 +172,9 @@ pub(super) fn failure(command: &str, error: Error) -> ExitCode {
 fn receipt(entry: &crate::registry::ProfileEntry) -> Value {
     json!({"changed":true,"profile_id":entry.profile.id.to_string(),"name":entry.profile.name,"warnings":[]})
 }
-pub(super) fn execute_json(
-    action: CcAction,
-    expected: Option<u64>,
-    read_clock: i64,
-    remote: bool,
-) -> ExitCode {
-    let command = match &action {
+pub(super) fn command_name(action: &CcAction) -> &'static str {
+    match action {
+        CcAction::Host { command } => command.command(),
         CcAction::Usage(_) => "usage",
         CcAction::Settings { command } => command.discriminator(),
         CcAction::App {
@@ -190,7 +187,10 @@ pub(super) fn execute_json(
         CcAction::Run { .. } => "run",
         CcAction::Login { .. } => "login",
         CcAction::Logout { .. } => "logout",
-        CcAction::Status { .. } => unreachable!(),
+        CcAction::Status {
+            no_account: true, ..
+        } => "status",
+        CcAction::Status { .. } => "status.account",
         CcAction::Provider {
             command: ProviderAction::List,
         } => "provider.list",
@@ -214,7 +214,16 @@ pub(super) fn execute_json(
             ProfileAction::Recover { .. } => "profile.recover",
             ProfileAction::Migrate => "profile.migrate",
         },
-    };
+    }
+}
+
+pub(super) fn execute_json(
+    action: CcAction,
+    expected: Option<u64>,
+    read_clock: i64,
+    remote: bool,
+) -> ExitCode {
+    let command = command_name(&action);
     if matches!(
         action,
         CcAction::Run { .. }
