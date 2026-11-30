@@ -260,8 +260,10 @@ impl<'de> Deserialize<'de> for Unique {
             fn visit_u64<E: de::Error>(self, value: u64) -> Result<Unique, E> {
                 Ok(Unique(Value::from(value)))
             }
-            fn visit_f64<E: de::Error>(self, _value: f64) -> Result<Unique, E> {
-                Err(E::custom("unexpected float"))
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Unique, E> {
+                serde_json::Number::from_f64(value)
+                    .map(|number| Unique(Value::Number(number)))
+                    .ok_or_else(|| E::custom("non-finite float"))
             }
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Unique, E> {
                 Ok(Unique(Value::from(value)))
@@ -713,6 +715,38 @@ mod tests {
                 .code,
             "usage"
         );
+    }
+
+    #[test]
+    fn stage13_protocol_measured_local_usage_reply() {
+        let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../docs/contracts/cli-v1.examples.json"
+        ))
+        .unwrap();
+        let mut measured = fixtures
+            .into_iter()
+            .find(|example| {
+                example["command"] == "usage"
+                    && example["data"]["requested_mode"] == "settings"
+                    && example["data"]["profiles"]
+                        .as_array()
+                        .is_some_and(|profiles| {
+                            profiles
+                                .iter()
+                                .any(|profile| profile["windows"]["five_hour"]["pace"].is_object())
+                        })
+            })
+            .expect("frozen measured LOCAL usage fixture");
+        measured["data"]["requested_mode"] = json!("local");
+        let decoded = reply(output(0, &line(measured.clone()), b""), "usage", false).unwrap();
+        for (actual, fixture) in decoded["data"]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(measured["data"]["profiles"].as_array().unwrap())
+        {
+            assert_eq!(actual["windows"], fixture["windows"]);
+        }
     }
 
     #[test]
