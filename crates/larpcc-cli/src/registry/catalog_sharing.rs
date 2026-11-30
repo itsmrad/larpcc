@@ -187,22 +187,22 @@ impl Change {
         }))
     }
 
-    pub(super) fn validate_catalog(
+    pub(super) fn validate_catalog<'a>(
         &self,
         kind: Kind,
         before: u64,
         after: u64,
+        names: impl Iterator<Item = &'a ProfileName>,
     ) -> Result<(), Error> {
+        let retained: BTreeSet<_> = names.collect();
         if self.kind != kind
             || !self.before.valid()
             || !self.after.valid()
             || !self.before.bound(before)
             || !self.after.bound(after)
-            || self
-                .after
-                .names
-                .iter()
-                .any(|name| self.before.names.binary_search(name).is_err())
+            || self.after.names.iter().any(|name| {
+                self.before.names.binary_search(name).is_err() || !retained.contains(name)
+            })
         {
             return Err(Error::RecoveryRequired);
         }

@@ -1,6 +1,6 @@
 //! Local process fixture for Stage 13. Never launches SSH or accesses credentials.
 use std::{
-    fs,
+    fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::ExitCode,
@@ -26,14 +26,19 @@ fn copy(name: &str, mut stream: impl Write) {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let executable = std::env::current_exe().unwrap();
+    std::env::set_current_dir(executable.parent().unwrap()).unwrap();
     if args == ["-V"] {
+        fs::write("version-checked", b"").unwrap();
         eprintln!("{VERSION}");
         return ExitCode::SUCCESS;
     }
-    let executable = std::env::current_exe().unwrap();
-    std::env::set_current_dir(executable.parent().unwrap()).unwrap();
     assert_eq!(args.last().map(String::as_str), Some("sh -s"));
+    assert!(std::env::var_os("LARPCC_HOME").is_none());
     fs::write("argv.json", serde_json::to_vec(&args).unwrap()).unwrap();
+    if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK") {
+        fs::write("agent", agent.as_encoded_bytes()).unwrap();
+    }
     let scenario = fs::read_to_string("scenario").unwrap();
     let input = io::stdin();
     let mut input = BufReader::new(input.lock());
@@ -47,6 +52,20 @@ fn main() -> ExitCode {
         assert!(script.len() <= 64 * 1024);
     }
     fs::write("script", &script).unwrap();
+    let mut calls = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("calls")
+        .unwrap();
+    if script.ends_with(b"'--json' '--version' </dev/null\n") {
+        writeln!(calls, "probe").unwrap();
+        if PathBuf::from("probe-reply").exists() {
+            copy("probe-reply", io::stdout());
+            return ExitCode::SUCCESS;
+        }
+    } else {
+        writeln!(calls, "request").unwrap();
+    }
     match scenario.trim_end() {
         "timeout" => thread::sleep(Duration::from_secs(10)),
         "large-out" | "large-err" => {

@@ -3,6 +3,7 @@ use crate::registry::ProfileName;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value};
 use std::{collections::HashSet, fmt};
+mod usage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Error {
@@ -119,6 +120,11 @@ pub(super) fn reply(output: Output, command: &str, mutation: bool) -> Result<Val
         for field in ["warnings", "diagnostics"] {
             if let Some(rows) = value["data"].get_mut(field) {
                 redact(rows);
+            }
+        }
+        if command == "usage" {
+            for row in value["data"]["profiles"].as_array_mut().unwrap() {
+                redact(&mut row["diagnostics"]);
             }
         }
         return Ok(value);
@@ -512,6 +518,91 @@ fn redact(value: &mut Value) {
     }
 }
 
+fn status(value: &Value, command: &str) -> bool {
+    let detections = &value["detected_versions"];
+    fields(
+        value,
+        &[
+            "profile",
+            "detected_versions",
+            "native_auth",
+            "native_rows",
+            "diagnostics",
+        ],
+    ) && (profile(&value["profile"]) || (command == "doctor" && value["profile"].is_null()))
+        && value["native_auth"] == "not_observed"
+        && value["native_rows"].as_array().is_some_and(Vec::is_empty)
+        && notices(&value["diagnostics"])
+        && array(detections, |d| {
+            fields(d, &["provider", "surface", "binding"])
+                && one_of(&d["provider"], PROVIDERS)
+                && one_of(&d["surface"], SURFACES)
+                && binding(&d["binding"])
+                && (value["profile"].is_null() || d["provider"] == value["profile"]["provider"])
+        })
+        && detections.as_array().unwrap().windows(2).all(|p| {
+            let key = |i: usize| (p[i]["provider"].as_str(), p[i]["surface"] == "desktop");
+            key(0) < key(1)
+        })
+}
+
+fn receipt(value: &Value, command: &str, revision: &Value) -> bool {
+    if revision.is_null()
+        || !fields(value, &["changed", "profile_id", "name", "warnings"])
+        || !value["changed"].is_boolean()
+        || !notices(&value["warnings"])
+    {
+        return false;
+    }
+    match command {
+        "profile.add" | "profile.rename" | "profile.forget" | "profile.delete"
+        | "profile.recover" | "profile.surface" | "alias.add" | "alias.remove"
+        | "skills.enable" | "skills.disable" => name(&value["name"]) && id(&value["profile_id"]),
+        "mcp.enable" | "mcp.disable" => name(&value["name"]) && nullable(&value["profile_id"], id),
+        "skills.add"
+        | "skills.remove"
+        | "mcp.add"
+        | "mcp.remove"
+        | "host.catalog.share"
+        | "host.catalog.apply"
+        | "host.catalog.import" => name(&value["name"]) && value["profile_id"].is_null(),
+        "profile.migrate" | "skills.sync" | "mcp.sync" | "mcp.sync-all" => {
+            value["name"].is_null() && value["profile_id"].is_null()
+        }
+        _ => false,
+    }
+}
+
+fn success_data(command: &str, value: &Value, revision: &Value) -> bool {
+    match command {
+        "profile.list" => profile_list(value),
+        "profile.show" => profile(value),
+        "alias.list" => fields(value, &["aliases"]) && named_rows(&value["aliases"], alias),
+        "mcp.list" => {
+            fields(value, &["sync_all", "servers"])
+                && value["sync_all"].is_boolean()
+                && named_rows(&value["servers"], mcp)
+        }
+        "skills.list" => fields(value, &["skills"]) && named_rows(&value["skills"], skills),
+        "mcp.matrix" | "skills.matrix" => matrix(value),
+        "status" | "doctor" => status(value, command),
+        "usage" => !revision.is_null() && usage::local_data(value),
+        "host.catalog.list" => {
+            !revision.is_null()
+                && fields(value, &["kind", "entries"])
+                && one_of(&value["kind"], &["mcp", "skills"])
+                && named_rows(&value["entries"], |entry| {
+                    fields(entry, &["name", "all_machines", "content_sha256"])
+                        && name(&entry["name"])
+                        && entry["all_machines"].is_boolean()
+                        && nullable(&entry["content_sha256"], |v| v.as_str().is_some_and(digest))
+                })
+                && value["entries"].as_array().unwrap().len() <= 256
+        }
+        _ => receipt(value, command, revision),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,89 +766,5 @@ mod tests {
         }});
         let safe = reply(output(0, &line(rec), b""), "profile.add", true).unwrap();
         assert!(!safe.to_string().contains("sentinel"));
-    }
-}
-
-fn status(value: &Value, command: &str) -> bool {
-    let detections = &value["detected_versions"];
-    fields(
-        value,
-        &[
-            "profile",
-            "detected_versions",
-            "native_auth",
-            "native_rows",
-            "diagnostics",
-        ],
-    ) && (profile(&value["profile"]) || (command == "doctor" && value["profile"].is_null()))
-        && value["native_auth"] == "not_observed"
-        && value["native_rows"].as_array().is_some_and(Vec::is_empty)
-        && notices(&value["diagnostics"])
-        && array(detections, |d| {
-            fields(d, &["provider", "surface", "binding"])
-                && one_of(&d["provider"], PROVIDERS)
-                && one_of(&d["surface"], SURFACES)
-                && binding(&d["binding"])
-                && (value["profile"].is_null() || d["provider"] == value["profile"]["provider"])
-        })
-        && detections.as_array().unwrap().windows(2).all(|p| {
-            let key = |i: usize| (p[i]["provider"].as_str(), p[i]["surface"] == "desktop");
-            key(0) < key(1)
-        })
-}
-
-fn receipt(value: &Value, command: &str, revision: &Value) -> bool {
-    if revision.is_null()
-        || !fields(value, &["changed", "profile_id", "name", "warnings"])
-        || !value["changed"].is_boolean()
-        || !notices(&value["warnings"])
-    {
-        return false;
-    }
-    match command {
-        "profile.add" | "profile.rename" | "profile.forget" | "profile.delete"
-        | "profile.recover" | "profile.surface" | "alias.add" | "alias.remove"
-        | "skills.enable" | "skills.disable" => name(&value["name"]) && id(&value["profile_id"]),
-        "mcp.enable" | "mcp.disable" => name(&value["name"]) && nullable(&value["profile_id"], id),
-        "skills.add"
-        | "skills.remove"
-        | "mcp.add"
-        | "mcp.remove"
-        | "host.catalog.share"
-        | "host.catalog.apply"
-        | "host.catalog.import" => name(&value["name"]) && value["profile_id"].is_null(),
-        "profile.migrate" | "skills.sync" | "mcp.sync" | "mcp.sync-all" => {
-            value["name"].is_null() && value["profile_id"].is_null()
-        }
-        _ => false,
-    }
-}
-
-fn success_data(command: &str, value: &Value, revision: &Value) -> bool {
-    match command {
-        "profile.list" => profile_list(value),
-        "profile.show" => profile(value),
-        "alias.list" => fields(value, &["aliases"]) && named_rows(&value["aliases"], alias),
-        "mcp.list" => {
-            fields(value, &["sync_all", "servers"])
-                && value["sync_all"].is_boolean()
-                && named_rows(&value["servers"], mcp)
-        }
-        "skills.list" => fields(value, &["skills"]) && named_rows(&value["skills"], skills),
-        "mcp.matrix" | "skills.matrix" => matrix(value),
-        "status" | "doctor" => status(value, command),
-        "host.catalog.list" => {
-            !revision.is_null()
-                && fields(value, &["kind", "entries"])
-                && one_of(&value["kind"], &["mcp", "skills"])
-                && named_rows(&value["entries"], |entry| {
-                    fields(entry, &["name", "all_machines", "content_sha256"])
-                        && name(&entry["name"])
-                        && entry["all_machines"].is_boolean()
-                        && nullable(&entry["content_sha256"], |v| v.as_str().is_some_and(digest))
-                })
-                && value["entries"].as_array().unwrap().len() <= 256
-        }
-        _ => receipt(value, command, revision),
     }
 }

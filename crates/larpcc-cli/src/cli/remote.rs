@@ -35,15 +35,25 @@ pub(super) fn routed(
     action: CcAction,
     host: Option<ProfileName>,
     expected: Option<u64>,
-    host_revision: Option<u64>,
+    host_revision: Option<std::ffi::OsString>,
+    profile_id: Option<std::ffi::OsString>,
     receiver: bool,
     is_json: bool,
 ) -> ExitCode {
-    let command = json::command_name(&action);
+    let command = if is_json && matches!(&action, CcAction::Status { .. }) {
+        "status"
+    } else {
+        json::command_name(&action)
+    };
     if is_json
         && matches!(
             &action,
-            CcAction::Run { .. } | CcAction::Login { .. } | CcAction::Logout { .. }
+            CcAction::Run { .. }
+                | CcAction::Login { .. }
+                | CcAction::Logout { .. }
+                | CcAction::Profile {
+                    command: ProfileAction::Delete { logout: true, .. }
+                }
         )
     {
         return json_or_usage(
@@ -56,11 +66,66 @@ pub(super) fn routed(
     if receiver && (!is_json || host.is_some() || host_revision.is_some()) {
         return emit_failure(command, LOCAL_ONLY.into(), is_json);
     }
-    if host.is_some() && matches!(action, CcAction::Run { .. }) {
+    if host.is_some()
+        && matches!(
+            action,
+            CcAction::Run { .. }
+                | CcAction::Profile {
+                    command: ProfileAction::Delete { logout: true, .. }
+                }
+        )
+    {
         return emit_failure(
             command,
             registry::Error::QualificationPending.into(),
             is_json,
+        );
+    }
+    let host_revision = match host_revision
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|value| super::parse_revision(value).ok())
+                .ok_or(())
+        })
+        .transpose()
+    {
+        Ok(value) => value,
+        Err(()) => {
+            return json_or_usage(
+                is_json,
+                command,
+                "usage",
+                "Expected host revision must be a canonical decimal u64.",
+            );
+        }
+    };
+    let profile_id = match profile_id
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|value| super::parse_revision(value).ok())
+                .filter(|id| *id != 0)
+                .ok_or(())
+        })
+        .transpose()
+    {
+        Ok(value) => value,
+        Err(()) => {
+            return json_or_usage(
+                is_json,
+                command,
+                "usage",
+                "Expected profile ID must be a canonical nonzero decimal u64.",
+            );
+        }
+    };
+    if profile_id.is_some() && command != "status" {
+        return json_or_usage(
+            is_json,
+            command,
+            "usage",
+            "Expected profile ID requires metadata status.",
         );
     }
     let _cancellation =
@@ -84,7 +149,16 @@ pub(super) fn routed(
             None
         };
     let result = if let Some(host) = host {
-        forward(&action, command, &host, expected, host_revision, is_json).map(Reply::Forwarded)
+        forward(
+            &action,
+            command,
+            &host,
+            expected,
+            host_revision,
+            profile_id,
+            is_json,
+        )
+        .map(Reply::Forwarded)
     } else {
         match action {
             CcAction::Host {
@@ -107,16 +181,21 @@ pub(super) fn routed(
             CcAction::Host { command } if !receiver && host_revision.is_none() => command
                 .execute(expected)
                 .map(|(revision, data)| Reply::Local(Some(revision), data)),
-            CcAction::Doctor {
-                name,
-                detect_versions: false,
-            } if host_revision.is_none() => (|| {
-                let registry = Registry::locate()?.expecting(expected);
-                let data = registry.metadata_json("doctor", name.as_ref())?;
-                Ok(Reply::Local(registry.revision(), data))
-            })(),
+            CcAction::Status { name, .. } if receiver => {
+                return super::status(&name, true, profile_id, expected, true, &[]);
+            }
+            action @ (CcAction::Usage(_) | CcAction::Settings { .. }) if receiver => {
+                if let Some(discriminator) =
+                    super::windows_usage_command(&action).filter(|_| cfg!(windows))
+                {
+                    return super::windows_usage_output(true, discriminator);
+                }
+                return json::execute_json(action, expected, super::usage_clock::now(), true);
+            }
             action if receiver => match metadata_words(&action, true) {
-                Ok(_) => return json::execute_json(action, expected),
+                Ok(_) => {
+                    return json::execute_json(action, expected, super::usage_clock::now(), true);
+                }
                 Err(error) => Err(error),
             },
             _ => Err(UNSUPPORTED.into()),
@@ -134,6 +213,7 @@ fn forward(
     host: &ProfileName,
     expected: Option<u64>,
     host_revision: Option<u64>,
+    profile_id: Option<u64>,
     is_json: bool,
 ) -> Result<Value, DispatchError> {
     let metadata = match action {
@@ -142,16 +222,19 @@ fn forward(
         } if command.public_forwardable() => None,
         _ => Some(metadata_words(action, is_json)?),
     };
-    if let Some((words, _)) = &metadata {
-        if !words.iter().all(|word| crate::remote::valid_word(word)) {
-            return Err(ARGUMENT.into());
-        }
+    if let Some((words, _)) = &metadata
+        && !words.iter().all(|word| crate::remote::valid_word(word))
+    {
+        return Err(ARGUMENT.into());
     }
     let registry = Registry::locate()?;
     let route = Route::resolve(registry.root(), host_revision, host)?;
     let (request, mutation) = if let Some((mut words, mutation)) = metadata {
         if let Some(expected) = expected {
             words.push(format!("--expected-revision={expected}"));
+        }
+        if let Some(profile_id) = profile_id {
+            words.push(format!("--expected-profile-id={profile_id}"));
         }
         (Request::new(&route.host, &words, false)?, mutation)
     } else if let CcAction::Host {
@@ -162,7 +245,41 @@ fn forward(
     } else {
         return Err(UNSUPPORTED.into());
     };
-    Session::new(registry.root()).json(&route, request, command, mutation, None)
+    let value = Session::new(registry.root()).json(&route, request, command, mutation, None)?;
+    let decimal = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|text| super::parse_revision(text).ok())
+    };
+    if !mutation && expected.is_some_and(|revision| decimal(&value["revision"]) != Some(revision)) {
+        return Err(crate::remote::INVALID_OUTPUT.into());
+    }
+    if let CcAction::Status { name, .. } = action {
+        let profile = &value["data"]["profile"];
+        if profile["name"] != name.as_str()
+            || profile_id.is_some_and(|id| decimal(&profile["id"]) != Some(id))
+        {
+            return Err(crate::remote::INVALID_OUTPUT.into());
+        }
+    }
+    if let CcAction::Profile {
+        command: ProfileAction::Show { name },
+    } = action
+        && value["data"]["name"] != name.as_str()
+    {
+        return Err(crate::remote::INVALID_OUTPUT.into());
+    }
+    if let CcAction::Usage(args) = action
+        && let Some(name) = args.remote_profile()?
+    {
+        let rows = value["data"]["profiles"]
+            .as_array()
+            .ok_or(crate::remote::INVALID_OUTPUT)?;
+        if rows.len() != 1 || rows[0]["name"] != name.as_str() {
+            return Err(crate::remote::INVALID_OUTPUT.into());
+        }
+    }
+    Ok(value)
 }
 
 fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool), DispatchError> {
@@ -196,13 +313,38 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                     words.extend(strings(&["forget", name.as_str(), "--yes"]));
                     true
                 }
-                ProfileAction::Forget { .. } => {
+                ProfileAction::Delete {
+                    name,
+                    yes: true,
+                    logout: false,
+                } => {
+                    words.extend(strings(&["delete", name.as_str(), "--yes"]));
+                    true
+                }
+                ProfileAction::Recover { name, yes: true } => {
+                    words.extend(strings(&["recover", name.as_str(), "--yes"]));
+                    true
+                }
+                ProfileAction::Migrate => {
+                    words.push("migrate".into());
+                    true
+                }
+                ProfileAction::Forget { .. }
+                | ProfileAction::Delete {
+                    yes: false,
+                    logout: false,
+                    ..
+                }
+                | ProfileAction::Recover { .. } => {
                     return Err(Error {
                         code: "usage",
                         message: "This operation requires --yes.",
                         exit: 2,
                     }
                     .into());
+                }
+                ProfileAction::PlanLabel(_) | ProfileAction::Delete { .. } => {
+                    return Err(UNSUPPORTED.into());
                 }
                 ProfileAction::Surface {
                     name,
@@ -297,17 +439,24 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
             mcp_words(&mut words, command)?
         }
         CcAction::Doctor {
-            name,
+            profile,
             detect_versions: false,
         } => {
             words.push("doctor".into());
-            if let Some(name) = name {
+            if let Some(name) = profile {
                 words.push(name.to_string());
             }
             false
         }
-        CcAction::Status { name } if is_json => {
+        CcAction::Status { name, .. } if is_json => {
             words.extend(strings(&["status", name.as_str()]));
+            false
+        }
+        CcAction::Usage(args) => {
+            words.extend(strings(&["usage", "--local"]));
+            if let Some(name) = args.remote_profile()? {
+                words.push(name.to_string());
+            }
             false
         }
         _ => return Err(UNSUPPORTED.into()),

@@ -112,6 +112,9 @@ jobs:
           LARPCC_STAGE_FILTER: stage11_
       - run: python crates/larpcc-cli/tests/support/stage04_check.py +stable
         env:
+          LARPCC_STAGE_FILTER: stage13_
+      - run: python crates/larpcc-cli/tests/support/stage04_check.py +stable
+        env:
           LARPCC_STAGE_FILTER: stage19_
       - if: runner.os == 'Windows'
         run: |
@@ -194,6 +197,9 @@ jobs:
       - run: python crates/larpcc-cli/tests/support/stage04_check.py +1.89
         env:
           LARPCC_STAGE_FILTER: stage11_
+      - run: python crates/larpcc-cli/tests/support/stage04_check.py +1.89
+        env:
+          LARPCC_STAGE_FILTER: stage13_
       - run: python crates/larpcc-cli/tests/support/stage04_check.py +1.89
         env:
           LARPCC_STAGE_FILTER: stage19_

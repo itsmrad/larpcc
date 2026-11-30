@@ -5,7 +5,15 @@ use serde_json::{Value, json};
 use std::{fs, thread};
 
 fn json_run(fixture: &Fixture, args: &[&str], expected: i32) -> Value {
-    let output = capture(fixture.command(&[&["--json", "cc"][..], args].concat())).unwrap();
+    json_output(
+        fixture.command(&[&["--json", "cc"][..], args].concat()),
+        args,
+        expected,
+    )
+}
+
+fn json_output(command: std::process::Command, args: &[&str], expected: i32) -> Value {
+    let output = capture(command).unwrap();
     assert!(output.stderr.is_empty(), "{args:?}");
     assert_eq!(
         output.status.code(),
@@ -207,22 +215,341 @@ fn stage13_revision_native_and_receiver_gates_before_effects() {
     assert!(!fixture.root.exists());
 }
 
-// Cargo exposes only the built local fixture here. Production SSH discovery stays independent.
+#[cfg(feature = "synthetic-launch")]
+fn synthetic_ssh(fixture: &Fixture) -> (std::path::PathBuf, impl Fn(&[&str], i32) -> Value + '_) {
+    use std::path::Path;
+
+    let fake = fixture.temp.path().join("fake-ssh");
+    common::create_directory(&fake);
+    common::copy_executable(
+        Path::new(env!("CARGO_BIN_EXE_larpcc-fake-ssh")),
+        &fake.join(format!("ssh{}", std::env::consts::EXE_SUFFIX)),
+    );
+    let directory = fake.clone();
+    let run = move |args: &[&str], expected| {
+        let mut command = fixture.command_for(
+            Path::new(env!("CARGO_BIN_EXE_larpcc-synthetic")),
+            &[&["--json", "cc"][..], args].concat(),
+        );
+        command
+            .env("LARPCC_STAGE13_FAKE_SSH_DIR", &directory)
+            .env("PATH", &directory)
+            .env("SSH_AUTH_SOCK", "synthetic agent socket");
+        json_output(command, args, expected)
+    };
+    (fake, run)
+}
+
 #[test]
 #[cfg(feature = "synthetic-launch")]
-fn stage13_transport_fixture_is_executable() {
-    let path = std::path::Path::new(env!("CARGO_BIN_EXE_larpcc-fake-ssh"));
-    let output = std::process::Command::new(path)
-        .arg("-V")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .starts_with("OpenSSH")
+fn stage13_revision_forwarding_check_and_one_shot_mutation() {
+    let fixture = Fixture::new();
+    let target = Fixture::new();
+    let (fake, run) = synthetic_ssh(&fixture);
+    let replay = |name: &str, value: &Value| {
+        fs::write(fake.join(name), format!("{value}\n")).unwrap();
+    };
+    run(
+        &[
+            "host",
+            "add",
+            "claude-work",
+            "--ssh-config-host",
+            "work.vm",
+            "--larp",
+            "/opt/Larp's tools/larp",
+            "--larpcc-home",
+            "/tmp/host $fixture",
+        ],
+        0,
     );
+    assert_eq!(run(&["host", "list"], 0)["revision"], "1");
+    assert_eq!(
+        run(
+            &[
+                "--host",
+                "claude-work",
+                "--expected-host-revision=0",
+                "profile",
+                "list"
+            ],
+            1
+        )["error"]["code"],
+        "conflict"
+    );
+    assert!(!fake.join("version-checked").exists());
+
+    replay(
+        "probe-reply",
+        &json!({"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.1"}}),
+    );
+    fs::write(fake.join("scenario"), "reply").unwrap();
+    assert_eq!(
+        run(&["host", "check", "claude-work"], 0)["data"]["status"],
+        "ok"
+    );
+    fs::remove_file(fake.join("calls")).unwrap();
+
+    let target_profile = json_run(
+        &target,
+        &["profile", "add", "codex-45", "--provider", "codex"],
+        0,
+    );
+    json_run(
+        &fixture,
+        &["profile", "add", "codex-45", "--provider", "claude"],
+        0,
+    );
+    let expected = json_run(
+        &target,
+        &[
+            "--remote-request",
+            "profile",
+            "show",
+            "codex-45",
+            "--expected-revision=1",
+        ],
+        0,
+    );
+    replay("reply", &expected);
+    let forwarded = run(
+        &[
+            "--host",
+            "claude-work",
+            "profile",
+            "show",
+            "codex-45",
+            "--expected-host-revision=1",
+            "--expected-revision=1",
+        ],
+        0,
+    );
+    assert_eq!(forwarded, expected);
+    assert_eq!(
+        forwarded["data"]["id"],
+        target_profile["data"]["profile_id"]
+    );
+    assert_eq!(forwarded["data"]["provider"], "codex");
+    let argv: Value = serde_json::from_slice(&fs::read(fake.join("argv.json")).unwrap()).unwrap();
+    assert_eq!(
+        argv,
+        json!([
+            "-T",
+            "-a",
+            "-x",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "LogLevel=ERROR",
+            "-o",
+            "ConnectTimeout=4",
+            "--",
+            "work.vm",
+            "sh -s"
+        ])
+    );
+    let script = fs::read_to_string(fake.join("script")).unwrap();
+    assert!(script.contains("export LARPCC_HOME='/tmp/host $fixture' </dev/null\n"));
+    assert!(script.ends_with("exec '/opt/Larp'\\''s tools/larp' '--json' '--remote-request' 'cc' 'profile' 'show' 'codex-45' '--expected-revision=1' </dev/null\n"));
+    assert_eq!(
+        fs::read_to_string(fake.join("calls")).unwrap(),
+        "probe\nrequest\n"
+    );
+
+    #[cfg(unix)]
+    {
+        let local = json_run(&target, &["--remote-request", "usage", "codex-45"], 0);
+        assert_eq!(local["data"]["requested_mode"], "local");
+        replay("reply", &local);
+        let usage = ["--host", "claude-work", "usage", "codex-45"];
+        let result = run(&usage, 0);
+        assert_eq!(result["data"]["profiles"][0]["mode"], "local");
+        let mut bad = local;
+        bad["data"]["profiles"][0]["mode"] = json!("live");
+        replay("reply", &bad);
+        assert_eq!(run(&usage, 1)["error"]["code"], "remote_output");
+        let calls = fs::read(fake.join("calls")).unwrap();
+        assert_eq!(
+            run(&["--host", "claude-work", "usage", "--live"], 2)["error"]["code"],
+            "unsupported"
+        );
+        assert_eq!(fs::read(fake.join("calls")).unwrap(), calls);
+    }
+
+    let stale = json_run(
+        &target,
+        &[
+            "--remote-request",
+            "profile",
+            "rename",
+            "codex-45",
+            "claude-work",
+            "--expected-revision=0",
+        ],
+        1,
+    );
+    replay("reply", &stale);
+    fs::write(fake.join("exit"), "1").unwrap();
+    let rename = [
+        "--host",
+        "claude-work",
+        "profile",
+        "rename",
+        "codex-45",
+        "claude-work",
+        "--expected-revision=0",
+    ];
+    assert_eq!(run(&rename, 1)["error"]["code"], "conflict");
+    assert_eq!(
+        json_run(&target, &["profile", "show", "codex-45"], 0),
+        expected
+    );
+    fs::remove_file(fake.join("calls")).unwrap();
+    fs::write(fake.join("scenario"), "refusal").unwrap();
+    let uncertain = run(&rename, 1);
+    assert_eq!(uncertain["error"]["code"], "remote_outcome_unknown");
+    assert!(!uncertain.to_string().contains("sentinel"));
+    assert_eq!(
+        fs::read_to_string(fake.join("calls")).unwrap(),
+        "probe\nrequest\n"
+    );
+
+    run(&["host", "remove", "claude-work", "--yes"], 0);
+    run(
+        &[
+            "host",
+            "add",
+            "claude-work",
+            "--ssh-config-host",
+            "different.vm",
+        ],
+        0,
+    );
+    assert_eq!(
+        run(
+            &[
+                "--host",
+                "claude-work",
+                "--expected-host-revision=1",
+                "profile",
+                "list"
+            ],
+            1
+        )["error"]["code"],
+        "conflict"
+    );
+    assert_eq!(
+        fs::read_to_string(fake.join("calls")).unwrap(),
+        "probe\nrequest\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "synthetic-launch")]
+fn stage13_catalog_copy_stages_approved_bytes_in_both_directions() {
+    let source = Fixture::new();
+    let (fake, run) = synthetic_ssh(&source);
+    let version = json!({"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.1"}});
+    fs::write(fake.join("probe-reply"), format!("{version}\n")).unwrap();
+    run(
+        &[
+            "host",
+            "add",
+            "claude-work",
+            "--ssh",
+            "fixture@host.test:2222",
+        ],
+        0,
+    );
+    let package = source.temp.path().join("package");
+    common::create_directory(&package);
+    create_file(&package.join("SKILL.md"), b"# Copy fixture\n");
+    create_file(&package.join("data.bin"), b"\x00\xff");
+    run(
+        &[
+            "skills",
+            "add",
+            package.to_str().unwrap(),
+            "--name",
+            "codex-45",
+        ],
+        0,
+    );
+    let list = run(&["host", "catalog", "list", "skills"], 0);
+    let digest = list["data"]["entries"][0]["content_sha256"]
+        .as_str()
+        .unwrap();
+    let copy = |from, to, source_revision, destination_revision| {
+        [
+            "host",
+            "catalog",
+            "copy",
+            "skills",
+            "codex-45",
+            "--from",
+            from,
+            "--to",
+            to,
+            "--expected-source-revision",
+            source_revision,
+            "--expected-revision",
+            destination_revision,
+            "--sha256",
+            digest,
+        ]
+    };
+    let receipt = json!({"schema":1,"command":"host.catalog.import","ok":true,"revision":"1",
+        "data":{"profile_id":null,"name":"codex-45","changed":true,"warnings":[]}});
+    fs::write(fake.join("scenario"), "import").unwrap();
+    fs::write(fake.join("reply"), format!("{receipt}\n")).unwrap();
+    let copied = run(&copy("@local", "claude-work", "1", "0"), 0);
+    assert_eq!(copied["data"]["changed"], true);
+    assert_eq!(copied["revision"], "1");
+    let frame = fs::read(fake.join("payload")).unwrap();
+    let exported = capture(source.command(&[
+        "--json",
+        "--remote-request",
+        "cc",
+        "host",
+        "catalog",
+        "export",
+        "skills",
+        "codex-45",
+        "--expected-revision=1",
+    ]))
+    .unwrap();
+    assert!(exported.status.success());
+    assert_eq!(frame, exported.stdout);
+    assert_eq!(
+        fs::read(fake.join("agent")).unwrap(),
+        b"synthetic agent socket"
+    );
+    let argv: Vec<String> =
+        serde_json::from_slice(&fs::read(fake.join("argv.json")).unwrap()).unwrap();
+    assert_eq!(&argv[..3], ["-F", "none", "-T"]);
+    assert!(
+        argv.windows(2)
+            .any(|args| args == ["-o", "StrictHostKeyChecking=yes"])
+    );
+    assert!(argv.ends_with(
+        &["-l", "fixture", "-p", "2222", "--", "host.test", "sh -s"].map(str::to_owned)
+    ));
+
+    run(&["skills", "remove", "codex-45"], 0);
+    fs::write(fake.join("scenario"), "reply").unwrap();
+    fs::write(fake.join("reply"), frame).unwrap();
+    let received = run(&copy("claude-work", "@local", "1", "2"), 0);
+    assert_eq!(received["data"]["changed"], true);
+    assert_eq!(received["revision"], "3");
+    assert_eq!(
+        fs::read(source.root.join("shared/skills/codex-45/data.bin")).unwrap(),
+        b"\x00\xff"
+    );
+    let noop = run(&copy("claude-work", "@local", "1", "3"), 0);
+    assert_eq!(noop["data"]["changed"], false);
+    assert_eq!(noop["revision"], "3");
 }
 
 #[test]
@@ -370,6 +697,52 @@ fn stage13_mcp_references_unset_name_without_server_launch() {
         1,
     );
     assert_eq!(missing["error"]["code"], "not_found");
+    let unsupported = json_run(
+        &fixture,
+        &[
+            "--remote-request",
+            "host",
+            "catalog",
+            "apply",
+            "mcp",
+            "claude-work",
+            "--command",
+            server.to_str().unwrap(),
+            "--env-ref",
+            "fixture.invalid",
+        ],
+        1,
+    );
+    assert_eq!(unsupported["error"]["code"], "secret_reference");
+    json_run(&fixture, &["mcp", "sync-all", "on"], 0);
+    json_run(
+        &fixture,
+        &["profile", "add", "claude-work", "--provider", "claude"],
+        0,
+    );
+    let new_entry = json_run(
+        &fixture,
+        &[
+            "--remote-request",
+            "host",
+            "catalog",
+            "apply",
+            "mcp",
+            "claude-work",
+            "--url",
+            "https://example.test/mcp",
+        ],
+        0,
+    );
+    assert_eq!(new_entry["data"]["changed"], true);
+    let matrix = json_run(&fixture, &["mcp", "matrix"], 0);
+    assert_eq!(
+        matrix["data"]["rows"],
+        json!([
+            {"name":"claude-work","enabled":[true]},
+            {"name":"codex-45","enabled":[true]}
+        ])
+    );
 }
 
 #[test]

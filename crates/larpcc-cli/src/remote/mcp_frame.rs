@@ -219,3 +219,40 @@ pub(crate) fn decode(
     transport.validate_for(!remote_source && cfg!(windows))?;
     Ok(transport)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage13_mcp_references_only_canonical_env_names_are_exportable() {
+        let name = ProfileName::parse_new("codex-45").unwrap();
+        let definition = mcp::transport(
+            None,
+            &[],
+            &[],
+            Some("https://example.test/mcp"),
+            &["Authorization=FIXTURE_REF".into()],
+        )
+        .unwrap();
+        let (frame, digest) = encode(&name, &definition).unwrap();
+        assert_eq!(decode(&frame, &name, &digest, true).unwrap(), definition);
+        let mut bad = frame;
+        bad.push(b'\n');
+        let other_digest = format!("{:x}", Sha256::digest(&bad[PREFIX.len()..]));
+        assert_eq!(
+            decode(&bad, &name, &other_digest, true),
+            Err(InputError::Usage)
+        );
+        let Transport::Http { url, mut headers } = definition else {
+            panic!("expected HTTP fixture")
+        };
+        headers[0].value = SecretRef::Keychain {
+            name: "fixture-ref".into(),
+        };
+        assert_eq!(
+            encode(&name, &Transport::Http { url, headers }),
+            Err(InputError::SecretReference)
+        );
+    }
+}

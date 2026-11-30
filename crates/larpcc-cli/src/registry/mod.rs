@@ -1,9 +1,12 @@
 mod alias;
 pub(crate) use alias::AliasPin;
+pub(crate) mod catalog;
+pub(crate) mod catalog_sharing;
 mod delete;
 mod desktop;
 pub mod display;
 mod error;
+pub(crate) mod hosts;
 mod json;
 pub(crate) mod mcp;
 mod model;

@@ -87,10 +87,11 @@ pub(crate) fn export(
     registry: &Registry,
     kind: Kind,
     entry: &ProfileName,
+    deadline: Option<Instant>,
 ) -> Result<(Vec<u8>, String), Error> {
     let root = registry.root();
     let (data, _guard) = store::snapshot(root, registry.expected)?;
-    match kind {
+    let (frame, digest) = match kind {
         Kind::Mcp => {
             let (_, servers) = mcp::catalog_entries(root, &data)?;
             let server = servers
@@ -99,15 +100,17 @@ pub(crate) fn export(
                 .ok_or_else(|| Error::NotFound {
                     name: entry.clone(),
                 })?;
-            Ok(mcp_frame::encode(entry, &server.transport)?)
+            mcp_frame::encode(entry, &server.transport)?
         }
         Kind::Skills => {
             let package = skills::catalog_export(root, &data, entry)?;
             let frame = skill_frame::encode(entry, &package.sha256, package.catalog_files())
                 .map_err(frame_error)?;
-            Ok((frame, package.sha256))
+            (frame, package.sha256)
         }
-    }
+    };
+    before_commit(deadline)?;
+    Ok((frame, digest))
 }
 
 pub(crate) fn import_preflight(
@@ -150,7 +153,7 @@ pub(crate) fn apply_mcp(
     )
 }
 
-pub(super) fn before_commit(deadline: Option<Instant>) -> Result<(), Error> {
+pub(crate) fn before_commit(deadline: Option<Instant>) -> Result<(), Error> {
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Err(Error::CatalogDeadline);
     }
@@ -210,10 +213,7 @@ impl ImportStage {
                     });
                 }
                 Err(Error::Io { source, .. })
-                    if source.kind() == std::io::ErrorKind::AlreadyExists =>
-                {
-                    ()
-                }
+                    if source.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         }

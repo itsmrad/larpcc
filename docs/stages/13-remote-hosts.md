@@ -2,7 +2,8 @@
 
 D17, D20–D22 planning contract. The user installs Larp and the unmodified official clients
 on each machine. Larp checks the remote CLI contract and uses that machine's own
-registry and profiles. The macOS app presents both local and remote metadata.
+registry and profiles. Use LarpCC only with your own machines and accounts.
+The macOS app presents both local and remote metadata.
 Linux and macOS are remote targets with a POSIX `sh` on PATH. macOS, Linux and
 Windows 10+ are client platforms with supported system OpenSSH. VMs, sandboxes
 and containers qualify when they meet the SSH and remote OS requirements. Native
@@ -49,7 +50,7 @@ catalog state. Status is session-local UI state derived from the last explicit
 check of the same record at the same host revision.
 
 `--host NAME` before `--` routes profile, alias, MCP, skills, default doctor,
-JSON status, and catalog list, share and MCP apply. Forward only implemented
+JSON metadata status, LOCAL usage, and catalog list, share and MCP apply. Forward only implemented
 metadata subcommands, through the receiver allowlist, with stage 04–10
 preconditions intact. Target-local paths must be supplied explicitly. Refuse
 `doctor --detect-versions`, remote desktop and provider binding, login/logout,
@@ -324,9 +325,10 @@ Cancel stops remaining dispatches and makes an interrupted mutation's
 outcome unknown. No cross-host rollback or background sync.
 
 For a local destination, the bridge deadline bounds the wait for the
-receipt. Once the destination commit starts, the CLI completes or rolls
-it back atomically under the existing journal rules, even if the app
-stops waiting. The bridge must not terminate a copy that may be committing
+receipt. Once the destination commit starts, the CLI follows the existing
+journal rules, even if the app stops waiting. An I/O error that leaves a
+pending journal returns `recovery_required` and leaves the outcome unknown
+until explicit recovery. The bridge must not terminate a copy that may be committing
 locally. On timeout without a verified receipt, the app reports
 “Outcome unknown. Refresh.” On explicit refresh, read the current
 destination revision and entry state. Use that revision for any newly

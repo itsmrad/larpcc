@@ -258,10 +258,16 @@ impl CatalogCommand {
                         host_revision,
                         sha256,
                     },
-                );
+                )
+                .map_err(|error| match error {
+                    DispatchError::Local(registry::Error::CatalogDeadline) => COPY_TIMEOUT.into(),
+                    other => other,
+                });
             }
             Self::Export { kind, entry } => {
-                return Ok(Outcome::Frame(catalog::export(&registry, kind, &entry)?.0));
+                return Ok(Outcome::Frame(
+                    catalog::export(&registry, kind, &entry, None)?.0,
+                ));
             }
             Self::Import { entry, sha256, .. } => {
                 if io::stdin().is_terminal() || io::stdout().is_terminal() {
@@ -316,6 +322,7 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
         Ok((spec.from.route(&data)?, spec.to.route(&data)?))
     })?;
     let mut session = Session::new(root);
+    let source_deadline = source.is_none().then(|| Instant::now() + LOCAL_SOURCE);
     let frame = if let Some(route) = &source {
         let mut words = catalog_words();
         words.extend([
@@ -330,12 +337,8 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
         };
         session.export(route, Request::new(&route.host, &words, false)?, limit)?
     } else {
-        let started = Instant::now();
         let source = Registry::at(root.into())?.expecting(Some(spec.source_revision));
-        let (frame, digest) = catalog::export(&source, spec.kind, &spec.entry)?;
-        if started.elapsed() > LOCAL_SOURCE {
-            return Err(COPY_TIMEOUT.into());
-        }
+        let (frame, digest) = catalog::export(&source, spec.kind, &spec.entry, source_deadline)?;
         if digest != spec.sha256 {
             return Err(registry::Error::Conflict.into());
         }
@@ -357,16 +360,12 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
                     Some(spec.destination_revision),
                 )
                 .map_err(registry::Error::from)?;
+                let request = Request::new(&route.host, &words, false)?;
+                catalog::before_commit(source_deadline)?;
                 let reply = session
-                    .json(
-                        route,
-                        Request::new(&route.host, &words, false)?,
-                        "host.catalog.apply",
-                        true,
-                        None,
-                    )
+                    .json(route, request, "host.catalog.apply", true, None)
                     .map_err(map_unavailable)?;
-                from_receipt(&reply, &spec.entry)?
+                from_receipt(&reply, &spec.entry, spec.destination_revision)?
             } else {
                 catalog::apply_mcp(registry, &spec.entry, definition, deadline)
                     .map_err(|error| map_unavailable(error.into()))?
@@ -385,14 +384,11 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
                     format!("--expected-revision={}", spec.destination_revision),
                     format!("--sha256={}", spec.sha256),
                 ]);
-                let reply = session.json(
-                    route,
-                    Request::new(&route.host, &words, true)?,
-                    "host.catalog.import",
-                    true,
-                    Some(frame),
-                )?;
-                from_receipt(&reply, &spec.entry)?
+                let request = Request::new(&route.host, &words, true)?;
+                catalog::before_commit(source_deadline)?;
+                let reply =
+                    session.json(route, request, "host.catalog.import", true, Some(frame))?;
+                from_receipt(&reply, &spec.entry, spec.destination_revision)?
             } else {
                 catalog::import_skills(registry, &spec.entry, &spec.sha256, files, deadline)?
             }
@@ -401,7 +397,7 @@ fn copy(registry: &Registry, spec: Copy) -> Result<Outcome, DispatchError> {
     Ok(Outcome::Data(revision, receipt(&spec.entry, changed)))
 }
 
-fn from_receipt(value: &Value, entry: &ProfileName) -> Result<(bool, u64), Error> {
+fn from_receipt(value: &Value, entry: &ProfileName, expected: u64) -> Result<(bool, u64), Error> {
     if value["data"]["name"] != entry.as_str() {
         return Err(protocol::UNKNOWN);
     }
@@ -412,6 +408,9 @@ fn from_receipt(value: &Value, entry: &ProfileName) -> Result<(bool, u64), Error
         .as_str()
         .and_then(protocol::decimal)
         .ok_or(protocol::UNKNOWN)?;
+    if expected.checked_add(u64::from(changed)) != Some(revision) {
+        return Err(protocol::UNKNOWN);
+    }
     Ok((changed, revision))
 }
 

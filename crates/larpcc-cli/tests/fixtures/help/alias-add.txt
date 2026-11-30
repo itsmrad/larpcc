@@ -15,5 +15,7 @@ Options:
           Refuse if the registry revision has changed
       --shadow
           Required for the names claude and codex; never overwrites an existing file
+      --host <NAME>
+          Route a supported command to a configured SSH host
   -h, --help
           Print help

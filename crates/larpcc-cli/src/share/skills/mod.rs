@@ -97,7 +97,7 @@ fn single_link(file: &File) -> Result<()> {
 }
 
 // Portable spelling prevents ADS/device paths and case-insensitive collisions.
-fn component(name: &str) -> Result<()> {
+pub(crate) fn component(name: &str) -> Result<()> {
     let lower = name.to_ascii_lowercase();
     // No dot entries or credential-shaped names, including supporting directories.
     if name.starts_with('.')
@@ -139,6 +139,12 @@ pub(crate) fn source_directory(path: &Path) -> Result<(CheckedObject, platform::
 }
 
 impl Package {
+    pub(crate) fn catalog_files(&self) -> impl Iterator<Item = (&str, &[u8])> + Clone {
+        self.files
+            .iter()
+            .map(|file| (file.path.as_str(), file.bytes.as_slice()))
+    }
+
     pub fn read(source: &Path) -> Result<Self> {
         Self::read_with(source, false, None)
     }

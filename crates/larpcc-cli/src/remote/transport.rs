@@ -5,10 +5,14 @@ use super::{
 };
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -58,7 +62,7 @@ impl Client {
     pub fn discover(
         spawn: impl FnOnce(&mut Command) -> Result<Child, DispatchError>,
     ) -> Result<Self, DispatchError> {
-        let path = system_ssh().ok_or_else(unavailable)?;
+        let path = find_ssh().ok_or_else(unavailable)?;
         Self::verify(path, spawn)
     }
 
@@ -114,14 +118,43 @@ impl Client {
             Address::Direct { .. } => direct_command(&self.path),
             Address::Config { .. } => Command::new(&self.path),
         };
-        pipes(command.args(args).stdin(Stdio::piped()))
-            .spawn()
-            .map_err(|_| Failure::Start)
+        pipes(
+            command
+                .args(args)
+                .env_remove("LARPCC_HOME")
+                .stdin(Stdio::piped()),
+        )
+        .spawn()
+        .map_err(|_| Failure::Start)
     }
 }
 
 fn unavailable() -> DispatchError {
     protocol::Error::transport(Failure::Unavailable, false).into()
+}
+
+#[cfg(feature = "synthetic-launch")]
+static SYNTHETIC_SEARCH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(feature = "synthetic-launch")]
+#[allow(
+    dead_code,
+    reason = "only the unpackaged synthetic driver can select a fixture"
+)]
+pub(crate) fn set_synthetic_search(directory: PathBuf) {
+    assert!(SYNTHETIC_SEARCH.set(directory).is_ok());
+}
+
+fn find_ssh() -> Option<PathBuf> {
+    #[cfg(feature = "synthetic-launch")]
+    if let Some(directory) = SYNTHETIC_SEARCH.get() {
+        if !directory.is_absolute() {
+            return None;
+        }
+        let path = directory.join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
+        return identity(&path).map(|_| path);
+    }
+    system_ssh()
 }
 
 #[cfg(unix)]
@@ -306,14 +339,29 @@ enum Event {
     Sent(bool),
 }
 
-fn read_tail(reader: &mut impl Read, mut bytes: Vec<u8>, limit: usize) -> Result<Vec<u8>, Failure> {
+fn read_tail(
+    reader: &mut impl Read,
+    mut bytes: Vec<u8>,
+    limit: usize,
+    combined: Option<&AtomicUsize>,
+) -> Result<Vec<u8>, Failure> {
     let remaining = limit.checked_sub(bytes.len()).ok_or(Failure::TooLarge)?;
-    reader
-        .take(remaining as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Failure::Io)?;
-    if bytes.len() > limit {
-        return Err(Failure::TooLarge);
+    let mut reader = reader.take(remaining as u64 + 1);
+    let mut chunk = [0; 4096];
+    loop {
+        let length = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(length) => length,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Failure::Io),
+        };
+        if bytes.len() + length > limit
+            || combined
+                .is_some_and(|count| count.fetch_add(length, Ordering::Relaxed) + length > limit)
+        {
+            return Err(Failure::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk[..length]);
     }
     Ok(bytes)
 }
@@ -332,6 +380,8 @@ pub(super) fn collect(
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let stdin = child.stdin.take();
+    let version_budget = (stdout_limit == VERSION_LIMIT).then(|| Arc::new(AtomicUsize::new(0)));
+    let stderr_budget = version_budget.clone();
     let stdout_events = events.clone();
     thread::spawn(move || {
         let mut prefix = Vec::new();
@@ -346,7 +396,7 @@ pub(super) fn collect(
                     let _ = stdout_events.send(Event::Ready);
                 }
             }
-            read_tail(&mut stdout, prefix, stdout_limit)
+            read_tail(&mut stdout, prefix, stdout_limit, version_budget.as_deref())
         })();
         let _ = stdout_events.send(Event::Stdout(result));
     });
@@ -357,7 +407,12 @@ pub(super) fn collect(
         } else {
             OUTPUT_LIMIT
         };
-        let _ = stderr_events.send(Event::Stderr(read_tail(&mut stderr, Vec::new(), limit)));
+        let _ = stderr_events.send(Event::Stderr(read_tail(
+            &mut stderr,
+            Vec::new(),
+            limit,
+            stderr_budget.as_deref(),
+        )));
     });
     thread::spawn(move || {
         let sent = if let Some(mut stdin) = stdin {
@@ -459,6 +514,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stage13_transport_version_uses_one_combined_budget() {
+        let budget = AtomicUsize::new(0);
+        let half = [b'x'; VERSION_LIMIT / 2 + 1];
+        assert!(
+            read_tail(
+                &mut half.as_slice(),
+                Vec::new(),
+                VERSION_LIMIT,
+                Some(&budget)
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            read_tail(
+                &mut half.as_slice(),
+                Vec::new(),
+                VERSION_LIMIT,
+                Some(&budget)
+            ),
+            Err(Failure::TooLarge)
+        );
+    }
+
     #[cfg(feature = "synthetic-launch")]
     fn fake_fixture() -> (tempfile::TempDir, PathBuf) {
         let parent = std::env::var_os("LARPCC_TEST_PARENT")
@@ -475,14 +554,27 @@ mod tests {
     }
 
     #[cfg(feature = "synthetic-launch")]
+    fn spawn_fake(command: &mut Command) -> std::io::Result<Child> {
+        // A sibling test may briefly inherit the handle from copying this fixture.
+        for _ in 0..100 {
+            match command.spawn() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
+        command.spawn()
+    }
+
+    #[cfg(feature = "synthetic-launch")]
     fn run_fake(path: &Path) -> Child {
-        pipes(
+        spawn_fake(pipes(
             Command::new(path)
                 .env_clear()
                 .args(["--", "fixture", "sh -s"])
                 .stdin(Stdio::piped()),
-        )
-        .spawn()
+        ))
         .unwrap()
     }
 
@@ -576,7 +668,7 @@ mod tests {
     #[cfg(feature = "synthetic-launch")]
     fn stage13_transport_verified_fake_and_no_executable_fallback() {
         let (temp, executable) = fake_fixture();
-        let spawn = |command: &mut Command| command.spawn().map_err(|_| unavailable());
+        let spawn = |command: &mut Command| spawn_fake(command).map_err(|_| unavailable());
         assert!(Client::verify(executable.clone(), spawn).is_ok());
         assert!(matches!(
             Client::verify(temp.path().join("missing"), |_| panic!("missing executable spawned")),

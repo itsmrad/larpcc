@@ -11,7 +11,11 @@ pub(crate) use address::{Address, Host};
 pub(crate) use cancel::Guard as CancellationGuard;
 pub(crate) use catalog_cli::Outcome as CatalogOutcome;
 pub(crate) use host_cli::HostCommand;
-pub(crate) use protocol::Error;
+#[allow(unused_imports)]
+pub(crate) use protocol::{Error, OUTPUT as INVALID_OUTPUT};
+#[cfg(feature = "synthetic-launch")]
+#[allow(unused_imports)]
+pub(crate) use transport::set_synthetic_search;
 
 use crate::registry::{self, hosts::Route};
 use serde_json::Value;

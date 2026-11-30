@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INDEX: &str = "skills.json";
@@ -145,6 +145,8 @@ struct Journal {
     after_registry: String,
     before_index: Index,
     after_index: Index,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<super::catalog_sharing::Change>,
     before_manifest: Manifest,
     manifest: Manifest,
     steps: Vec<Step>,
@@ -575,6 +577,14 @@ fn mkdir(path: &Path) -> Result<(), Error> {
 }
 fn apply(root: &Path, j: &mut Journal) -> Result<(), Error> {
     let after = store::parse(Path::new("registry.json"), j.after_registry.as_bytes())?;
+    if let Some(sharing) = &j.sharing {
+        sharing.validate_catalog(
+            super::catalog_sharing::Kind::Skills,
+            j.before_index.revision,
+            j.after_index.revision,
+            j.after_index.skills.iter().map(|skill| &skill.name),
+        )?;
+    }
     while j.next < j.steps.len() {
         let step = j.steps[j.next].clone();
         match step {
@@ -686,6 +696,9 @@ fn apply(root: &Path, j: &mut Journal) -> Result<(), Error> {
     fault("index")?;
     write_atomic(root, MANIFEST, &bounded(&j.manifest, store::LIMIT)?)?;
     fault("manifest")?;
+    if let Some(sharing) = &j.sharing {
+        sharing.apply(root)?;
+    }
     let mut applied = false;
     let mut tmp = false;
     store::persist(root, j.after_registry.as_bytes(), &mut applied, &mut tmp)?;
@@ -708,6 +721,7 @@ fn begin(
     manifest: Manifest,
     steps: Vec<Step>,
     mcp: Option<super::mcp::Journal>,
+    deadline: Option<Instant>,
 ) -> Result<(), Error> {
     if let Some(j) = &mcp {
         super::mcp::validate_continuation(root, j, before, after)?;
@@ -753,6 +767,13 @@ fn begin(
     // Bound every persisted snapshot and public output before publishing intent.
     bounded(&index, store::LIMIT)?;
     bounded(&manifest, store::LIMIT)?;
+    let sharing = super::catalog_sharing::Change::for_catalog(
+        root,
+        super::catalog_sharing::Kind::Skills,
+        before_index.revision,
+        index.revision,
+        index.skills.iter().map(|skill| &skill.name),
+    )?;
     let mut j = Journal {
         version: 1,
         kind: "skills".into(),
@@ -762,13 +783,16 @@ fn begin(
             .map_err(|_| Error::RecoveryRequired)?,
         before_index,
         after_index: index,
+        sharing,
         before_manifest: manifest.clone(),
         manifest,
         steps,
         next: 0,
         mcp,
     };
-    write_atomic(root, JOURNAL, &bounded(&j, JOURNAL_LIMIT)?)?;
+    let bytes = bounded(&j, JOURNAL_LIMIT)?;
+    super::catalog::before_commit(deadline)?;
+    write_atomic(root, JOURNAL, &bytes)?;
     fault("journal")?;
     apply(root, &mut j)
 }
@@ -900,6 +924,15 @@ impl Registry {
         action: SkillsAction,
         homes: Option<&VendorHomes>,
     ) -> Result<Value, Error> {
+        self.skills_transaction(action, homes, None)
+    }
+
+    fn skills_transaction(
+        &self,
+        action: SkillsAction,
+        homes: Option<&VendorHomes>,
+        import: Option<(Package, Option<Instant>)>,
+    ) -> Result<Value, Error> {
         let _ancestors = platform::anchor(self.root())?;
         let read_only = matches!(action, SkillsAction::List | SkillsAction::Matrix);
         if read_only
@@ -921,6 +954,10 @@ impl Registry {
         if crate::share::pending(self.root()) {
             if !matches!(action, SkillsAction::Sync) {
                 return Err(Error::RecoveryRequired);
+            }
+            if super::catalog_sharing::recover(self.root(), &data)? {
+                self.observed.set(Some(store::load(self.root())?.revision));
+                return Ok(json!({"changed":true,"profile_id":null,"name":null,"warnings":[]}));
             }
             let journal: Journal = decode(
                 &read_bytes(self.root(), JOURNAL, JOURNAL_LIMIT)?.ok_or(Error::RecoveryRequired)?,
@@ -959,6 +996,7 @@ impl Registry {
         let mut package = None;
         let mut target_id = None;
         let mut target_name = None;
+        let mut deadline = None;
         let mut repair = if matches!(action, SkillsAction::Sync) {
             Repair::All
         } else {
@@ -966,7 +1004,19 @@ impl Registry {
         };
         match action {
             SkillsAction::Add { source, name } => {
-                if index.skills.iter().any(|s| s.name == name) {
+                if let Some(existing) = index.skills.iter().find(|s| s.name == name) {
+                    if import
+                        .as_ref()
+                        .is_some_and(|(package, _)| package.sha256 == existing.sha256)
+                    {
+                        super::catalog::before_commit(
+                            import.as_ref().and_then(|(_, deadline)| *deadline),
+                        )?;
+                        self.observed.set(Some(data.revision));
+                        return Ok(
+                            json!({"changed":false,"profile_id":null,"name":name,"warnings":[]}),
+                        );
+                    }
                     return Err(Error::Conflict);
                 }
                 if index.skills.len() >= MAX_SKILLS {
@@ -975,15 +1025,20 @@ impl Registry {
                 if fs::symlink_metadata(skills::store_path(self.root(), &name)).is_ok() {
                     return Err(Error::Drift);
                 }
-                let source = if source.is_absolute() {
-                    source
+                let snapshot = if let Some((package, budget)) = import {
+                    deadline = budget;
+                    package
                 } else {
-                    std::env::current_dir()
-                        .map_err(|e| paths::io("resolve source", Path::new("skills"), e))?
-                        .join(source)
+                    let source = if source.is_absolute() {
+                        source
+                    } else {
+                        std::env::current_dir()
+                            .map_err(|e| paths::io("resolve source", Path::new("skills"), e))?
+                            .join(source)
+                    };
+                    let homes = homes.cloned().unwrap_or_else(VendorHomes::from_environment);
+                    source_package(self.root(), &source, &homes)?
                 };
-                let homes = homes.cloned().unwrap_or_else(VendorHomes::from_environment);
-                let snapshot = source_package(self.root(), &source, &homes)?;
                 target_name = Some(name.clone());
                 index.skills.push(Skill {
                     name: name.clone(),
@@ -1052,6 +1107,7 @@ impl Registry {
                 manifest,
                 steps,
                 None,
+                deadline,
             )?;
             data = after;
         }
@@ -1060,6 +1116,94 @@ impl Registry {
             json!({"changed":changed,"profile_id":target_id.map(|id|id.to_string()),"name":target_name,"warnings":[]}),
         )
     }
+}
+
+type CatalogEntries = Vec<(ProfileName, Option<String>)>;
+
+pub(super) fn catalog_entries(
+    root: &Path,
+    data: &store::Data,
+) -> Result<(u64, CatalogEntries), Error> {
+    let (index, manifest) = load(root, data)?;
+    let entries = index
+        .skills
+        .into_iter()
+        .map(|skill| {
+            let path = skills::store_path(root, &skill.name);
+            let owned = manifest
+                .entries
+                .iter()
+                .find(|entry| entry.name == skill.name && entry.profile.is_none());
+            let digest = owned
+                .filter(|entry| entry.artifact.verify(&path).is_ok())
+                .map(|_| skill.sha256);
+            (skill.name, digest)
+        })
+        .collect();
+    Ok((index.revision, entries))
+}
+
+pub(super) fn catalog_export(
+    root: &Path,
+    data: &store::Data,
+    name: &ProfileName,
+) -> Result<Package, Error> {
+    let (index, manifest) = load(root, data)?;
+    let skill = index
+        .skills
+        .iter()
+        .find(|skill| &skill.name == name)
+        .ok_or(Error::SkillNotFound)?;
+    let artifact = manifest
+        .entries
+        .iter()
+        .find(|entry| &entry.name == name && entry.profile.is_none())
+        .ok_or(Error::Drift)?;
+    let path = skills::store_path(root, name);
+    artifact.artifact.verify(&path)?;
+    let package = Package::read(&path)?;
+    if package.sha256 != skill.sha256 {
+        return Err(Error::Drift);
+    }
+    Ok(package)
+}
+
+pub(super) fn catalog_import_preflight(
+    root: &Path,
+    data: &store::Data,
+    name: &ProfileName,
+    digest: &str,
+) -> Result<(), Error> {
+    let (index, manifest) = load(root, data)?;
+    preflight(root, &index, &manifest)?;
+    if index
+        .skills
+        .iter()
+        .any(|skill| &skill.name == name && skill.sha256 != digest)
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+pub(super) fn catalog_import(
+    registry: &Registry,
+    name: &ProfileName,
+    package: Package,
+    deadline: Option<Instant>,
+) -> Result<(bool, u64), Error> {
+    let value = registry.skills_transaction(
+        SkillsAction::Add {
+            source: PathBuf::new(),
+            name: name.clone(),
+        },
+        None,
+        Some((package, deadline)),
+    )?;
+    Ok((
+        value["changed"] == true,
+        registry.revision().ok_or(Error::RecoveryRequired)?,
+    ))
 }
 fn render(
     root: &Path,
@@ -1301,6 +1445,7 @@ pub(super) fn profile_commit(
         manifest,
         steps,
         mcp.take(),
+        None,
     )?;
     Ok(true)
 }
@@ -1350,6 +1495,30 @@ pub(super) mod tests {
             default_home: Some(r.root().parent().unwrap().join("fake-home")),
         };
         r.skills_with_homes(action, Some(&homes))
+    }
+
+    #[test]
+    fn stage13_copy_deadlines_expired_preparation_never_publishes_intent() {
+        let (_temp, registry, source) = fixture();
+        let package = Package::read(&source).unwrap();
+        let entry = name("codex-45");
+        assert!(matches!(
+            catalog_import(&registry, &entry, package.clone(), Some(Instant::now())),
+            Err(Error::CatalogDeadline)
+        ));
+        assert!(!crate::share::pending(registry.root()));
+        assert!(!registry.root().join("registry.json").exists());
+        assert!(!skills::store_path(registry.root(), &entry).exists());
+        assert_eq!(
+            catalog_import(&registry, &entry, package, None).unwrap(),
+            (true, 1)
+        );
+        use super::super::{catalog, catalog_sharing::Kind};
+        assert!(matches!(
+            catalog::export(&registry, Kind::Skills, &entry, Some(Instant::now())),
+            Err(Error::CatalogDeadline)
+        ));
+        assert_eq!(registry.revision(), Some(1));
     }
     #[test]
     #[should_panic(expected = "skills unit tests must inject private vendor homes")]
@@ -1407,6 +1576,7 @@ pub(super) mod tests {
                 index,
                 Manifest::default(),
                 vec![],
+                None,
                 None,
             ),
             Err(Error::TooLarge)

@@ -16,6 +16,8 @@ pub enum Error {
     UsageRemoteUnsupported,
     UsageConfirmation,
     Conflict,
+    HostNotFound,
+    CatalogDeadline,
     Drift,
     SkillNotFound,
     AliasNotFound,
@@ -156,6 +158,8 @@ impl fmt::Display for Error {
                 f.write_str("cannot verify the loaded Larp image for alias creation")
             }
             Self::Conflict => f.write_str("registry revision or references conflict"),
+            Self::HostNotFound => f.write_str("SSH host was not found"),
+            Self::CatalogDeadline => f.write_str("catalog preparation exceeded its deadline"),
             Self::RecoveryRequired => {
                 f.write_str("explicit profile migration or recovery is required")
             }

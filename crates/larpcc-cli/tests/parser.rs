@@ -7,6 +7,7 @@ fn help_fixtures_and_missing_subcommands() {
     for (args, fixture) in [
         (vec![], "larp"),
         (vec!["cc"], "cc"),
+        (vec!["cc", "host"], "host"),
         (vec!["cc", "app"], "app"),
         (vec!["cc", "app", "bind"], "app-bind"),
         (vec!["cc", "app", "open"], "app-open"),

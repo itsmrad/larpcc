@@ -103,7 +103,7 @@ impl Hosts {
     pub fn get(&self, name: &ProfileName) -> Result<&Host, Error> {
         self.position(name)
             .map(|index| &self.hosts[index])
-            .map_err(|_| Error::NotFound { name: name.clone() })
+            .map_err(|_| Error::HostNotFound)
     }
 }
 
@@ -180,9 +180,7 @@ pub(crate) fn add(root: &Path, expected: Option<u64>, host: Host) -> Result<u64,
 
 pub(crate) fn remove(root: &Path, expected: Option<u64>, name: &ProfileName) -> Result<u64, Error> {
     change(root, expected, |data| {
-        let index = data
-            .position(name)
-            .map_err(|_| Error::NotFound { name: name.clone() })?;
+        let index = data.position(name).map_err(|_| Error::HostNotFound)?;
         data.hosts.remove(index);
         Ok(())
     })
