@@ -198,7 +198,7 @@ fn initial(
     if platform::inspect(&root.join("registry.lock"), ObjectKind::File)?.is_none() {
         let data = store::load_unchecked(root)?;
         store::precondition(&data, expected)?;
-        if data.version == 3 && data.revision == 0 && !crate::share::pending(root) {
+        if data.version >= 3 && data.revision == 0 && !crate::share::pending(root) {
             return Ok((None, data));
         }
     }
@@ -222,7 +222,7 @@ fn deletion_id(
         Some(Journal::Delete {
             transaction: tx, ..
         }) if tx.name == *name => {
-            store::require_v3(data)?;
+            store::require_current_layout(data)?;
             if tx.id.get() == 0 || tx.id.get() >= data.next_id {
                 return Err(Error::RecoveryRequired);
             }
@@ -241,7 +241,7 @@ fn deletion_id(
         Some(_) => Err(Error::RecoveryRequired),
         None if recover => Err(Error::RecoveryRequired),
         None => {
-            store::require_v3(data)?;
+            store::require_current_layout(data)?;
             let profile = selected(data, name)?;
             if profile.state != Some(ProfileState::Active)
                 || data
@@ -363,7 +363,7 @@ fn apply(
     mut data: store::Data,
     journal: &mut Journal,
 ) -> Result<u64, Error> {
-    store::require_v3(&data)?;
+    store::require_current_layout(&data)?;
     let Journal::Delete {
         transaction: tx, ..
     } = journal

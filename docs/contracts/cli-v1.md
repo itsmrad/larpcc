@@ -382,5 +382,24 @@ Compatibility: a strict v1 consumer that does not know `status.account`
 rejects it. Consumers that must not cause provider activity send
 `--no-account`. The Mac app's frozen schema copy carries this variant, and its
 test asserts that decoding still fails closed until the app step adds support.
-Profile extras fields (`display_name`, `launch_args`) are not part of this
-amendment. They land with the registry v4 bump as a separate amendment.
+## Registry v4 profile extras
+
+`profile show NAME --extras --json` returns `profile.show.extras`, with
+`data:{profile_id,name,display_name,launch_args}` from a single registry
+snapshot. Absent fields are represented by a null display name and an empty
+argument array. The ordinary `profile.show`, `profile.list`, `status`,
+`status.account` and `doctor` profile projections keep their existing shapes.
+
+`profile display-name` and `profile launch-args` use the shared mutation receipt
+under `profile.display-name` and `profile.launch-args`. Both report a non-null
+profile ID and command name and an empty warnings array. An effective edit
+advances the revision once. A no-op reports `changed:false` at the current
+revision. All three commands accept `--expected-revision` and use their
+discriminator for parsed errors. A failed persistence step returns
+`unsafe_path`. After that error, reread extras and verify the original ID
+and current revision before retrying.
+
+The commands are local. The [Stage 14 amendment](../stages/14-account-summary.md#registry-v4-profile-extras)
+specifies input validation, Run admission and the installed-helper gate.
+An incompatible or unverified helper returns `recovery_required` before an
+effective v3-to-v4 write.

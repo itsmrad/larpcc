@@ -50,6 +50,8 @@ pub(crate) struct ArtifactRow {
     pub backend: &'static str,
     pub policy_revision: u64,
     pub argv: &'static [&'static str],
+    // Complete vectors of reviewed flags and bounded enum values, appended to argv.
+    pub run_arg_vectors: &'static [&'static [&'static str]],
     pub denied_env: &'static [&'static str],
     pub paths: &'static [NativePath],
     pub evidence: &'static str,
@@ -130,10 +132,64 @@ pub(crate) fn usage_argv(provider: Provider) -> &'static [&'static str] {
     }
 }
 
+fn select_row(
+    rows: &[ArtifactRow],
+    op: Operation,
+    provider: Provider,
+    digest: [u8; 32],
+) -> Result<&ArtifactRow, Error> {
+    let row = rows
+        .iter()
+        .find(|r| candidate(r, op) && r.provider == provider && r.sha256 == digest)
+        .ok_or(Error::ArtifactInvalid)?;
+    if row.release.is_empty()
+        || row.install_kind.is_empty()
+        || row.interface.is_empty()
+        || row.backend.is_empty()
+        || row.policy_revision == 0
+        || row.evidence.is_empty()
+    {
+        return Err(Error::ArtifactInvalid);
+    }
+    Ok(row)
+}
+
+fn admits_run_args(row: &ArtifactRow, args: &[&str]) -> bool {
+    args.is_empty()
+        || (crate::registry::extras::valid_args(args) && row.run_arg_vectors.contains(&args))
+}
+
+pub(crate) fn qualify_default_args(
+    root: &Path,
+    provider: Provider,
+    binding: Option<&crate::registry::Binding>,
+    args: &[String],
+    rows: &[ArtifactRow],
+) -> Result<(), Error> {
+    if !rows
+        .iter()
+        .any(|row| candidate(row, Operation::Run) && row.provider == provider)
+    {
+        return Err(Error::QualificationPending);
+    }
+    let binding = binding.ok_or(Error::Unbound { provider })?;
+    let (path, identity) = crate::provider::validate(provider, &binding.executable, root)
+        .map_err(|_| Error::ArtifactInvalid)?;
+    let artifact = checked_artifact(&path, root).map_err(|_| Error::ArtifactInvalid)?;
+    if artifact.identity != identity {
+        return Err(Error::ArtifactInvalid);
+    }
+    let row = select_row(rows, Operation::Run, provider, artifact.sha256)?;
+    if !admits_run_args(row, &args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Err(Error::InvalidProfileExtras);
+    }
+    Ok(())
+}
+
 pub(crate) fn invoke(
     op: Operation,
     name: &ProfileName,
-    args: Vec<OsString>,
+    args: Option<Vec<OsString>>,
     yes: bool,
     rows: &[ArtifactRow],
 ) -> Result<u32, Error> {
@@ -155,13 +211,13 @@ pub(crate) fn invoke_pinned(
     if !rows.iter().any(|r| candidate(r, Operation::Run)) {
         return Err(Error::QualificationPending);
     }
-    invoke_with(registry, Operation::Run, name, args, false, rows)
+    invoke_with(registry, Operation::Run, name, Some(args), false, rows)
 }
 fn invoke_with(
     registry: Registry,
     op: Operation,
     name: &ProfileName,
-    args: Vec<OsString>,
+    args: Option<Vec<OsString>>,
     yes: bool,
     rows: &[ArtifactRow],
 ) -> Result<u32, Error> {
@@ -170,7 +226,7 @@ fn invoke_with(
         .as_ref()
         .map(|_| registry.admission_lock())
         .transpose()?;
-    let admitted = admit(
+    let admitted = admit_with_defaults(
         &registry,
         op,
         name,
@@ -227,6 +283,17 @@ pub(crate) fn admit<'a>(
     rows: &'a [ArtifactRow],
     env: &[OsString],
 ) -> Result<Admitted<'a>, Error> {
+    admit_with_defaults(registry, op, name, Some(args), rows, env)
+}
+
+fn admit_with_defaults<'a>(
+    registry: &Registry,
+    op: Operation,
+    name: &ProfileName,
+    args: Option<Vec<OsString>>,
+    rows: &'a [ArtifactRow],
+    env: &[OsString],
+) -> Result<Admitted<'a>, Error> {
     if !rows.iter().any(|r| candidate(r, op)) {
         return Err(Error::QualificationPending);
     }
@@ -235,21 +302,7 @@ pub(crate) fn admit<'a>(
     })?;
     let t = &snapshot.target;
     let artifact = checked_artifact(&t.resolved_executable, registry.root())?;
-    let row = rows
-        .iter()
-        .find(|r| {
-            candidate(r, op) && r.provider == t.profile.provider && r.sha256 == artifact.sha256
-        })
-        .ok_or(Error::ArtifactInvalid)?;
-    if row.release.is_empty()
-        || row.install_kind.is_empty()
-        || row.interface.is_empty()
-        || row.backend.is_empty()
-        || row.policy_revision == 0
-        || row.evidence.is_empty()
-    {
-        return Err(Error::ArtifactInvalid);
-    }
+    let row = select_row(rows, op, t.profile.provider, artifact.sha256)?;
     let variable = match t.profile.provider {
         Provider::Claude => "CLAUDE_CONFIG_DIR",
         Provider::Codex => "CODEX_HOME",
@@ -273,9 +326,29 @@ pub(crate) fn admit<'a>(
     if !conflicts.is_empty() {
         return Err(Error::EnvConflict { names: conflicts });
     }
-    // A pinned alias can present the exact argv authorized by the run row.
-    // Unqualified arguments never enter the launch plan.
-    if !args.is_empty()
+    let conflict = || Error::ArgConflict {
+        label: "argument syntax",
+    };
+    let mut argv: Vec<_> = row.argv.iter().map(OsString::from).collect();
+    if op == Operation::Run && registry.alias_pin.is_none() {
+        let args = args.unwrap_or_else(|| {
+            t.profile
+                .launch_args
+                .iter()
+                .flatten()
+                .map(OsString::from)
+                .collect()
+        });
+        let tokens = args
+            .iter()
+            .map(|arg| arg.to_str())
+            .collect::<Option<Vec<_>>>();
+        if !tokens.is_some_and(|tokens| admits_run_args(row, &tokens)) {
+            return Err(conflict());
+        }
+        argv.extend(args);
+    } else if let Some(args) = args
+        && !args.is_empty()
         && !(registry.alias_pin.is_some()
             && op == Operation::Run
             && args
@@ -283,9 +356,7 @@ pub(crate) fn admit<'a>(
                 .map(OsString::as_os_str)
                 .eq(row.argv.iter().map(OsStr::new)))
     {
-        return Err(Error::ArgConflict {
-            label: "argument syntax",
-        });
+        return Err(conflict());
     }
     #[cfg(unix)]
     if op == Operation::Usage && (!row.paths.is_empty() || row.argv != usage_argv(row.provider)) {
@@ -295,7 +366,7 @@ pub(crate) fn admit<'a>(
     let plan = LaunchPlan {
         executable: t.resolved_executable.clone(),
         argv0: t.stored_executable.as_os_str().into(),
-        argv: row.argv.iter().map(OsString::from).collect(),
+        argv,
         cwd: None,
         env_delta: vec![(variable.into(), t.state_dir.as_os_str().into())],
         identity: artifact.identity.clone(),
@@ -623,12 +694,51 @@ mod tests {
             backend: "invented",
             policy_revision: 1,
             argv: &[],
+            run_arg_vectors: &[],
             denied_env: &[],
             paths: &[],
             evidence: "fixture-only",
         };
         (temp, registry, row)
     }
+    #[cfg(unix)]
+    #[test]
+    fn run_defaults_revalidate_profile_changes_and_allow_explicit_suppression() {
+        use crate::registry::extras::Edit;
+        let (_temp, registry, mut row) = fixture();
+        let name = "work".parse().unwrap();
+        row.run_arg_vectors = &[&["--fixture", "one"]];
+        let rows = [row];
+        let edit = Edit::LaunchArgs(Some(vec!["--fixture".into(), "one".into()]));
+        registry.edit_profile_extras(&name, edit, &rows).unwrap();
+        let admitted =
+            admit_with_defaults(&registry, Operation::Run, &name, None, &rows, &[]).unwrap();
+        assert_eq!(admitted.plan.argv, ["--fixture", "one"]);
+
+        let mut changed = rows[0].clone();
+        changed.run_arg_vectors = &[&["--fixture", "two"]];
+        let changed_rows = [changed];
+        let invoke_with =
+            |args| admit_with_defaults(&registry, Operation::Run, &name, args, &changed_rows, &[]);
+        assert!(matches!(invoke_with(None), Err(Error::ArgConflict { .. })));
+        assert!(invoke_with(Some(vec![])).unwrap().plan.argv.is_empty());
+        assert_eq!(
+            invoke_with(Some(vec!["--fixture".into(), "two".into()]))
+                .unwrap()
+                .plan
+                .argv,
+            ["--fixture", "two"]
+        );
+
+        registry
+            .edit_profile_extras(&name, Edit::LaunchArgs(None), &rows)
+            .unwrap();
+        assert!(matches!(
+            revalidate(&admitted),
+            Err(Error::AdmissionChanged)
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn replacement_rebind_home_and_revision_changes_invalidate_snapshot() {

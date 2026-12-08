@@ -588,6 +588,8 @@ fn legacy(registry: &Registry, version: u64) -> std::path::PathBuf {
             surfaces: None,
             state: None,
             deletion_transaction: None,
+            display_name: None,
+            launch_args: None,
         }],
         ..Default::default()
     };
@@ -603,6 +605,16 @@ fn stage04_migration_empty_only() {
     for version in [1, 2] {
         let (_temp, registry) = fixture();
         let home = legacy(&registry, version);
+        use crate::registry::extras::Edit;
+        let profile = name("codex-45");
+        let read = registry.profile_extras(&profile).unwrap();
+        assert_eq!(read["profile_id"], "2");
+        assert!(read["display_name"].is_null());
+        assert_eq!(read["launch_args"], serde_json::json!([]));
+        assert!(matches!(
+            registry.edit_profile_extras(&profile, Edit::DisplayName(Some("Work".into())), &[]),
+            Err(Error::RecoveryRequired)
+        ));
         let occupied = home.join("synthetic-sentinel");
         fs::write(&occupied, b"untouched").unwrap();
         assert!(matches!(registry.migrate_profiles(), Err(Error::Conflict)));

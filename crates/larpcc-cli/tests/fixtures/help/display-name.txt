@@ -1,0 +1,14 @@
+Set or clear a profile's display name
+
+Usage: larp cc profile display-name [OPTIONS] <NAME> [LABEL] [-- <LABEL>]
+
+Arguments:
+  <NAME>   Profile name
+  [LABEL]  Display label (1–64 printable ASCII bytes)
+  [LABEL]  Literal label following --
+
+Options:
+      --clear                                  Clear the display label
+      --json                                   Emit one local metadata JSON envelope
+      --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
+  -h, --help                                   Print help

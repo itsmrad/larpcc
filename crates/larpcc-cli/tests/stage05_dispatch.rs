@@ -382,6 +382,23 @@ fn stage05_dispatch_alias_reaches_fake_with_exact_args_home_and_exit() {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let driver = Path::new(env!("CARGO_BIN_EXE_larpcc-synthetic"));
+    let mut set_defaults = f.command_for(
+        driver,
+        &[
+            "cc",
+            "profile",
+            "launch-args",
+            "claude-work",
+            "--json",
+            "--",
+            "--fixture-mode",
+            "two words",
+        ],
+    );
+    set_defaults.env("LARPCC_EXTRAS_FAKE_DIGEST", &digest);
+    let saved = envelope(&exec(set_defaults, 0));
+    assert_eq!(saved["data"]["changed"], true);
+
     let source = f.temp.path().join(driver.file_name().unwrap());
     copy_executable(driver, &source);
     exec(

@@ -140,6 +140,8 @@ mod tests {
                 surfaces: None,
                 state: None,
                 deletion_transaction: None,
+                display_name: None,
+                launch_args: None,
             },
             state_dir: "/synthetic/profiles/7".into(),
             stored_executable: "/synthetic/provider-link".into(),

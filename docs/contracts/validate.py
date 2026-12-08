@@ -110,10 +110,15 @@ def semantic(value):
                 if command == 'host.list':
                     for host in rows:
                         check_host(host)
+            if command == 'profile.show.extras':
+                assert all(len(arg.encode('utf-8')) <= 128 for arg in data['launch_args'])
             if command == 'host.show':
                 check_host(data['host'])
         if value.get('ok') and 'changed' in value.get('data', {}):
             command, data = value['command'], value['data']
+            if command in {'profile.display-name', 'profile.launch-args'}:
+                assert data['profile_id'] is not None and data['name'] is not None
+                assert data['warnings'] == []
             if command in {'profile.add', 'profile.rename', 'profile.forget',
                            'profile.delete', 'profile.recover', 'profile.surface',
                            'alias.add', 'alias.remove', 'skills.enable', 'skills.disable',
@@ -318,11 +323,23 @@ commands = {x['command'] for x in fixtures if x['ok']}
 expected = {x['properties']['command']['const'] for x in SCHEMA['oneOf'][:-1]}
 assert commands == expected, (expected - commands, commands - expected)
 negative_checks = 6
+extras = next(x for x in fixtures if x['command'] == 'profile.show.extras' and x['ok'])
+for fields in ({'display_name': ' leading'}, {'display_name': 'user@example.invalid'},
+               {'launch_args': ['--']}, {'launch_args': ['']}, {'launch_args': ['x'] * 17},
+               {'launch_args': ['private\nvalue']}, {'unexpected': True}):
+    invalid = copy.deepcopy(extras)
+    invalid['data'].update(fields)
+    assert not matches(invalid, SCHEMA)
+    negative_checks += 1
+invalid = copy.deepcopy(extras)
+invalid['data']['launch_args'] = ['é' * 65]
+check(invalid, SCHEMA)
+invalid_mutations = [invalid]
 invalid = copy.deepcopy(fixtures[0])
 duplicate = copy.deepcopy(invalid['data']['profiles'][0])
 duplicate['name'] = 'other'
 invalid['data']['profiles'].append(duplicate)
-invalid_mutations = [invalid]
+invalid_mutations.append(invalid)
 host_list = next(x for x in fixtures if x['command'] == 'host.list' and x['ok'])
 invalid = copy.deepcopy(host_list)
 invalid['data']['hosts'].append(copy.deepcopy(invalid['data']['hosts'][0]))

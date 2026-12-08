@@ -1,0 +1,13 @@
+Set or clear a profile's default launch arguments
+
+Usage: larp cc profile launch-args [OPTIONS] <NAME> [-- <ARG>...]
+
+Arguments:
+  <NAME>    Profile name
+  [ARG]...  Complete argument vector following --
+
+Options:
+      --clear                                  Clear the default launch arguments
+      --json                                   Emit one local metadata JSON envelope
+      --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
+  -h, --help                                   Print help

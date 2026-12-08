@@ -1004,7 +1004,7 @@ impl Registry {
             self.observed.set(Some(data.revision));
             return Ok(receipt(true, None, None, &[]));
         }
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if let Some((_, model::Transport::Stdio { command, .. })) = &input {
             model::command_exists(command)?;
         }
