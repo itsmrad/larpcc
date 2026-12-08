@@ -117,9 +117,13 @@ impl Transport {
     /// Revalidate a persisted definition with the same rules as `mcp add`,
     /// except command existence, which is checked only when it is added.
     pub fn validate(&self) -> Result<(), InputError> {
+        self.validate_for(cfg!(windows))
+    }
+
+    pub(crate) fn validate_for(&self, windows: bool) -> Result<(), InputError> {
         match self {
             Self::Stdio { command, args, env } => {
-                command_syntax(command)?;
+                command_syntax(command, windows)?;
                 if args.iter().any(|a| !ALLOWED_ARGS.contains(&a.as_str())) {
                     return Err(InputError::SecretLiteral);
                 }
@@ -378,23 +382,24 @@ fn credential_component(part: &str) -> bool {
     })
 }
 
-fn command_syntax(command: &str) -> Result<(), InputError> {
+fn command_syntax(command: &str, windows: bool) -> Result<(), InputError> {
     if command.is_empty() || command.len() > MAX_COMMAND_BYTES {
         return Err(InputError::Usage);
     }
     if command.chars().any(char::is_control) {
         return Err(InputError::Usage);
     }
-    let path = std::path::Path::new(command);
-    if !path.is_absolute() {
+    if windows {
+        if command.starts_with(r"\\") || command.starts_with("//") {
+            return Err(InputError::UnsafePath);
+        }
+        if !std::path::Path::new(command).is_absolute() {
+            return Err(InputError::Usage);
+        }
+    } else if !command.starts_with('/') {
         return Err(InputError::Usage);
     }
-    #[cfg(windows)]
-    if command.starts_with(r"\\") || command.starts_with("//") {
-        // UNC and device namespaces are not validated local file paths.
-        return Err(InputError::UnsafePath);
-    }
-    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
     if command.ends_with(separators) {
         return Err(InputError::Usage);
     }
@@ -479,6 +484,17 @@ pub fn transport(
     url: Option<&str>,
     header_refs: &[String],
 ) -> Result<Transport, InputError> {
+    transport_for(command, args, env_refs, url, header_refs, cfg!(windows))
+}
+
+pub(crate) fn transport_for(
+    command: Option<&str>,
+    args: &[String],
+    env_refs: &[String],
+    url: Option<&str>,
+    header_refs: &[String],
+    windows: bool,
+) -> Result<Transport, InputError> {
     let transport = match (command, url) {
         (Some(command), None) => {
             if !header_refs.is_empty() {
@@ -521,7 +537,7 @@ pub fn transport(
         }
         _ => return Err(InputError::Usage),
     };
-    transport.validate()?;
+    transport.validate_for(windows)?;
     Ok(transport)
 }
 

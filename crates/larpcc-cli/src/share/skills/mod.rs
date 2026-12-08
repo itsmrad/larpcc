@@ -97,7 +97,7 @@ fn single_link(file: &File) -> Result<()> {
 }
 
 // Portable spelling prevents ADS/device paths and case-insensitive collisions.
-fn component(name: &str) -> Result<()> {
+pub(crate) fn component(name: &str) -> Result<()> {
     let lower = name.to_ascii_lowercase();
     // No dot entries or credential-shaped names, including supporting directories.
     if name.starts_with('.')
@@ -139,6 +139,29 @@ pub(crate) fn source_directory(path: &Path) -> Result<(CheckedObject, platform::
 }
 
 impl Package {
+    pub(crate) fn catalog_files(&self) -> impl Iterator<Item = (&str, &[u8])> + Clone {
+        self.files
+            .iter()
+            .map(|file| (file.path.as_str(), file.bytes.as_slice()))
+    }
+
+    /// The frame decoder has already verified the paths, ordering and package digest.
+    pub(crate) fn from_catalog_frame(files: Vec<(String, Vec<u8>)>, sha256: &str) -> Self {
+        let mut directories = BTreeSet::new();
+        for (path, _) in &files {
+            directories.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
+        }
+        let directories = directories.into_iter().map(str::to_owned).collect();
+        Self {
+            files: files
+                .into_iter()
+                .map(|(path, bytes)| Entry { path, bytes })
+                .collect(),
+            directories,
+            sha256: sha256.into(),
+        }
+    }
+
     pub fn read(source: &Path) -> Result<Self> {
         Self::read_with(source, false, None)
     }
@@ -831,6 +854,81 @@ impl OwnedLink {
 }
 
 impl Package {
+    pub(crate) fn validate_copy_destination(&self, path: &Path) -> Result<()> {
+        validate_native_path(path, ObjectKind::Directory)?;
+        let ancestors = platform::anchor(path).map_err(safety_error)?;
+        let parent = ancestors.ancestors.last().ok_or(Error::Unsafe)?;
+        let name_limit = native_name_limit(&parent.file)?;
+        for (relative, kind) in self
+            .directories
+            .iter()
+            .map(|dir| (dir.as_str(), ObjectKind::Directory))
+            .chain(
+                self.files
+                    .iter()
+                    .map(|entry| (entry.path.as_str(), ObjectKind::File)),
+            )
+        {
+            // Frame and package paths are portable ASCII components.
+            if relative.rsplit('/').next().unwrap().len() > name_limit {
+                return Err(Error::TooLarge);
+            }
+            validate_native_path(&path.join(relative), kind)?;
+        }
+        #[cfg(windows)]
+        self.probe_copy_names(path)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn probe_copy_names(&self, path: &Path) -> Result<()> {
+        let probe = DestinationProbe::new(path)?;
+        let mut created = Vec::new();
+        let result = (|| {
+            // Use exclusive creation in the same order as replay, including
+            // directories before files, to detect aliases across object kinds.
+            for (relative, kind) in self
+                .directories
+                .iter()
+                .map(|name| (name, ObjectKind::Directory))
+                .chain(
+                    self.files
+                        .iter()
+                        .map(|entry| (&entry.path, ObjectKind::File)),
+                )
+            {
+                let path = probe.path.join(relative);
+                match fs::symlink_metadata(&path) {
+                    Ok(_) => return Err(Error::Collision),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(io_error(error)),
+                }
+                let object = match kind {
+                    ObjectKind::Directory => platform::create_directory(&path),
+                    ObjectKind::File => platform::create_file(&path),
+                }
+                .map_err(|error| match error {
+                    crate::registry::Error::Io { source, .. }
+                        if source.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        Error::Collision
+                    }
+                    other => safety_error(other),
+                })?;
+                created.push((path, object.identity, kind));
+            }
+            Ok(())
+        })();
+        let mut cleanup = Ok(());
+        for (path, identity, kind) in created.into_iter().rev() {
+            if let Err(error) = platform::remove_skill_leaf(&path, &identity, kind) {
+                cleanup = Err(safety_error(error));
+            }
+        }
+        let removed = probe.remove();
+        removed.and(cleanup).and(result)
+    }
+
     pub(crate) fn manifest_bound(&self) -> Result<usize> {
         let paths = serde_json::to_vec(
             &self
@@ -845,6 +943,150 @@ impl Package {
         // Each receipt adds bounded identity, hash and length fields to each path.
         Ok(paths + (self.files.len() + self.directories.len()) * 256 + 1024)
     }
+}
+
+// A fresh namespace on the destination filesystem, under the caller's held lock.
+struct DestinationProbe {
+    path: PathBuf,
+    directory: CheckedObject,
+    _ancestors: platform::AnchoredPath,
+}
+
+impl DestinationProbe {
+    fn new(destination: &Path) -> Result<Self> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let mut parent = destination.parent().ok_or(Error::Unsafe)?;
+        while platform::inspect(parent, ObjectKind::Directory)
+            .map_err(safety_error)?
+            .is_none()
+        {
+            parent = parent.parent().ok_or(Error::Unsafe)?;
+        }
+        let ancestors = ancestry(&parent.join("probe"))?;
+        // The scratch name can be longer than the actual destination name.
+        #[cfg(windows)]
+        let parent = {
+            let held = ancestors.ancestors.last().ok_or(Error::Unsafe)?;
+            platform::resolved(&held.file, parent).map_err(safety_error)?
+        };
+        for _ in 0..32 {
+            let suffix = NEXT
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(std::process::id());
+            let path = parent.join(format!("~p{:06x}", suffix & 0xff_ffff));
+            match platform::create_directory(&path) {
+                Ok(directory) => {
+                    return Ok(Self {
+                        path,
+                        directory,
+                        _ancestors: ancestors,
+                    });
+                }
+                Err(crate::registry::Error::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(safety_error(error)),
+            }
+        }
+        Err(Error::Collision)
+    }
+
+    fn remove(self) -> Result<()> {
+        let identity = self.directory.identity;
+        drop(self.directory.file);
+        #[cfg(windows)]
+        {
+            platform::remove_skill_leaf(&self.path, &identity, ObjectKind::Directory)
+                .map_err(safety_error)
+        }
+        #[cfg(unix)]
+        {
+            if checked(&self.path, ObjectKind::Directory)?.identity != identity {
+                return Err(Error::Drift);
+            }
+            fs::remove_dir(&self.path).map_err(io_error)
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn validate_link_destination(path: &Path, target: &Path) -> Result<()> {
+    validate_native_path(path, ObjectKind::File)?;
+    let probe = DestinationProbe::new(path)?;
+    let link = probe.path.join("link");
+    let result = match std::os::unix::fs::symlink(target, &link) {
+        Ok(()) => fs::remove_file(&link).map_err(io_error),
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Err(Error::TooLarge),
+        Err(error) => Err(io_error(error)),
+    };
+    let removed = probe.remove();
+    result.and(removed)
+}
+
+#[cfg(unix)]
+fn validate_native_path(path: &Path, _kind: ObjectKind) -> Result<()> {
+    if path.as_os_str().as_encoded_bytes().len() >= libc::PATH_MAX as usize {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn native_name_limit(parent: &File) -> Result<usize> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the handle is live and fpathconf reads a filesystem limit.
+    let limit = unsafe { libc::fpathconf(parent.as_raw_fd(), libc::_PC_NAME_MAX) };
+    usize::try_from(limit).map_err(|_| Error::Unsafe)
+}
+
+#[cfg(windows)]
+fn validate_native_path(path: &Path, kind: ObjectKind) -> Result<()> {
+    use std::{os::windows::ffi::OsStrExt, path::Prefix};
+
+    // The checked Win32 calls receive the original spelling; this binary does
+    // not opt into long paths for ordinary drive prefixes.
+    let extended = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+    );
+    let units = path.as_os_str().encode_wide().count();
+    let limit = match (extended, kind) {
+        // Leave room for the NUL and directory enumeration suffix.
+        (true, ObjectKind::Directory) => 32_764,
+        (true, ObjectKind::File) => 32_766,
+        (false, ObjectKind::Directory) => 248,
+        (false, ObjectKind::File) => 259,
+    };
+    if units > limit {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn native_name_limit(parent: &File) -> Result<usize> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut limit = 0;
+    // SAFETY: live directory handle and writable component-length output.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            parent.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut limit,
+            null_mut(),
+            null_mut(),
+            0,
+        )
+    } == 0
+        || limit == 0
+    {
+        return Err(Error::Unsafe);
+    }
+    Ok(limit as usize)
 }
 
 // Persist the exact native link target, including non-Unicode managed roots.

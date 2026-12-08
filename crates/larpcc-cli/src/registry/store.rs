@@ -641,9 +641,32 @@ pub(super) fn mutate_checked(
         .map(|entry| (entry, data.revision, true))
 }
 pub(super) fn replace(from: &Path, to: &Path) -> Result<(), Error> {
+    let retries = if cfg!(windows) { 10 } else { 0 };
+    replace_retrying(to, retries, || Ok(()), || fs::rename(from, to))
+}
+
+pub(super) fn replace_checked(
+    from: &Path,
+    to: &Path,
+    before_attempt: impl FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let retries = if cfg!(windows) { 10 } else { 0 };
     #[cfg(windows)]
-    for _ in 0..10 {
-        match fs::rename(from, to) {
+    let rename = crate::platform::journal_rename(from, to)?;
+    #[cfg(not(windows))]
+    let rename = || fs::rename(from, to);
+    replace_retrying(to, retries, before_attempt, rename)
+}
+
+fn replace_retrying(
+    to: &Path,
+    retries: usize,
+    mut before_attempt: impl FnMut() -> Result<(), Error>,
+    mut rename: impl FnMut() -> std::io::Result<()>,
+) -> Result<(), Error> {
+    for _ in 0..retries {
+        before_attempt()?;
+        match rename() {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 thread::sleep(Duration::from_millis(100))
@@ -651,8 +674,42 @@ pub(super) fn replace(from: &Path, to: &Path) -> Result<(), Error> {
             Err(e) => return Err(io("rename", to, e)),
         }
     }
-    fs::rename(from, to).map_err(|e| io("rename", to, e))
+    before_attempt()?;
+    rename().map_err(|e| io("rename", to, e))
 }
+
+#[cfg(test)]
+#[test]
+fn stage13_journal_replace_retry_rechecks_cancellation_and_deadline() {
+    use std::cell::Cell;
+    let to = Path::new("share-journal.json");
+    for cancel in [true, false] {
+        let deadline = Cell::new(None);
+        let attempts = Cell::new(0);
+        let result = replace_retrying(
+            to,
+            1,
+            || super::catalog::before_commit(deadline.get()),
+            || {
+                attempts.set(attempts.get() + 1);
+                if cancel {
+                    crate::remote::set_test_cancellation(true);
+                } else {
+                    deadline.set(Some(Instant::now()));
+                }
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            },
+        );
+        crate::remote::set_test_cancellation(false);
+        assert_eq!(attempts.get(), 1);
+        if cancel {
+            assert!(matches!(result, Err(Error::CatalogCancelled)));
+        } else {
+            assert!(matches!(result, Err(Error::CatalogDeadline)));
+        }
+    }
+}
+
 // Thread-local test failures never exist in the production binary.
 #[cfg(test)]
 pub(super) fn phase(action: &str, path: &Path) -> Result<(), Error> {

@@ -42,6 +42,36 @@ fn wide(path: &Path) -> Result<Vec<u16>, Error> {
     Ok(text)
 }
 
+pub(crate) fn journal_rename(
+    from: &Path,
+    to: &Path,
+) -> Result<impl FnMut() -> io::Result<()>, Error> {
+    let encode = |path: &Path| {
+        drive_root(path)?;
+        let mut name = wide(path)?;
+        if matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        {
+            for unit in &mut name {
+                if *unit == b'/' as u16 {
+                    *unit = b'\\' as u16;
+                }
+            }
+            name.splice(..0, r"\\?\".encode_utf16());
+        }
+        Ok::<_, Error>(name)
+    };
+    let from = encode(from)?;
+    let to = encode(to)?;
+    Ok(move || {
+        // One native call per gate check, without the fallback inside std::fs::rename.
+        // SAFETY: both buffers remain live and NUL-terminated through the call.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
 // Only local drive namespaces are admitted, including canonical verbatim disk paths.
 fn drive_root(path: &Path) -> Result<PathBuf, Error> {
     match path.components().next() {
@@ -523,7 +553,7 @@ pub fn create_directory(path: &Path) -> Result<CheckedObject, Error> {
     create(path, ObjectKind::Directory)
 }
 
-fn resolved(file: &File, path: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn resolved(file: &File, path: &Path) -> Result<PathBuf, Error> {
     let mut buf = vec![0u16; 32768];
     // SAFETY: live handle, bounded writable UTF-16 buffer.
     let n = unsafe {

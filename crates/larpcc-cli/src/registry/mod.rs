@@ -1,10 +1,14 @@
 mod alias;
 pub(crate) use alias::AliasPin;
+pub(crate) mod catalog;
+pub(crate) mod catalog_sharing;
 mod delete;
 mod desktop;
 pub mod display;
 mod error;
+pub(crate) mod hosts;
 mod json;
+pub(crate) mod json_object;
 pub(crate) mod mcp;
 mod model;
 pub(crate) use model::parse_recorded_version;
@@ -23,6 +27,24 @@ pub use model::{
 };
 pub use model::{LaunchTarget, ProfileState, Surface};
 use std::path::{Path, PathBuf};
+
+fn open_remote_metadata(path: &Path) -> Result<Option<crate::platform::CheckedObject>, Error> {
+    use crate::platform::{self, AcquisitionError, ObjectKind};
+
+    platform::acquire_replaceable(path, || {
+        let Some(inspected) = platform::inspect_replaceable(path)? else {
+            return Ok(None);
+        };
+        // Windows inspection handles can verify metadata but cannot read file contents.
+        let object = platform::read_skill_object(path, ObjectKind::File, false)?;
+        if object.identity != inspected.identity {
+            return Err(AcquisitionError::Changed);
+        }
+        platform::single_link(&object.file)?;
+        Ok(Some(object))
+    })
+}
+
 pub struct Registry {
     root: PathBuf,
     expected: Option<u64>,

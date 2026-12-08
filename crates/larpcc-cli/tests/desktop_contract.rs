@@ -20,6 +20,9 @@ mod platform;
 mod provider;
 #[path = "../src/registry/mod.rs"]
 mod registry;
+#[path = "../src/remote/mod.rs"]
+#[allow(unused_imports)]
+mod remote;
 #[path = "../src/share/mod.rs"]
 mod share;
 use desktop::{synthetic::*, *};

@@ -4,6 +4,7 @@
 //! Files: `mcp.json` (catalog), `mcp-owned.json` (render manifest) and one
 //! render per profile below `profiles/<ID>/cli/larp-mcp/`. Paths are derived
 //! from validated IDs only; no persisted path is ever trusted for effects.
+use super::catalog::write_atomic;
 use super::{Error, ProfileId, ProfileState, Provider, Registry, paths, store};
 use crate::{
     platform::{self, FileIdentity, ObjectKind},
@@ -20,7 +21,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CATALOG: &str = "mcp.json";
@@ -122,6 +123,8 @@ pub(super) struct Journal {
     after_registry: String,
     before_catalog: Catalog,
     after_catalog: Catalog,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<super::catalog_sharing::Change>,
     before_manifest: Manifest,
     manifest: Manifest,
     steps: Vec<Step>,
@@ -197,22 +200,6 @@ fn bounded<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, Error> {
         return Err(Error::TooLarge);
     }
     Ok(bytes)
-}
-fn write_atomic(root: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
-    let path = root.join(name);
-    let tmp = root.join(format!("{name}.tmp"));
-    if let Some(object) = platform::inspect(&tmp, ObjectKind::File)? {
-        platform::single_link(&object.file)?;
-        drop(object);
-        fs::remove_file(&tmp).map_err(|e| paths::io("remove metadata temporary", &tmp, e))?;
-    }
-    let mut file = platform::create_file(&tmp)?.file;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| paths::io("write metadata", &tmp, e))?;
-    drop(file);
-    store::replace(&tmp, &path)?;
-    paths::sync(root)
 }
 
 fn validate(catalog: &Catalog, manifest: &Manifest, data: &store::Data) -> Result<(), Error> {
@@ -663,6 +650,14 @@ fn verify_progress(root: &Path, data: &store::Data, j: &Journal) -> Result<(), E
 
 fn apply(root: &Path, j: &mut Journal) -> Result<(), Error> {
     let after = store::parse(Path::new("registry.json"), j.after_registry.as_bytes())?;
+    if let Some(sharing) = &j.sharing {
+        sharing.validate_catalog(
+            super::catalog_sharing::Kind::Mcp,
+            j.before_catalog.revision,
+            j.after_catalog.revision,
+            j.after_catalog.servers.iter().map(|server| &server.name),
+        )?;
+    }
     while j.next < j.steps.len() {
         match j.steps[j.next].clone() {
             Step::Render {
@@ -708,6 +703,9 @@ fn apply(root: &Path, j: &mut Journal) -> Result<(), Error> {
     fault("catalog")?;
     write_atomic(root, MANIFEST, &bounded(&j.manifest, store::LIMIT)?)?;
     fault("manifest")?;
+    if let Some(sharing) = &j.sharing {
+        sharing.apply(root)?;
+    }
     let registry = store::serialize(&store::load_unchecked(root)?)?;
     if registry != j.after_registry.as_bytes() {
         if registry != j.before_registry.as_bytes() {
@@ -732,6 +730,7 @@ fn begin(
     catalog: Catalog,
     manifest: Manifest,
     steps: Vec<Step>,
+    deadline: Option<Instant>,
 ) -> Result<(), Error> {
     let mut j = prepare_journal(
         root,
@@ -742,7 +741,9 @@ fn begin(
         manifest,
         steps,
     )?;
-    publish(root, &j)?;
+    let bytes = bounded(&j, JOURNAL_LIMIT)?;
+    super::catalog::publish_intent(root, JOURNAL, &bytes, deadline)?;
+    fault("journal")?;
     apply(root, &mut j)
 }
 
@@ -762,6 +763,13 @@ fn prepare_journal(
     view(root, true, after, &catalog, &manifest)?;
     bounded(&catalog, model::MAX_CATALOG_BYTES)?;
     bounded(&manifest, store::LIMIT)?;
+    let sharing = super::catalog_sharing::Change::for_catalog(
+        root,
+        super::catalog_sharing::Kind::Mcp,
+        before_catalog.revision,
+        catalog.revision,
+        catalog.servers.iter().map(|server| &server.name),
+    )?;
     let j = Journal {
         version: 1,
         kind: "mcp".into(),
@@ -771,6 +779,7 @@ fn prepare_journal(
             .map_err(|_| Error::RecoveryRequired)?,
         before_catalog,
         after_catalog: catalog,
+        sharing,
         before_manifest: manifest.clone(),
         manifest,
         steps,
@@ -782,7 +791,11 @@ fn prepare_journal(
 }
 
 pub(super) fn publish(root: &Path, j: &Journal) -> Result<(), Error> {
-    write_atomic(root, JOURNAL, &bounded(j, JOURNAL_LIMIT)?)?;
+    publish_bytes(root, &bounded(j, JOURNAL_LIMIT)?)
+}
+
+fn publish_bytes(root: &Path, bytes: &[u8]) -> Result<(), Error> {
+    write_atomic(root, JOURNAL, bytes)?;
     fault("journal")
 }
 
@@ -952,25 +965,47 @@ fn add_input(
 
 impl Registry {
     pub fn mcp(&self, action: McpAction) -> Result<Value, Error> {
+        self.mcp_transaction(action, None)
+    }
+
+    fn mcp_transaction(
+        &self,
+        action: McpAction,
+        transfer: Option<(super::ProfileName, model::Transport, Option<Instant>)>,
+    ) -> Result<Value, Error> {
         let _ancestors = platform::anchor(self.root())?;
         // Pure input validation precedes any registry access.
-        let input = match &action {
-            McpAction::Add {
-                name,
-                command,
-                args,
-                env_refs,
-                url,
-                header_refs,
-            } => Some(add_input(
-                name,
-                command.as_deref(),
-                args,
-                env_refs,
-                url.as_deref(),
-                header_refs,
-            )?),
-            _ => None,
+        let is_transfer = transfer.is_some();
+        let deadline = transfer.as_ref().and_then(|(_, _, deadline)| *deadline);
+        let input = if let Some((name, transport, _)) = transfer {
+            transport.validate()?;
+            if transport
+                .references()
+                .iter()
+                .any(|reference| matches!(reference, model::SecretRef::Keychain { .. }))
+            {
+                return Err(Error::SecretReference);
+            }
+            Some((name, transport))
+        } else {
+            match &action {
+                McpAction::Add {
+                    name,
+                    command,
+                    args,
+                    env_refs,
+                    url,
+                    header_refs,
+                } => Some(add_input(
+                    name,
+                    command.as_deref(),
+                    args,
+                    env_refs,
+                    url.as_deref(),
+                    header_refs,
+                )?),
+                _ => None,
+            }
         };
         let read_only = matches!(action, McpAction::List | McpAction::Matrix);
         if read_only
@@ -999,14 +1034,23 @@ impl Registry {
             if !matches!(action, McpAction::Sync) {
                 return Err(Error::RecoveryRequired);
             }
+            if super::catalog_sharing::recover(self.root(), &data)? {
+                self.observed.set(Some(store::load(self.root())?.revision));
+                return Ok(receipt(true, None, None, &[]));
+            }
             let _lock = resume(self.root(), data.revision, self.expected, lock)?;
             data = store::load_unchecked(self.root())?;
             self.observed.set(Some(data.revision));
             return Ok(receipt(true, None, None, &[]));
         }
         store::require_v3(&data)?;
-        if let Some((_, model::Transport::Stdio { command, .. })) = &input {
-            model::command_exists(command)?;
+        if let Some((name, model::Transport::Stdio { command, .. })) = &input {
+            if is_transfer {
+                model::command_exists(command)
+                    .map_err(|_| Error::NotFound { name: name.clone() })?;
+            } else {
+                model::command_exists(command)?;
+            }
         }
         if data
             .profiles
@@ -1040,7 +1084,12 @@ impl Registry {
         match action {
             McpAction::Add { .. } => {
                 let (name, transport) = input.ok_or(Error::RecoveryRequired)?;
-                if catalog.find(&name).is_some() {
+                if let Some(existing) = catalog.find(&name) {
+                    if is_transfer && transport == existing.transport {
+                        super::catalog::before_commit(deadline)?;
+                        self.observed.set(Some(data.revision));
+                        return Ok(receipt(false, None, Some(name.as_str()), &[]));
+                    }
                     return Err(Error::Conflict);
                 }
                 if catalog.servers.len() >= model::MAX_SERVERS {
@@ -1141,6 +1190,7 @@ impl Registry {
                 catalog,
                 manifest,
                 steps,
+                deadline,
             )?;
             data = after;
         }
@@ -1152,6 +1202,35 @@ impl Registry {
             &warnings,
         ))
     }
+}
+
+pub(super) fn catalog_entries(
+    root: &Path,
+    data: &store::Data,
+) -> Result<(u64, Vec<Server>), Error> {
+    let (catalog, _) = load(root, data)?;
+    Ok((catalog.revision, catalog.servers))
+}
+
+pub(super) fn catalog_apply(
+    registry: &Registry,
+    entry: &super::ProfileName,
+    definition: model::Transport,
+    deadline: Option<Instant>,
+) -> Result<(bool, u64), Error> {
+    let action = McpAction::Add {
+        name: entry.to_string(),
+        command: None,
+        args: Vec::new(),
+        env_refs: Vec::new(),
+        url: None,
+        header_refs: Vec::new(),
+    };
+    let value = registry.mcp_transaction(action, Some((entry.clone(), definition, deadline)))?;
+    Ok((
+        value["changed"] == true,
+        registry.revision().ok_or(Error::RecoveryRequired)?,
+    ))
 }
 
 /// List (`matrix == false`) or matrix view: reference names only.
@@ -1303,6 +1382,8 @@ pub(super) struct ProfileCleanup {
     catalog: Catalog,
     before_manifest: Manifest,
     manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<super::catalog_sharing::Change>,
 }
 pub(super) fn prepare_profile_cleanup(
     root: &Path,
@@ -1315,8 +1396,9 @@ pub(super) fn prepare_profile_cleanup(
     {
         return Err(Error::Drift);
     }
-    let cleanup = cleanup_plan(before_catalog, before_manifest, id)?;
-    if let Some(cleanup) = &cleanup {
+    let mut cleanup = cleanup_plan(before_catalog, before_manifest, id)?;
+    if let Some(cleanup) = &mut cleanup {
+        cleanup.sharing = cleanup.sharing_transition(root)?;
         cleanup.check_metadata(root, false)?;
         bounded(&cleanup.catalog, model::MAX_CATALOG_BYTES)?;
         bounded(&cleanup.manifest, store::LIMIT)?;
@@ -1345,6 +1427,7 @@ fn cleanup_plan(
         catalog,
         before_manifest,
         manifest,
+        sharing: None,
     }))
 }
 
@@ -1364,16 +1447,19 @@ pub(super) fn validate_profile_cleanup(
         };
     };
     validate(&cleanup.before_catalog, &cleanup.before_manifest, data)?;
-    if cleanup_plan(
+    let Some(mut expected) = cleanup_plan(
         cleanup.before_catalog.clone(),
         cleanup.before_manifest.clone(),
         id,
     )?
-    .as_ref()
-        != Some(cleanup)
-    {
+    else {
+        return Err(Error::RecoveryRequired);
+    };
+    expected.sharing = cleanup.sharing.clone();
+    if &expected != cleanup {
         return Err(Error::RecoveryRequired);
     }
+    cleanup.verify_sharing(root, true, resuming)?;
     cleanup.check_metadata(root, resuming)?;
     if let Some(owned) = cleanup.before_manifest.find(id)
         && !verify_owned(root, owned, false)?
@@ -1406,6 +1492,35 @@ fn cleanup_metadata<T: Serialize>(
 }
 
 impl ProfileCleanup {
+    fn sharing_transition(
+        &self,
+        root: &Path,
+    ) -> Result<Option<super::catalog_sharing::Change>, Error> {
+        super::catalog_sharing::Change::for_catalog(
+            root,
+            super::catalog_sharing::Kind::Mcp,
+            self.before_catalog.revision,
+            self.catalog.revision,
+            self.catalog.servers.iter().map(|server| &server.name),
+        )
+    }
+
+    fn verify_sharing(&self, root: &Path, before: bool, after: bool) -> Result<(), Error> {
+        if let Some(sharing) = &self.sharing {
+            sharing.validate_catalog(
+                super::catalog_sharing::Kind::Mcp,
+                self.before_catalog.revision,
+                self.catalog.revision,
+                self.catalog.servers.iter().map(|server| &server.name),
+            )?;
+            sharing.verify_state(root, before, after)?;
+        } else if self.sharing_transition(root)?.is_some() {
+            // An older deletion intent cannot authorize rebinding live opt-ins.
+            return Err(Error::RecoveryRequired);
+        }
+        Ok(())
+    }
+
     fn check_metadata(&self, root: &Path, resuming: bool) -> Result<(bool, bool), Error> {
         let manifest = cleanup_metadata(
             root,
@@ -1436,6 +1551,7 @@ impl ProfileCleanup {
             None,
             Some(&self.catalog),
         )?;
+        self.verify_sharing(root, false, true)?;
         if self.before_manifest.find(id).is_some() {
             let directory = render_dir(root, id);
             let _ancestors = platform::anchor(&directory)?;
@@ -1464,6 +1580,10 @@ pub(super) fn apply_profile_cleanup(root: &Path, cleanup: &ProfileCleanup) -> Re
             CATALOG,
             &bounded(&cleanup.catalog, model::MAX_CATALOG_BYTES)?,
         )?;
+        super::delete::fault("delete mcp catalog")?;
+    }
+    if let Some(sharing) = &cleanup.sharing {
+        sharing.apply(root)?;
     }
     Ok(())
 }
@@ -1569,6 +1689,61 @@ mod tests {
         fn catalog(&self) -> Value {
             serde_json::from_slice(&fs::read(self.root().join(CATALOG)).unwrap()).unwrap()
         }
+    }
+
+    #[test]
+    fn stage13_mcp_cancel_before_and_after_intent_publication() {
+        use super::super::catalog::CANCEL_AFTER_PUBLICATION;
+        use crate::remote::set_test_cancellation;
+
+        let fixture = fixture();
+        let registry = &fixture.registry;
+        registry.add(name("claude-work"), Provider::Claude).unwrap();
+        let definition = model::transport(Some(&fixture.command), &[], &[], None, &[]).unwrap();
+        let entry = name("example");
+        let revision = registry.revision().unwrap();
+
+        set_test_cancellation(true);
+        let result = catalog_apply(registry, &entry, definition.clone(), None);
+        set_test_cancellation(false);
+        assert!(matches!(result, Err(Error::CatalogCancelled)));
+        assert_eq!(registry.revision(), Some(revision));
+        assert!(!fixture.root().join(JOURNAL).exists());
+        assert!(!fixture.root().join(format!("{JOURNAL}.tmp")).exists());
+        assert!(!fixture.root().join(CATALOG).exists());
+
+        CANCEL_AFTER_PUBLICATION.set(true);
+        let result = catalog_apply(registry, &entry, definition, None);
+        let cancelled = crate::remote::cancellation_requested();
+        set_test_cancellation(false);
+        assert!(cancelled);
+        assert_eq!(result.unwrap(), (true, revision + 1));
+        assert!(!fixture.root().join(JOURNAL).exists());
+        assert_eq!(fixture.list()["servers"][0]["name"], "example");
+    }
+
+    #[test]
+    fn stage13_copy_deadlines_published_intent_requires_explicit_recovery() {
+        let fixture = fixture();
+        let registry = &fixture.registry;
+        registry.add(name("claude-work"), Provider::Claude).unwrap();
+        registry.mcp(McpAction::SyncAll(true)).unwrap();
+        let definition =
+            model::transport(Some(&fixture.command), &["--stdio".into()], &[], None, &[]).unwrap();
+        let entry = name("codex-45");
+        let before = registry.revision().unwrap();
+        set_fault(Some("render_create"));
+        let result = super::super::catalog::apply_mcp(registry, &entry, definition, None);
+        set_fault(None);
+        assert!(matches!(result, Err(Error::RecoveryRequired)));
+        assert!(crate::share::pending(registry.root()));
+        assert!(matches!(
+            super::super::catalog::list(registry, super::super::catalog_sharing::Kind::Mcp),
+            Err(Error::RecoveryRequired)
+        ));
+        assert_eq!(registry.mcp(McpAction::Sync).unwrap()["changed"], true);
+        assert_eq!(registry.revision(), Some(before + 1));
+        assert!(!crate::share::pending(registry.root()));
     }
 
     #[test]

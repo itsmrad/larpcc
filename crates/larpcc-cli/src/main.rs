@@ -7,6 +7,7 @@ mod launch;
 mod platform;
 mod provider;
 mod registry;
+mod remote;
 mod share;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

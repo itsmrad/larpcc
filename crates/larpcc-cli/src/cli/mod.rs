@@ -1,6 +1,7 @@
 mod alias;
 mod doctor;
 mod json;
+mod remote;
 mod render;
 use crate::account::{self, StatusRow};
 use crate::registry::usage::data::{cli as usage_cli, clock as usage_clock};
@@ -35,6 +36,9 @@ struct Cli {
     /// Refuse if the registry revision has changed
     #[arg(long, global = true, value_parser = parse_revision)]
     expected_revision: Option<u64>,
+    /// Route a supported command to a configured SSH host
+    #[arg(long, global = true, value_name = "NAME")]
+    host: Option<ProfileName>,
     /// Refuse status if the profile identity has changed
     #[arg(long, global = true, hide = true, allow_hyphen_values = true)]
     expected_profile_id: Option<std::ffi::OsString>,
@@ -73,6 +77,11 @@ enum RootAction {
 
 #[derive(Subcommand)]
 enum CcAction {
+    /// Manage SSH hosts and machine catalogs
+    Host {
+        #[command(subcommand)]
+        command: crate::remote::HostCommand,
+    },
     /// Read LOCAL usage for one or all active profiles
     Usage(usage_cli::ReadUsage),
     /// Read or change usage settings
@@ -413,7 +422,9 @@ pub fn start_windows(
     {
         let RootAction::Cc { command } = cli.command;
         // The loaded module path is available without opening the executable.
-        if let Some(discriminator) = windows_usage_command(&command)
+        if cli.host.is_none()
+            && !cli.remote_request
+            && let Some(discriminator) = windows_usage_command(&command)
             && image().is_ok_and(|path| standard(path.as_os_str()))
         {
             return windows_usage_output(cli.json, discriminator);
@@ -511,6 +522,8 @@ pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
                 || (!informational
                     && error.kind() != ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
                     && (invocation_starts_with(&args, &["cc", "mcp"])
+                        || invocation_starts_with(&args, &["cc", "host"])
+                        || has_option("--host")
                         || invocation_starts_with(&args, &["cc", "profile", "plan-label"])))
             {
                 return json_or_usage(false, "parse", "usage", "Invalid command or arguments.");
@@ -528,32 +541,23 @@ pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
         }
     };
     let RootAction::Cc { command } = cli.command;
+    if cli.host.is_some() || cli.remote_request || matches!(&command, CcAction::Host { .. }) {
+        return remote::routed(
+            command,
+            cli.host,
+            cli.expected_revision,
+            cli.expected_host_revision,
+            cli.expected_profile_id,
+            cli.remote_request,
+            cli.json,
+        );
+    }
     if cfg!(windows)
         && let Some(discriminator) = windows_usage_command(&command)
     {
         return windows_usage_output(cli.json, discriminator);
     }
     let read_clock = usage_clock::now();
-    if cli.remote_request {
-        let unsupported = match &command {
-            CcAction::Usage(_) | CcAction::Settings { .. } => None,
-            CcAction::Provider {
-                command: ProviderAction::Detect { .. },
-            } => Some("provider.detect"),
-            CcAction::Profile {
-                command: ProfileAction::PlanLabel(_),
-            } => Some("profile.plan-label"),
-            _ => Some("parse"),
-        };
-        if let Some(discriminator) = unsupported {
-            return json_or_usage(
-                cli.json,
-                discriminator,
-                "unsupported",
-                "This command is unavailable on remote requests.",
-            );
-        }
-    }
     if let CcAction::Status { name, no_account } = &command {
         let command = if *no_account {
             "status"
@@ -777,6 +781,7 @@ pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
             });
         }
         CcAction::Profile { command } => command,
+        CcAction::Host { .. } => unreachable!("host commands are dispatched by the router"),
     };
     if matches!(
         command,

@@ -21,6 +21,8 @@ mod platform;
 mod provider;
 #[path = "../../src/registry/mod.rs"]
 mod registry;
+#[path = "../../src/remote/mod.rs"]
+mod remote;
 #[path = "../../src/share/mod.rs"]
 mod share;
 use clap::{Parser, Subcommand};
@@ -77,6 +79,10 @@ fn main() -> std::process::ExitCode {
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("stage3")) {
         return stage3();
+    }
+    if let Some(directory) = std::env::var_os("LARPCC_STAGE13_FAKE_SSH_DIR") {
+        remote::set_synthetic_search(directory.into());
+        return cli::run();
     }
     #[cfg(unix)]
     if let Some(digest) = std::env::var("LARPCC_STAGE11_FAKE_DIGEST")

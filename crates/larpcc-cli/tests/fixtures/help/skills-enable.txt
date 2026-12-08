@@ -7,4 +7,5 @@ Arguments:
 Options:
       --json                                   Emit one local metadata JSON envelope
       --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
+      --host <NAME>                            Route a supported command to a configured SSH host
   -h, --help                                   Print help
