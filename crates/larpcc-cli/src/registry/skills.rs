@@ -967,7 +967,7 @@ impl Registry {
             self.observed.set(Some(data.revision));
             return Ok(json!({"changed":true,"profile_id":null,"name":null,"warnings":[]}));
         }
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if data
             .profiles
             .iter()
@@ -1725,6 +1725,8 @@ pub(super) mod tests {
                 surfaces: Some(super::super::model::Surfaces::default()),
                 state: Some(ProfileState::Active),
                 deletion_transaction: None,
+                display_name: None,
+                launch_args: None,
             });
         }
         let index = Index {

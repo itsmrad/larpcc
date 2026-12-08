@@ -212,6 +212,23 @@ fn stage13_revision_native_and_receiver_gates_before_effects() {
         2,
         "unsupported",
     );
+    for (args, command) in [
+        (&["show", "work", "--extras"][..], "profile.show.extras"),
+        (
+            &["display-name", "work", "Work"][..],
+            "profile.display-name",
+        ),
+        (
+            &["launch-args", "work", "--clear"][..],
+            "profile.launch-args",
+        ),
+    ] {
+        for route in [&["--host", "claude-work"][..], &["--remote-request"][..]] {
+            let reply = json_run(&fixture, &[route, &["profile"], args].concat(), 2);
+            assert_eq!(reply["error"]["code"], "unsupported");
+            assert_eq!(reply["command"], command);
+        }
+    }
     assert!(!fixture.root.exists());
 }
 
@@ -639,6 +656,16 @@ fn stage13_catalog_local_sharing_inheritance_and_copy_route_rules() {
         2,
     );
     assert_eq!(bad["error"]["code"], "usage");
+
+    with(&["profile", "display-name", "claude-work", "Work"], 0);
+    assert_eq!(
+        with(&["host", "catalog", "share", "skills", entry, "off"], 0)["data"]["changed"],
+        true
+    );
+    assert_eq!(
+        with(&["profile", "show", "claude-work", "--extras"], 0)["data"]["display_name"],
+        "Work"
+    );
 }
 
 #[test]

@@ -1934,5 +1934,83 @@
       "skipped": [],
       "limited": false
     }
+  },
+  {
+    "schema": 1,
+    "command": "profile.show.extras",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "profile_id": "2",
+      "name": "codex-45",
+      "display_name": "Work",
+      "launch_args": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.show.extras",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "profile_id": "2",
+      "name": "codex-45",
+      "display_name": null,
+      "launch_args": [
+        "--fixture-mode",
+        "two words"
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.display-name",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": "2",
+      "name": "codex-45",
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.launch-args",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": false,
+      "profile_id": "2",
+      "name": "codex-45",
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.show.extras",
+    "ok": false,
+    "error": {
+      "code": "conflict",
+      "message": "Registry revision or references conflict."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.display-name",
+    "ok": false,
+    "error": {
+      "code": "recovery_required",
+      "message": "Installed alias launchers or usage capture hooks require verified compatibility with registry v4."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.launch-args",
+    "ok": false,
+    "error": {
+      "code": "qualification_pending",
+      "message": "Provider operation is disabled for this combination."
+    }
   }
 ]

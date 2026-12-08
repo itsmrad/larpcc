@@ -1,5 +1,6 @@
 mod alias;
 mod doctor;
+mod extras;
 mod json;
 mod remote;
 mod render;
@@ -335,6 +336,10 @@ enum ProviderAction {
 
 #[derive(Subcommand)]
 enum ProfileAction {
+    /// Set or clear a profile's display name
+    DisplayName(extras::DisplayName),
+    /// Set or clear a profile's default launch arguments
+    LaunchArgs(extras::LaunchArgs),
     /// Set or clear a profile's usage plan label
     PlanLabel(usage_cli::PlanLabel),
     /// Enable or disable a profile surface (does not qualify native launch)
@@ -360,6 +365,9 @@ enum ProfileAction {
     Show {
         /// Profile name
         name: ProfileName,
+        /// Inspect display name and default launch arguments with --json
+        #[arg(long)]
+        extras: bool,
     },
     /// Rename a profile; its ID and state directory do not change
     Rename {
@@ -466,7 +474,12 @@ fn windows_usage_output(json: bool, discriminator: &str) -> ExitCode {
 }
 
 pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
+    run_with_rows(rows, admission::ROWS)
+}
+
+pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactRow]) -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    let separator = args.iter().skip(1).any(|arg| arg == "--");
     let early_json = args
         .iter()
         .skip(1)
@@ -524,7 +537,9 @@ pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
                     && (invocation_starts_with(&args, &["cc", "mcp"])
                         || invocation_starts_with(&args, &["cc", "host"])
                         || has_option("--host")
-                        || invocation_starts_with(&args, &["cc", "profile", "plan-label"])))
+                        || invocation_starts_with(&args, &["cc", "profile", "plan-label"])
+                        || invocation_starts_with(&args, &["cc", "profile", "display-name"])
+                        || invocation_starts_with(&args, &["cc", "profile", "launch-args"])))
             {
                 return json_or_usage(false, "parse", "usage", "Invalid command or arguments.");
             }
@@ -634,6 +649,36 @@ pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
             crate::provider::detect::UNSUPPORTED_MESSAGE,
         );
     }
+    let command = match command {
+        CcAction::Profile {
+            command: ProfileAction::DisplayName(args),
+        } => {
+            return extras::edit_output(
+                extras::DISPLAY_NAME,
+                cli.json,
+                cli.expected_revision,
+                args.edit(separator),
+                run_rows,
+            );
+        }
+        CcAction::Profile {
+            command: ProfileAction::LaunchArgs(args),
+        } => {
+            return extras::edit_output(
+                extras::LAUNCH_ARGS,
+                cli.json,
+                cli.expected_revision,
+                args.edit(separator),
+                run_rows,
+            );
+        }
+        CcAction::Profile {
+            command: ProfileAction::Show { name, extras: true },
+        } => {
+            return extras::show_output(cli.json, cli.expected_revision, name);
+        }
+        command => command,
+    };
     if cli.json {
         return execute_json(
             command,
@@ -704,10 +749,22 @@ pub(crate) fn run_with_status_rows(rows: &[StatusRow]) -> ExitCode {
                 Err(error) => operational_error(error),
             };
         }
-        CcAction::Run { name, args } => return operation(Operation::Run, name, args, false),
-        CcAction::Login { name, yes } => return operation(Operation::Login, name, vec![], yes),
+        CcAction::Run { name, args } => {
+            return operation(
+                Operation::Run,
+                name,
+                separator.then_some(args),
+                false,
+                run_rows,
+            );
+        }
+        CcAction::Login { name, yes } => {
+            return operation(Operation::Login, name, None, yes, run_rows);
+        }
         CcAction::Status { .. } => unreachable!(),
-        CcAction::Logout { name, yes } => return operation(Operation::Logout, name, vec![], yes),
+        CcAction::Logout { name, yes } => {
+            return operation(Operation::Logout, name, None, yes, run_rows);
+        }
         CcAction::Provider { command } => {
             return match Registry::locate().and_then(|r| match command {
                 ProviderAction::Detect { provider } => {
@@ -871,6 +928,7 @@ fn invocation_starts_with(args: &[std::ffi::OsString], commands: &[&str]) -> boo
             continue;
         }
         if arg == "--json"
+            || arg == "--remote-request"
             || arg
                 .to_str()
                 .is_some_and(|s| s.starts_with("--expected-revision="))
@@ -936,7 +994,8 @@ fn execute(command: ProfileAction, registry: &Registry) -> Result<String, Error>
         }
         ProfileAction::Add { name, provider } => render::added(&registry.add(name, provider)?),
         ProfileAction::List => render::list(registry.list()?),
-        ProfileAction::Show { name } => render::show(&registry.get(&name)?),
+        ProfileAction::Show { name, .. } => render::show_with_extras(&registry.get(&name)?),
+        ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
         ProfileAction::Rename { name, new_name } => {
             render::renamed(&name, &registry.rename(&name, new_name)?)
         }
@@ -975,6 +1034,7 @@ pub(super) fn operational_error(error: Error) -> ExitCode {
         Error::AlreadyBound { .. }
             | Error::InvalidVersionLabel
             | Error::McpInvalid
+            | Error::InvalidProfileExtras
             | Error::UsagePlanLabel
             | Error::UsageMode
             | Error::UsageInterval
@@ -1017,10 +1077,11 @@ fn write_output(output: &[u8], stdout: &mut impl Write, stderr: &mut impl Write)
 fn operation(
     op: Operation,
     name: ProfileName,
-    args: Vec<std::ffi::OsString>,
+    args: Option<Vec<std::ffi::OsString>>,
     yes: bool,
+    rows: &[admission::ArtifactRow],
 ) -> ExitCode {
-    match admission::invoke(op, &name, args, yes, admission::ROWS) {
+    match admission::invoke(op, &name, args, yes, rows) {
         Ok(code) => std::process::exit(code as i32),
         Err(Error::ConfirmationRequired) => {
             let _ = operational_error(Error::ConfirmationRequired);

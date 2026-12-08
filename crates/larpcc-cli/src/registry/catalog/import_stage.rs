@@ -44,7 +44,7 @@ impl ImportStage {
         let _guard = store::lock(root_path, Duration::from_secs(10))?;
         let data = store::load(root_path)?;
         store::precondition(&data, registry.expected)?;
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         let ancestors = platform::anchor(&root_path.join("import"))?;
         let root = inspect(root_path, ObjectKind::Directory)?;
         recover(root_path, &root)?;

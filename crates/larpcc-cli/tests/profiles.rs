@@ -30,7 +30,7 @@ fn lifecycle(f: &Fixture) {
     assert_eq!(
         stdout(&f.profile(&["show", "work"], 0)),
         format!(
-            "Name:      work\nProvider:  claude\nID:        1\nState dir: {}\nState:     ok\n",
+            "Name:      work\nProvider:  claude\nID:        1\nState dir: {}\nState:     ok\nDisplay name: work\nLaunch arguments: []\n",
             dir(1).display()
         )
     );
@@ -149,7 +149,7 @@ fn registry_fixtures_preserved_on_failure() {
                         assert_eq!(
                             err,
                             format!(
-                                "error: registry {} uses schema version 4; this Larp CC supports version 3\nhint: upgrade Larp CC; the file was not modified\n",
+                                "error: registry {} uses schema version 5; this Larp CC supports version 4\nhint: upgrade Larp CC; the file was not modified\n",
                                 f.root.join("registry.json").display()
                             )
                         );
@@ -356,7 +356,7 @@ fn default_root_resolution() {
     assert_eq!(
         stdout(&out),
         format!(
-            "Name:      a\nProvider:  codex\nID:        1\nState dir: {}\nState:     ok\n",
+            "Name:      a\nProvider:  codex\nID:        1\nState dir: {}\nState:     ok\nDisplay name: a\nLaunch arguments: []\n",
             state_dir.display()
         )
     );
@@ -468,7 +468,7 @@ fn missing_and_unsafe_state_are_informational() {
     f.profile(&["add", "work", "--provider", "claude"], 0);
     let state = f.root.join("profiles/1/cli");
     fs::remove_dir(&state).unwrap();
-    assert!(stdout(&f.profile(&["show", "work"], 0)).ends_with("State:     missing\n"));
+    assert!(stdout(&f.profile(&["show", "work"], 0)).contains("State:     missing\n"));
     assert_eq!(
         stdout(&f.profile(&["list"], 0)),
         "NAME  PROVIDER  ID  STATE\nwork  claude    1   missing\n"
@@ -476,7 +476,7 @@ fn missing_and_unsafe_state_are_informational() {
     create_file(&state, b"synthetic file in place of a directory");
     assert!(
         stdout(&f.profile(&["show", "work"], 0))
-            .ends_with("State:     unsafe: is not a directory\n")
+            .contains("State:     unsafe: is not a directory\n")
     );
     assert_eq!(
         stdout(&f.profile(&["list"], 0)),

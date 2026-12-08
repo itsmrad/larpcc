@@ -59,7 +59,7 @@ pub(crate) fn share(
     let _guard = store::lock(root, Duration::from_secs(10))?;
     let data = store::load(root)?;
     store::precondition(&data, registry.expected)?;
-    store::require_v3(&data)?;
+    store::require_current_layout(&data)?;
     let not_found = || Error::NotFound {
         name: entry.clone(),
     };
@@ -121,7 +121,7 @@ pub(crate) fn import_preflight(
     sha256: &str,
 ) -> Result<(), Error> {
     let (data, _guard) = store::snapshot(registry.root(), registry.expected)?;
-    store::require_v3(&data)?;
+    store::require_current_layout(&data)?;
     skills::catalog_import_preflight(registry.root(), &data, entry, sha256)
 }
 

@@ -234,11 +234,11 @@ fn r04_invalid_unchanged() {
 fn r05_newer() {
     let (_t, r) = fixture();
     initialize(&r);
-    write(&r, r#"{"version":4,"future":true}"#);
+    write(&r, r#"{"version":5,"future":true}"#);
     let before = bytes(&r);
     assert!(matches!(
         r.add(name("x"), Provider::Codex),
-        Err(Error::NewerSchema { found: 4, .. })
+        Err(Error::NewerSchema { found: 5, .. })
     ));
     assert_eq!(before, bytes(&r));
 }
@@ -649,7 +649,7 @@ fn r20_errors() {
                 path: p.clone(),
                 found: 3,
             },
-            "registry /root/registry.json uses schema version 3; this Larp CC supports version 3",
+            "registry /root/registry.json uses schema version 3; this Larp CC supports version 4",
             Some("upgrade Larp CC; the file was not modified"),
         ),
         (
@@ -736,6 +736,8 @@ fn r21_limits() {
                 surfaces: Some(Default::default()),
                 state: Some(ProfileState::Active),
                 deletion_transaction: None,
+                display_name: None,
+                launch_args: None,
             })
             .collect();
         d.next_id = count + 1;
@@ -753,6 +755,8 @@ fn r21_limits() {
             surfaces: Some(Default::default()),
             state: Some(ProfileState::Active),
             deletion_transaction: None,
+            display_name: None,
+            launch_args: None,
         })
         .collect();
     d.next_id = low + 1;
@@ -810,6 +814,8 @@ fn r21_limits() {
         surfaces: Some(Default::default()),
         state: Some(ProfileState::Active),
         deletion_transaction: None,
+        display_name: None,
+        launch_args: None,
     });
     let compact = serde_json::to_vec(&d).unwrap();
     assert!(compact.len() < LIMIT);
@@ -822,6 +828,14 @@ fn r21_limits() {
     assert_eq!(before, snapshot(r.root()));
     assert!(matches!(
         r.rename(&name("extra"), name("longer")),
+        Err(Error::TooLarge)
+    ));
+    assert!(matches!(
+        r.edit_profile_extras(
+            &name("extra"),
+            super::extras::Edit::DisplayName(Some("Extra".into())),
+            &[]
+        ),
         Err(Error::TooLarge)
     ));
     assert_eq!(before, snapshot(r.root()));
@@ -1471,4 +1485,131 @@ fn stage09_desktop_recheck_revision_binding_surface_and_pending_gate() {
         Err(Error::AdmissionChanged)
     ));
     drop(snapshot);
+}
+
+#[test]
+fn extras_bounds_and_malformed_registry_fields() {
+    use super::extras::{valid_args, valid_label};
+    assert!(valid_label(&"X".repeat(64)));
+    assert!(!valid_label(&"X".repeat(65)));
+    assert!(valid_label("Work  profile"));
+    let token = "é".repeat(64);
+    assert!(valid_args(&vec![token; 16]));
+    assert!(!valid_args(&["é".repeat(65)]));
+    assert!(!valid_args(&["x"; 17]));
+
+    let current = include_str!("../../tests/fixtures/registry/valid/v3.json");
+    let v4 = current.replace("\"version\": 3", "\"version\": 4");
+    for extra in [
+        r#""display_name":null,"#,
+        r#""display_name":" private ","#,
+        r#""display_name":"first","display_name":"second","#,
+        r#""launch_args":null,"#,
+        r#""launch_args":[],"#,
+        r#""launch_args":["--"],"#,
+        r#""launch_args":[2],"#,
+        r#""unexpected":"private","#,
+    ] {
+        let malformed = v4.replace("\"provider\":", &format!("{extra} \"provider\":"));
+        assert!(matches!(
+            store::parse(Path::new("registry.json"), malformed.as_bytes()),
+            Err(Error::Corrupt { .. })
+        ));
+    }
+    let legacy = current.replace("\"provider\":", "\"display_name\":\"Label\", \"provider\":");
+    assert!(matches!(
+        store::parse(Path::new("registry.json"), legacy.as_bytes()),
+        Err(Error::Corrupt { .. })
+    ));
+    let future = v4.replace("\"version\": 4", "\"version\": 4, \"version\": 5");
+    assert!(matches!(
+        store::parse(Path::new("registry.json"), future.as_bytes()),
+        Err(Error::Corrupt { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn extras_persist_faults_and_retry_identity() {
+    use super::extras::Edit;
+    let (_t, r) = fixture();
+    initialize(&r);
+    let name = name("initial");
+    let before = bytes(&r);
+    let edit = || r.edit_profile_extras(&name, Edit::DisplayName(Some("Work".into())), &[]);
+    for (action, suffix) in [
+        ("write", "registry.json.tmp"),
+        ("file sync", "registry.json.tmp"),
+        ("replace", "registry.json"),
+    ] {
+        PHASES.with(|s| s.borrow_mut().1 = Some((action.into(), r.root().join(suffix))));
+        assert!(matches!(edit(), Err(Error::ProfileExtrasWrite(_))));
+        PHASES.with(|s| s.borrow_mut().1 = None);
+        assert_eq!(bytes(&r), before);
+        assert!(!r.root().join("registry.json.tmp").exists());
+    }
+    let id = r.profile_extras(&name).unwrap()["profile_id"].clone();
+    PHASES.with(|s| s.borrow_mut().1 = Some(("sync".into(), r.root().into())));
+    let error = edit().unwrap_err();
+    PHASES.with(|s| s.borrow_mut().1 = None);
+    assert!(matches!(error, Error::ProfileExtrasWrite(_)));
+    assert!(
+        error
+            .to_string()
+            .contains("the change was applied but may not be durable")
+    );
+    let reread = r.profile_extras(&name).unwrap();
+    assert_eq!(reread["profile_id"], id);
+    assert_eq!(reread["display_name"], "Work");
+    assert_eq!(r.revision(), Some(2));
+    r.rename(&name, "renamed".parse().unwrap()).unwrap();
+    add(&r, "initial");
+    let retry = r.profile_extras(&name).unwrap();
+    assert_ne!(retry["profile_id"], id);
+    assert!(retry["display_name"].is_null());
+}
+
+#[test]
+fn extras_write_refuses_exhausted_revision() {
+    use super::extras::Edit;
+    let (_t, r) = fixture();
+    initialize(&r);
+    let mut data = store::load(r.root()).unwrap();
+    data.revision = u64::MAX;
+    let original = store::serialize(&data).unwrap();
+    write(&r, &original);
+    assert!(matches!(
+        r.edit_profile_extras(
+            &name("initial"),
+            Edit::DisplayName(Some("Work".into())),
+            &[]
+        ),
+        Err(Error::Exhausted)
+    ));
+    assert_eq!(bytes(&r), original);
+}
+
+#[test]
+fn extras_upgrade_preserves_an_unrelated_tombstone() {
+    use super::extras::Edit;
+    let (_temp, registry) = fixture();
+    initialize(&registry);
+    add(&registry, "deleting");
+    let mut before = store::load(registry.root()).unwrap();
+    before.profiles[1].state = Some(ProfileState::Deleting);
+    before.profiles[1].deletion_transaction = Some("delete-2".into());
+    write(&registry, store::serialize(&before).unwrap());
+    let result = registry.edit_profile_extras(&name("deleting"), Edit::DisplayName(None), &[]);
+    assert!(matches!(result, Err(Error::RecoveryRequired)));
+
+    registry
+        .edit_profile_extras(
+            &name("initial"),
+            Edit::DisplayName(Some("Work".into())),
+            &[],
+        )
+        .unwrap();
+    let after = store::load(registry.root()).unwrap();
+    assert_eq!((after.version, after.revision, after.next_id), (4, 3, 3));
+    assert_eq!(before.profiles[1], after.profiles[1]);
 }

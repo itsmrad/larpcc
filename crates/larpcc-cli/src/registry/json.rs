@@ -20,7 +20,7 @@ impl Registry {
     fn profile_json(&self, p: &Profile, data: &store::Data) -> Result<Value, Error> {
         let container = self.root().join("profiles").join(p.id.to_string());
         let surface = |which: &str, enabled| -> Result<Value, Error> {
-            let path = if data.version == 3 {
+            let path = if data.version >= 3 {
                 container.join(which)
             } else {
                 container.clone()

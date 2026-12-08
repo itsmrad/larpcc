@@ -44,6 +44,8 @@ fn help_fixtures_and_missing_subcommands() {
         (vec!["cc", "profile", "add"], "add"),
         (vec!["cc", "profile", "list"], "list"),
         (vec!["cc", "profile", "show"], "show"),
+        (vec!["cc", "profile", "display-name"], "display-name"),
+        (vec!["cc", "profile", "launch-args"], "launch-args"),
         (vec!["cc", "profile", "rename"], "rename"),
         (vec!["cc", "profile", "forget"], "forget"),
     ] {

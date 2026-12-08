@@ -65,10 +65,16 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
         .get("version")
         .and_then(|v| v.as_u64())
         .ok_or_else(|| corrupt("missing or invalid version".into()))?;
-    if version > 3 {
+    if version > 4 {
+        #[derive(Deserialize)]
+        struct VersionMarker {
+            version: u64,
+        }
+        let marker: VersionMarker =
+            serde_json::from_slice(bytes).map_err(|_| corrupt("invalid version marker".into()))?;
         return Err(Error::NewerSchema {
             path: path.into(),
-            found: version,
+            found: marker.version,
         });
     }
     let data: Data =
@@ -80,7 +86,7 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
     {
         return Err(corrupt("invalid desktop signature cache".into()));
     }
-    if !matches!(data.version, 1..=3) || data.next_id == 0 {
+    if !matches!(data.version, 1..=4) || data.next_id == 0 {
         return Err(corrupt("invalid version or next_id".into()));
     }
     if (version >= 2 && probe.get("bindings").is_none())
@@ -88,7 +94,7 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
     {
         return Err(corrupt("invalid bindings field".into()));
     }
-    if version == 3 {
+    if version >= 3 {
         for field in ["bindings", "aliases", "desktop_bindings"] {
             if probe.get(field).is_none() {
                 return Err(corrupt("missing v3 field".into()));
@@ -135,6 +141,28 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
         })
     {
         return Err(corrupt("v3 fields in legacy registry".into()));
+    }
+    for (raw, p) in probe["profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(&data.profiles)
+    {
+        if raw.get("display_name").is_some()
+            && (version < 4
+                || !p
+                    .display_name
+                    .as_deref()
+                    .is_some_and(super::extras::valid_label))
+            || raw.get("launch_args").is_some()
+                && (version < 4
+                    || !p
+                        .launch_args
+                        .as_ref()
+                        .is_some_and(|args| super::extras::valid_args(args)))
+        {
+            return Err(corrupt("invalid profile extras".into()));
+        }
     }
     let mut alias_names = HashSet::new();
     for a in &data.aliases {
@@ -439,8 +467,8 @@ pub(super) fn precondition(data: &Data, expected: Option<u64>) -> Result<(), Err
     }
     Ok(())
 }
-pub(super) fn require_v3(data: &Data) -> Result<(), Error> {
-    if data.version != 3 {
+pub(super) fn require_current_layout(data: &Data) -> Result<(), Error> {
+    if data.version < 3 {
         return Err(Error::RecoveryRequired);
     }
     Ok(())
@@ -456,7 +484,7 @@ pub(super) fn mutate_checked(
     let _fixed = fixed(root)?;
     let mut data = load(root)?;
     precondition(&data, expected)?;
-    require_v3(&data)?;
+    require_current_layout(&data)?;
     let old_entries = paths::entries(root, &data.profiles)?;
     for p in &data.profiles {
         if p.state == Some(super::model::ProfileState::Deleting) {
@@ -480,6 +508,8 @@ pub(super) fn mutate_checked(
                     surfaces: Some(Default::default()),
                     state: Some(super::model::ProfileState::Active),
                     deletion_transaction: None,
+                    display_name: None,
+                    launch_args: None,
                 },
                 true,
             )
@@ -540,7 +570,6 @@ pub(super) fn mutate_checked(
             (data.profiles.remove(index), false)
         }
     };
-    data.version = 3;
     data.revision = data.revision.checked_add(1).ok_or(Error::Exhausted)?;
     let parent = root.join("profiles");
     let mut created_home = None;
@@ -796,7 +825,7 @@ pub(super) fn bind(
     let _fixed = fixed(root)?;
     let mut data = load(root)?;
     precondition(&data, expected)?;
-    require_v3(&data)?;
+    require_current_layout(&data)?;
     if data
         .profiles
         .iter()
@@ -822,7 +851,6 @@ pub(super) fn bind(
         }
     }
     crate::provider::validate(provider, &executable, root)?;
-    data.version = 3;
     data.revision = data.revision.checked_add(1).ok_or(Error::Exhausted)?;
     data.bindings.retain(|b| b.provider != provider);
     data.bindings.push(super::Binding {

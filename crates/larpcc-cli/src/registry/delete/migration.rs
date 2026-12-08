@@ -88,9 +88,12 @@ impl Registry {
             {
                 return Err(Error::RecoveryRequired);
             }
-            if data.version == 3 && pending.is_none() {
+            if data.version >= 3 && pending.is_none() {
                 self.observed.set(Some(data.revision));
                 return Ok(false);
+            }
+            if data.version > 3 {
+                return Err(Error::RecoveryRequired);
             }
             let ids = data.profiles.iter().map(|p| p.id).collect::<Vec<_>>();
             (ids, fingerprint(&store::serialize(&data)?))
@@ -123,7 +126,7 @@ impl Registry {
         }
         let tree = Profiles::open(root)?;
         if pending.is_none() {
-            if data.version == 3 {
+            if data.version >= 3 {
                 return Err(Error::Conflict);
             }
             let mut homes = Vec::with_capacity(ids.len());

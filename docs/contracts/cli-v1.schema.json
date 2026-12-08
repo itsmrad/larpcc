@@ -3815,6 +3815,127 @@
           "const": 1
         },
         "command": {
+          "const": "profile.show.extras"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "profile_id": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "$ref": "#/$defs/name"
+            },
+            "display_name": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[!-?A-~](?:[ -?A-~]{0,62}[!-?A-~])?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "launch_args": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "pattern": "^(?!--$)[^\\u0000-\\u001f\\u007f-\\u009f]{1,128}$"
+              }
+            }
+          },
+          "required": [
+            "profile_id",
+            "name",
+            "display_name",
+            "launch_args"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "profile.display-name"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "profile.launch-args"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
           "enum": [
             "profile.list",
             "profile.show",
@@ -3875,7 +3996,10 @@
             "settings.usage.mode",
             "settings.usage.interval",
             "settings.usage.claude-statusline",
-            "profile.plan-label"
+            "profile.plan-label",
+            "profile.show.extras",
+            "profile.display-name",
+            "profile.launch-args"
           ]
         },
         "ok": {

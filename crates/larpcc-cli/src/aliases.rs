@@ -476,6 +476,10 @@ impl Receipt {
         self.surface
     }
 
+    pub(crate) fn image_digest(&self) -> [u8; 32] {
+        self.sha256
+    }
+
     fn directories(&self) -> DirectoryPin {
         DirectoryPin {
             root: (&self.root_identity).into(),

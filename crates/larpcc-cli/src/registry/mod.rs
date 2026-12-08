@@ -6,6 +6,7 @@ mod delete;
 mod desktop;
 pub mod display;
 mod error;
+pub(crate) mod extras;
 pub(crate) mod hosts;
 mod json;
 pub(crate) mod json_object;
@@ -167,7 +168,7 @@ impl Registry {
         if !candidate(profile.provider) {
             return Err(Error::QualificationPending);
         }
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if profile.state != Some(ProfileState::Active) || !profile.surfaces.is_some_and(|s| s.cli) {
             return Err(Error::RecoveryRequired);
         }

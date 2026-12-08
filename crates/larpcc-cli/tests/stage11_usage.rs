@@ -963,9 +963,35 @@ fn stage11_local_claude_hook_dispatch_is_silent_and_confined() {
         true,
     );
     assert_eq!(fs::read(&capture).unwrap(), before);
+    let registry = fixture.root.join("registry.json");
+    let receipt = fixture.root.join("bin/.larp-usage-hook.receipt.json");
+    let original = [&registry, &hook, &receipt].map(|path| fs::read(path).unwrap());
+    let refused = fixture.larp_json(
+        &[
+            "cc",
+            "profile",
+            "display-name",
+            "codex-45",
+            "Work",
+            "--json",
+        ],
+        1,
+    );
+    assert_eq!(refused["error"]["code"], "recovery_required");
+    assert_eq!(
+        [&registry, &hook, &receipt].map(|path| fs::read(path).unwrap()),
+        original
+    );
+    let mut data = data;
+    data["rate_limits"]["five_hour"]["used_percentage"] = json!(43.0);
+    run(
+        &["claude-statusline", "1"],
+        &serde_json::to_vec(&data).unwrap(),
+        true,
+    );
     let row = &usage(&fixture, &["usage", "claude-work", "--local"], 0)["data"]["profiles"][0];
     assert_eq!(row["source"], "claude_statusline");
-    assert_eq!(row["windows"]["five_hour"]["used_percent"], 42.8);
+    assert_eq!(row["windows"]["five_hour"]["used_percent"], 43.0);
     assert!(row["windows"]["extra"].is_null());
 }
 

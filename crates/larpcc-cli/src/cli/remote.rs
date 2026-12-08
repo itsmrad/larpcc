@@ -40,6 +40,17 @@ pub(super) fn routed(
     receiver: bool,
     is_json: bool,
 ) -> ExitCode {
+    if let CcAction::Profile { command } = &action {
+        let extras_command = match command {
+            ProfileAction::DisplayName(_) => Some(super::extras::DISPLAY_NAME),
+            ProfileAction::LaunchArgs(_) => Some(super::extras::LAUNCH_ARGS),
+            ProfileAction::Show { extras: true, .. } => Some(super::extras::SHOW),
+            _ => None,
+        };
+        if let Some(command) = extras_command {
+            return emit_failure(command, UNSUPPORTED.into(), is_json);
+        }
+    }
     let command = if is_json && matches!(&action, CcAction::Status { .. }) {
         "status"
     } else {
@@ -271,7 +282,10 @@ fn forward(
         }
     }
     if let CcAction::Profile {
-        command: ProfileAction::Show { name },
+        command: ProfileAction::Show {
+            name,
+            extras: false,
+        },
     } = action
         && value["data"]["name"] != name.as_str()
     {
@@ -300,7 +314,10 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                     words.push("list".into());
                     false
                 }
-                ProfileAction::Show { name } => {
+                ProfileAction::Show {
+                    name,
+                    extras: false,
+                } => {
                     words.extend(strings(&["show", name.as_str()]));
                     false
                 }
@@ -351,7 +368,11 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                     }
                     .into());
                 }
-                ProfileAction::PlanLabel(_) | ProfileAction::Delete { .. } => {
+                ProfileAction::DisplayName(_)
+                | ProfileAction::LaunchArgs(_)
+                | ProfileAction::Show { extras: true, .. }
+                | ProfileAction::PlanLabel(_)
+                | ProfileAction::Delete { .. } => {
                     return Err(UNSUPPORTED.into());
                 }
                 ProfileAction::Surface {

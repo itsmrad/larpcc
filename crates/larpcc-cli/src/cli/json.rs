@@ -47,6 +47,16 @@ pub(super) fn json_or_usage(is_json: bool, command: &str, code: &str, message: &
 }
 pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
     match error {
+        Error::InvalidProfileExtras => (
+            "usage",
+            "Provide a valid profile label or launch arguments, or use --clear.",
+            2,
+        ),
+        Error::UnverifiedProfileHelpers => (
+            "recovery_required",
+            "Installed alias launchers or usage capture hooks require verified compatibility with registry v4.",
+            1,
+        ),
         Error::UsagePlanLabel => ("usage", "Provide a valid plan label or --clear.", 2),
         Error::UsageMode => ("usage", "Inherit requires --profile.", 2),
         Error::UsageInterval => (
@@ -203,6 +213,7 @@ pub(super) fn command_name(action: &CcAction) -> &'static str {
         CcAction::Doctor { .. } => "doctor",
         CcAction::Provider { .. } => "provider.bind",
         CcAction::Profile { command } => match command {
+            ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
             ProfileAction::PlanLabel(_) => "profile.plan-label",
             ProfileAction::Add { .. } => "profile.add",
             ProfileAction::List => "profile.list",
@@ -288,9 +299,10 @@ pub(super) fn execute_json(
         CcAction::Doctor {profile,detect_versions} => super::doctor::data(&r,profile.as_ref(),detect_versions),
         CcAction::Provider {command:ProviderAction::Bind {provider,executable,replace}} => r.bind(provider,executable,replace).map(|outcome| json!({"changed":outcome != crate::registry::BindOutcome::Unchanged,"profile_id":null,"name":null,"warnings":[]})),
         CcAction::Profile {command: action} => match action {
+            ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
             ProfileAction::PlanLabel(args) => args.execute(&r),
             ProfileAction::List => r.metadata_json(command,None),
-            ProfileAction::Show {name} => r.metadata_json(command,Some(&name)),
+            ProfileAction::Show {name,..} => r.metadata_json(command,Some(&name)),
             ProfileAction::Add {name,provider} => r.add(name,provider).map(|e| receipt(&e)),
             ProfileAction::Rename {name,new_name} => r.rename(&name,new_name).map(|e| receipt(&e)),
             ProfileAction::Forget {name,..} => r.forget(&name).map(|e| receipt(&e)),
@@ -310,6 +322,16 @@ pub(super) fn execute_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extras_persistence_errors_use_the_wire_unsafe_path_code() {
+        let error = Error::ProfileExtrasWrite(Box::new(Error::Io {
+            action: "sync",
+            path: "private-home".into(),
+            source: std::io::Error::other("the change was applied but may not be durable"),
+        }));
+        assert_eq!(failure_details(error).0, "unsafe_path");
+    }
+
     #[test]
     fn stage09_app_bind_conflict_exit_and_redacted_messages() {
         let (code, message, exit) = failure_details(Error::AlreadyBound {

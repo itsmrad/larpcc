@@ -195,6 +195,17 @@ fn parse_settings(bytes: &[u8]) -> Result<Settings, Error> {
     Ok(settings)
 }
 
+pub(super) fn verify_no_capture_dependency(root: &Path) -> Result<(), Error> {
+    if load(root)?
+        .profiles
+        .values()
+        .any(|options| options.claude_statusline)
+    {
+        return Err(Error::UnverifiedProfileHelpers);
+    }
+    Ok(())
+}
+
 fn load(root: &Path) -> Result<Settings, Error> {
     read(root, SETTINGS, LIMIT)
         .map_err(|_| Error::RecoveryRequired)?
@@ -521,7 +532,7 @@ impl Registry {
         let data = store::load(root)?;
         self.observed.set(Some(data.revision));
         store::precondition(&data, self.expected)?;
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if let Mutation::PlanLabel(_, Some(label)) = &mutation
             && !data::valid_label(label)
         {

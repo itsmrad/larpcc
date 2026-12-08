@@ -76,6 +76,7 @@ impl Account {
 
 pub(crate) struct Summary {
     metadata: Value,
+    display_name: Option<String>,
     account: Account,
     version: Option<&'static str>,
     usage: Option<Value>,
@@ -96,7 +97,11 @@ impl Summary {
 
     pub(crate) fn human(&self) -> String {
         let profile = &self.metadata["profile"];
-        let name = profile["name"].as_str().unwrap_or_default();
+        let name = self
+            .display_name
+            .as_deref()
+            .or_else(|| profile["name"].as_str())
+            .unwrap_or_default();
         let provider = profile["provider"].as_str().unwrap_or_default();
         let version = self.version.unwrap_or("version unknown");
         format!(
@@ -199,17 +204,18 @@ pub(crate) fn status(
 ) -> Result<Summary, Error> {
     let read_clock = clock::now();
     let artifacts: Vec<_> = rows.iter().map(|row| row.artifact.clone()).collect();
-    let (metadata, (prepared, usage)) =
+    let (metadata, (prepared, usage, display_name)) =
         registry.with_status_profile_metadata(name, expected_id, |metadata, profile| {
             let prepared = prepare(registry, name, metadata, rows, &artifacts)?;
             let usage = registry.local_usage_row(profile, read_clock).ok().flatten();
-            Ok((prepared, usage))
+            Ok((prepared, usage, profile.display_name.clone()))
         })?;
-    finish(metadata, prepared, json, usage, read_clock)
+    finish(metadata, display_name, prepared, json, usage, read_clock)
 }
 
 fn finish(
     metadata: Value,
+    display_name: Option<String>,
     prepared: Prepared<'_>,
     json: bool,
     usage: Option<Value>,
@@ -220,6 +226,7 @@ fn finish(
         Prepared::Complete(account) => {
             return Ok(Summary {
                 metadata,
+                display_name,
                 account,
                 version: None,
                 usage,
@@ -262,6 +269,7 @@ fn finish(
     };
     Ok(Summary {
         metadata,
+        display_name,
         account,
         version,
         usage,
@@ -290,6 +298,7 @@ pub(crate) fn synthetic_row(sha256: [u8; 32]) -> StatusRow {
             backend: "no-auth-fixture",
             policy_revision: 1,
             argv: &["login", "status"],
+            run_arg_vectors: &[],
             denied_env: &[],
             paths: &[],
             evidence: "test only",

@@ -478,6 +478,7 @@ fn wait_fault(root: &Path, unknown: bool, auth: bool) {
             backend: "invented",
             policy_revision: 1,
             argv: &["--exact", ENTRY, "--nocapture"],
+            run_arg_vectors: &[],
             denied_env: &[],
             paths: &[],
             evidence: "unit-test-only",
