@@ -76,9 +76,9 @@ larp cc status claude-work --no-account
 `run`, `login`, and `logout` are in the grammar and refuse before root lookup while the qualification table is empty, whether or not the profile exists:
 
 ```sh
-larp cc run work
-larp cc login work --yes
-larp cc logout work --yes
+larp cc run claude-work
+larp cc login claude-work --yes
+larp cc logout claude-work --yes
 ```
 
 ### Command behavior

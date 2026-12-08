@@ -3,7 +3,7 @@
 <h1 align="center">LarpCC</h1>
 
 <p align="center">
-  <strong>Run several Claude Code and Codex accounts side by side, each in its own profile, with a native macOS settings app.</strong>
+  <strong>Manage separate profiles for Claude Code and Codex accounts with a native macOS settings app. Native CLI launch is pending qualification.</strong>
   <br />
   <br />
   <a href="https://github.com/itsmrad/larpcc/issues"><strong>Issues</strong></a>
