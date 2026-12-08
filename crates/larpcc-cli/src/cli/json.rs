@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-fn emit(value: Value, code: u8) -> ExitCode {
+pub(super) fn emit(value: Value, code: u8) -> ExitCode {
     let mut bytes = match serde_json::to_vec(&value) {
         Ok(b) => b,
         Err(_) => return ExitCode::FAILURE,
@@ -45,8 +45,18 @@ pub(super) fn json_or_usage(is_json: bool, command: &str, code: &str, message: &
         ExitCode::from(2)
     }
 }
-fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
+pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
     match error {
+        Error::InvalidProfileExtras => (
+            "usage",
+            "Provide a valid profile label or launch arguments, or use --clear.",
+            2,
+        ),
+        Error::UnverifiedProfileHelpers => (
+            "recovery_required",
+            "Installed alias launchers or usage capture hooks require verified compatibility with registry v4.",
+            1,
+        ),
         Error::UsagePlanLabel => ("usage", "Provide a valid plan label or --clear.", 2),
         Error::UsageMode => ("usage", "Inherit requires --profile.", 2),
         Error::UsageInterval => (
@@ -128,6 +138,7 @@ fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
         }
         Error::AlreadyBound { .. } => ("conflict", "Rebinding requires --replace.", 2),
         Error::NotFound { .. } => ("not_found", "Profile was not found.", 1),
+        Error::HostNotFound => ("not_found", "SSH host was not found.", 1),
         Error::RecoveryRequired => (
             "recovery_required",
             "Explicit profile migration or recovery is required.",
@@ -171,13 +182,9 @@ pub(super) fn failure(command: &str, error: Error) -> ExitCode {
 fn receipt(entry: &crate::registry::ProfileEntry) -> Value {
     json!({"changed":true,"profile_id":entry.profile.id.to_string(),"name":entry.profile.name,"warnings":[]})
 }
-pub(super) fn execute_json(
-    action: CcAction,
-    expected: Option<u64>,
-    read_clock: i64,
-    remote: bool,
-) -> ExitCode {
-    let command = match &action {
+pub(super) fn command_name(action: &CcAction) -> &'static str {
+    match action {
+        CcAction::Host { command } => command.command(),
         CcAction::Usage(_) => "usage",
         CcAction::Settings { command } => command.discriminator(),
         CcAction::App {
@@ -190,7 +197,10 @@ pub(super) fn execute_json(
         CcAction::Run { .. } => "run",
         CcAction::Login { .. } => "login",
         CcAction::Logout { .. } => "logout",
-        CcAction::Status { .. } => unreachable!(),
+        CcAction::Status {
+            no_account: true, ..
+        } => "status",
+        CcAction::Status { .. } => "status.account",
         CcAction::Provider {
             command: ProviderAction::List,
         } => "provider.list",
@@ -203,6 +213,7 @@ pub(super) fn execute_json(
         CcAction::Doctor { .. } => "doctor",
         CcAction::Provider { .. } => "provider.bind",
         CcAction::Profile { command } => match command {
+            ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
             ProfileAction::PlanLabel(_) => "profile.plan-label",
             ProfileAction::Add { .. } => "profile.add",
             ProfileAction::List => "profile.list",
@@ -214,7 +225,16 @@ pub(super) fn execute_json(
             ProfileAction::Recover { .. } => "profile.recover",
             ProfileAction::Migrate => "profile.migrate",
         },
-    };
+    }
+}
+
+pub(super) fn execute_json(
+    action: CcAction,
+    expected: Option<u64>,
+    read_clock: i64,
+    remote: bool,
+) -> ExitCode {
+    let command = command_name(&action);
     if matches!(
         action,
         CcAction::Run { .. }
@@ -279,9 +299,10 @@ pub(super) fn execute_json(
         CcAction::Doctor {profile,detect_versions} => super::doctor::data(&r,profile.as_ref(),detect_versions),
         CcAction::Provider {command:ProviderAction::Bind {provider,executable,replace}} => r.bind(provider,executable,replace).map(|outcome| json!({"changed":outcome != crate::registry::BindOutcome::Unchanged,"profile_id":null,"name":null,"warnings":[]})),
         CcAction::Profile {command: action} => match action {
+            ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
             ProfileAction::PlanLabel(args) => args.execute(&r),
             ProfileAction::List => r.metadata_json(command,None),
-            ProfileAction::Show {name} => r.metadata_json(command,Some(&name)),
+            ProfileAction::Show {name,..} => r.metadata_json(command,Some(&name)),
             ProfileAction::Add {name,provider} => r.add(name,provider).map(|e| receipt(&e)),
             ProfileAction::Rename {name,new_name} => r.rename(&name,new_name).map(|e| receipt(&e)),
             ProfileAction::Forget {name,..} => r.forget(&name).map(|e| receipt(&e)),
@@ -301,6 +322,16 @@ pub(super) fn execute_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extras_persistence_errors_use_the_wire_unsafe_path_code() {
+        let error = Error::ProfileExtrasWrite(Box::new(Error::Io {
+            action: "sync",
+            path: "private-home".into(),
+            source: std::io::Error::other("the change was applied but may not be durable"),
+        }));
+        assert_eq!(failure_details(error).0, "unsafe_path");
+    }
+
     #[test]
     fn stage09_app_bind_conflict_exit_and_redacted_messages() {
         let (code, message, exit) = failure_details(Error::AlreadyBound {

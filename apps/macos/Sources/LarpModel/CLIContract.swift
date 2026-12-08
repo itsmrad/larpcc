@@ -104,6 +104,8 @@ struct CLIEnvelope: Decodable {
         switch command {
         case "profile.list": data = .profiles(try Profiles(from: d).profiles)
         case "profile.show": data = .profile(try WireProfile(from: d))
+        case "profile.show.extras", "profile.display-name", "profile.launch-args":
+            throw ClientError.invalidResponse
         case "alias.list": data = .aliases(try Aliases(from: d).aliases)
         case "provider.detect": data = .providerDetect(try ProviderDetection(from: d))
         case "provider.list": data = .bindings(try Bindings(from: d).bindings)

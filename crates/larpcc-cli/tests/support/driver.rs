@@ -21,6 +21,8 @@ mod platform;
 mod provider;
 #[path = "../../src/registry/mod.rs"]
 mod registry;
+#[path = "../../src/remote/mod.rs"]
+mod remote;
 #[path = "../../src/share/mod.rs"]
 mod share;
 use clap::{Parser, Subcommand};
@@ -78,6 +80,10 @@ fn main() -> std::process::ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("stage3")) {
         return stage3();
     }
+    if let Some(directory) = std::env::var_os("LARPCC_STAGE13_FAKE_SSH_DIR") {
+        remote::set_synthetic_search(directory.into());
+        return cli::run();
+    }
     #[cfg(unix)]
     if let Some(digest) = std::env::var("LARPCC_STAGE11_FAKE_DIGEST")
         .ok()
@@ -91,6 +97,19 @@ fn main() -> std::process::ExitCode {
                 .map(|provider| invented_row(provider, Operation::Usage, digest))
                 .collect(),
         );
+    }
+    if let Some(digest) = std::env::var("LARPCC_EXTRAS_FAKE_DIGEST")
+        .ok()
+        .and_then(|value| invented_digest(&value))
+    {
+        use launch::admission::Operation;
+        let mut run = invented_row(registry::Provider::Codex, Operation::Run, digest);
+        run.run_arg_vectors = &[
+            &["--fixture-mode", "two words"],
+            &["--fixture-mode", "other"],
+        ];
+        let login = invented_row(registry::Provider::Codex, Operation::Login, digest);
+        return cli::run_with_rows(&[], &[run, login]);
     }
     if let Some(digest) = std::env::var("LARPCC_STAGE14_FAKE_DIGEST")
         .ok()
@@ -236,7 +255,7 @@ fn stage3() -> std::process::ExitCode {
             return 2.into();
         }
     }
-    let result = admission::invoke(op, &input.name, input.args, input.yes, &[row]);
+    let result = admission::invoke(op, &input.name, Some(input.args), input.yes, &[row]);
     if let Some(path) = &input.observation {
         #[cfg(unix)]
         let signals_unchanged = before_signals == observe::observe().unwrap();
@@ -328,6 +347,7 @@ fn invented_row(
             #[cfg(windows)]
             Operation::Usage => unreachable!(),
         },
+        run_arg_vectors: &[],
         denied_env: &["LARPCC_SYNTHETIC_DENY_*"],
         paths: &[],
         evidence: "synthetic fixture only",

@@ -6,6 +6,13 @@ Arguments:
   <NAME>  Profile name
 
 Options:
-      --json                                   Emit one local metadata JSON envelope
-      --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
-  -h, --help                                   Print help
+      --extras
+          Inspect display name and default launch arguments with --json
+      --json
+          Emit one local metadata JSON envelope
+      --expected-revision <EXPECTED_REVISION>
+          Refuse if the registry revision has changed
+      --host <NAME>
+          Route a supported command to a configured SSH host
+  -h, --help
+          Print help

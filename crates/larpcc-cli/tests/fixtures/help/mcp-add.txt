@@ -16,6 +16,8 @@ Options:
           Refuse if the registry revision has changed
       --env-ref <VAR>
           Environment variable NAME passed by reference, never its value
+      --host <NAME>
+          Route a supported command to a configured SSH host
       --url <SAFE_URL>
           https URL whose path is exactly /mcp or /sse
       --header-ref <HEADER=ENV_VAR>

@@ -1,3 +1,4 @@
+use super::catalog::write_atomic;
 use super::{Error, ProfileId, ProfileName, ProfileState, Registry, paths, store};
 #[cfg(unix)]
 use crate::share::skills::OwnedLink;
@@ -10,9 +11,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INDEX: &str = "skills.json";
@@ -145,6 +146,8 @@ struct Journal {
     after_registry: String,
     before_index: Index,
     after_index: Index,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<super::catalog_sharing::Change>,
     before_manifest: Manifest,
     manifest: Manifest,
     steps: Vec<Step>,
@@ -342,22 +345,7 @@ fn bounded<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, Error> {
     }
     Ok(bytes)
 }
-fn write_atomic(root: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
-    let path = root.join(name);
-    let tmp = root.join(format!("{name}.tmp"));
-    if let Some(object) = platform::inspect(&tmp, ObjectKind::File)? {
-        platform::single_link(&object.file)?;
-        drop(object);
-        fs::remove_file(&tmp).map_err(|e| paths::io("remove metadata temporary", &tmp, e))?;
-    }
-    let mut file = platform::create_file(&tmp)?.file;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| paths::io("write metadata", &tmp, e))?;
-    drop(file);
-    store::replace(&tmp, &path)?;
-    paths::sync(root)
-}
+
 fn validate(
     _root: &Path,
     index: &Index,
@@ -575,6 +563,14 @@ fn mkdir(path: &Path) -> Result<(), Error> {
 }
 fn apply(root: &Path, j: &mut Journal) -> Result<(), Error> {
     let after = store::parse(Path::new("registry.json"), j.after_registry.as_bytes())?;
+    if let Some(sharing) = &j.sharing {
+        sharing.validate_catalog(
+            super::catalog_sharing::Kind::Skills,
+            j.before_index.revision,
+            j.after_index.revision,
+            j.after_index.skills.iter().map(|skill| &skill.name),
+        )?;
+    }
     while j.next < j.steps.len() {
         let step = j.steps[j.next].clone();
         match step {
@@ -686,6 +682,9 @@ fn apply(root: &Path, j: &mut Journal) -> Result<(), Error> {
     fault("index")?;
     write_atomic(root, MANIFEST, &bounded(&j.manifest, store::LIMIT)?)?;
     fault("manifest")?;
+    if let Some(sharing) = &j.sharing {
+        sharing.apply(root)?;
+    }
     let mut applied = false;
     let mut tmp = false;
     store::persist(root, j.after_registry.as_bytes(), &mut applied, &mut tmp)?;
@@ -708,6 +707,7 @@ fn begin(
     manifest: Manifest,
     steps: Vec<Step>,
     mcp: Option<super::mcp::Journal>,
+    deadline: Option<Instant>,
 ) -> Result<(), Error> {
     if let Some(j) = &mcp {
         super::mcp::validate_continuation(root, j, before, after)?;
@@ -720,16 +720,17 @@ fn begin(
     let mut manifest_size = bounded(&manifest, store::LIMIT)?.len();
     for step in &steps {
         let cost = match step {
-            Step::Store { package, .. } => package.manifest_bound()?,
-            Step::Profile { name, .. } => {
+            Step::Store { name, package } => {
+                package.validate_copy_destination(&skills::store_path(root, name))?;
+                package.manifest_bound()?
+            }
+            Step::Profile { name, id } => {
+                let destination = artifact_path(root, name, Some(*id));
                 #[cfg(unix)]
                 {
-                    skills::store_path(root, name)
-                        .as_os_str()
-                        .as_encoded_bytes()
-                        .len()
-                        * 4
-                        + 512
+                    let target = skills::store_path(root, name);
+                    skills::validate_link_destination(&destination, &target)?;
+                    target.as_os_str().as_encoded_bytes().len() * 4 + 512
                 }
                 #[cfg(windows)]
                 {
@@ -737,9 +738,12 @@ fn begin(
                         .iter()
                         .find(|s| matches!(s,Step::Store{name:n,..} if n==name))
                     {
+                        package.validate_copy_destination(&destination)?;
                         package.manifest_bound()?
                     } else {
-                        Package::read(&skills::store_path(root, name))?.manifest_bound()?
+                        let package = Package::read(&skills::store_path(root, name))?;
+                        package.validate_copy_destination(&destination)?;
+                        package.manifest_bound()?
                     }
                 }
             }
@@ -753,6 +757,13 @@ fn begin(
     // Bound every persisted snapshot and public output before publishing intent.
     bounded(&index, store::LIMIT)?;
     bounded(&manifest, store::LIMIT)?;
+    let sharing = super::catalog_sharing::Change::for_catalog(
+        root,
+        super::catalog_sharing::Kind::Skills,
+        before_index.revision,
+        index.revision,
+        index.skills.iter().map(|skill| &skill.name),
+    )?;
     let mut j = Journal {
         version: 1,
         kind: "skills".into(),
@@ -762,13 +773,15 @@ fn begin(
             .map_err(|_| Error::RecoveryRequired)?,
         before_index,
         after_index: index,
+        sharing,
         before_manifest: manifest.clone(),
         manifest,
         steps,
         next: 0,
         mcp,
     };
-    write_atomic(root, JOURNAL, &bounded(&j, JOURNAL_LIMIT)?)?;
+    let bytes = bounded(&j, JOURNAL_LIMIT)?;
+    super::catalog::publish_intent(root, JOURNAL, &bytes, deadline)?;
     fault("journal")?;
     apply(root, &mut j)
 }
@@ -900,6 +913,15 @@ impl Registry {
         action: SkillsAction,
         homes: Option<&VendorHomes>,
     ) -> Result<Value, Error> {
+        self.skills_transaction(action, homes, None)
+    }
+
+    fn skills_transaction(
+        &self,
+        action: SkillsAction,
+        homes: Option<&VendorHomes>,
+        import: Option<(Package, Option<Instant>)>,
+    ) -> Result<Value, Error> {
         let _ancestors = platform::anchor(self.root())?;
         let read_only = matches!(action, SkillsAction::List | SkillsAction::Matrix);
         if read_only
@@ -922,6 +944,10 @@ impl Registry {
             if !matches!(action, SkillsAction::Sync) {
                 return Err(Error::RecoveryRequired);
             }
+            if super::catalog_sharing::recover(self.root(), &data)? {
+                self.observed.set(Some(store::load(self.root())?.revision));
+                return Ok(json!({"changed":true,"profile_id":null,"name":null,"warnings":[]}));
+            }
             let journal: Journal = decode(
                 &read_bytes(self.root(), JOURNAL, JOURNAL_LIMIT)?.ok_or(Error::RecoveryRequired)?,
             )?;
@@ -941,7 +967,7 @@ impl Registry {
             self.observed.set(Some(data.revision));
             return Ok(json!({"changed":true,"profile_id":null,"name":null,"warnings":[]}));
         }
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if data
             .profiles
             .iter()
@@ -959,6 +985,7 @@ impl Registry {
         let mut package = None;
         let mut target_id = None;
         let mut target_name = None;
+        let mut deadline = None;
         let mut repair = if matches!(action, SkillsAction::Sync) {
             Repair::All
         } else {
@@ -966,7 +993,19 @@ impl Registry {
         };
         match action {
             SkillsAction::Add { source, name } => {
-                if index.skills.iter().any(|s| s.name == name) {
+                if let Some(existing) = index.skills.iter().find(|s| s.name == name) {
+                    if import
+                        .as_ref()
+                        .is_some_and(|(package, _)| package.sha256 == existing.sha256)
+                    {
+                        super::catalog::before_commit(
+                            import.as_ref().and_then(|(_, deadline)| *deadline),
+                        )?;
+                        self.observed.set(Some(data.revision));
+                        return Ok(
+                            json!({"changed":false,"profile_id":null,"name":name,"warnings":[]}),
+                        );
+                    }
                     return Err(Error::Conflict);
                 }
                 if index.skills.len() >= MAX_SKILLS {
@@ -975,15 +1014,20 @@ impl Registry {
                 if fs::symlink_metadata(skills::store_path(self.root(), &name)).is_ok() {
                     return Err(Error::Drift);
                 }
-                let source = if source.is_absolute() {
-                    source
+                let snapshot = if let Some((package, budget)) = import {
+                    deadline = budget;
+                    package
                 } else {
-                    std::env::current_dir()
-                        .map_err(|e| paths::io("resolve source", Path::new("skills"), e))?
-                        .join(source)
+                    let source = if source.is_absolute() {
+                        source
+                    } else {
+                        std::env::current_dir()
+                            .map_err(|e| paths::io("resolve source", Path::new("skills"), e))?
+                            .join(source)
+                    };
+                    let homes = homes.cloned().unwrap_or_else(VendorHomes::from_environment);
+                    source_package(self.root(), &source, &homes)?
                 };
-                let homes = homes.cloned().unwrap_or_else(VendorHomes::from_environment);
-                let snapshot = source_package(self.root(), &source, &homes)?;
                 target_name = Some(name.clone());
                 index.skills.push(Skill {
                     name: name.clone(),
@@ -1052,6 +1096,7 @@ impl Registry {
                 manifest,
                 steps,
                 None,
+                deadline,
             )?;
             data = after;
         }
@@ -1060,6 +1105,94 @@ impl Registry {
             json!({"changed":changed,"profile_id":target_id.map(|id|id.to_string()),"name":target_name,"warnings":[]}),
         )
     }
+}
+
+type CatalogEntries = Vec<(ProfileName, Option<String>)>;
+
+pub(super) fn catalog_entries(
+    root: &Path,
+    data: &store::Data,
+) -> Result<(u64, CatalogEntries), Error> {
+    let (index, manifest) = load(root, data)?;
+    let entries = index
+        .skills
+        .into_iter()
+        .map(|skill| {
+            let path = skills::store_path(root, &skill.name);
+            let owned = manifest
+                .entries
+                .iter()
+                .find(|entry| entry.name == skill.name && entry.profile.is_none());
+            let digest = owned
+                .filter(|entry| entry.artifact.verify(&path).is_ok())
+                .map(|_| skill.sha256);
+            (skill.name, digest)
+        })
+        .collect();
+    Ok((index.revision, entries))
+}
+
+pub(super) fn catalog_export(
+    root: &Path,
+    data: &store::Data,
+    name: &ProfileName,
+) -> Result<Package, Error> {
+    let (index, manifest) = load(root, data)?;
+    let skill = index
+        .skills
+        .iter()
+        .find(|skill| &skill.name == name)
+        .ok_or(Error::SkillNotFound)?;
+    let artifact = manifest
+        .entries
+        .iter()
+        .find(|entry| &entry.name == name && entry.profile.is_none())
+        .ok_or(Error::Drift)?;
+    let path = skills::store_path(root, name);
+    artifact.artifact.verify(&path)?;
+    let package = Package::read(&path)?;
+    if package.sha256 != skill.sha256 {
+        return Err(Error::Drift);
+    }
+    Ok(package)
+}
+
+pub(super) fn catalog_import_preflight(
+    root: &Path,
+    data: &store::Data,
+    name: &ProfileName,
+    digest: &str,
+) -> Result<(), Error> {
+    let (index, manifest) = load(root, data)?;
+    preflight(root, &index, &manifest)?;
+    if index
+        .skills
+        .iter()
+        .any(|skill| &skill.name == name && skill.sha256 != digest)
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+pub(super) fn catalog_import(
+    registry: &Registry,
+    name: &ProfileName,
+    package: Package,
+    deadline: Option<Instant>,
+) -> Result<(bool, u64), Error> {
+    let value = registry.skills_transaction(
+        SkillsAction::Add {
+            source: PathBuf::new(),
+            name: name.clone(),
+        },
+        None,
+        Some((package, deadline)),
+    )?;
+    Ok((
+        value["changed"] == true,
+        registry.revision().ok_or(Error::RecoveryRequired)?,
+    ))
 }
 fn render(
     root: &Path,
@@ -1301,6 +1434,7 @@ pub(super) fn profile_commit(
         manifest,
         steps,
         mcp.take(),
+        None,
     )?;
     Ok(true)
 }
@@ -1309,6 +1443,7 @@ pub(super) fn profile_commit(
 pub(super) mod tests {
     use super::*;
     use crate::registry::{Provider, Surface};
+    use std::io::Write;
     fn name(s: &str) -> ProfileName {
         ProfileName::parse_new(s).unwrap()
     }
@@ -1351,6 +1486,211 @@ pub(super) mod tests {
         };
         r.skills_with_homes(action, Some(&homes))
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage13_symlink_target_limit_is_checked_with_a_short_link_path() {
+        let (_temp, registry, _source) = fixture();
+        let profile = registry.add(name("codex-45"), Provider::Codex).unwrap();
+        let path = artifact_path(registry.root(), &name("example"), Some(profile.profile.id));
+        let long = "x".repeat(libc::PATH_MAX as usize);
+        let registry_path = registry.root().join("registry.json");
+        let before = fs::read(&registry_path).unwrap();
+        assert!(matches!(
+            skills::validate_link_destination(&path, Path::new(&long)),
+            Err(skills::Error::TooLarge | skills::Error::Io)
+        ));
+        skills::validate_link_destination(&path, Path::new("synthetic-target")).unwrap();
+        assert_eq!(fs::read(&registry_path).unwrap(), before);
+        assert!(!path.exists());
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(fs::read_dir(&profile.state_dir).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("~p")
+        }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stage13_windows_short_alias_collision_refuses_before_journal() {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let (_temp, registry, source) = fixture();
+        registry.add(name("codex-45"), Provider::Codex).unwrap();
+        let long_name = "Fixture Long Directory";
+        let sample = source.join(long_name);
+        drop(platform::create_directory(&sample).unwrap());
+        let path: Vec<_> = sample.as_os_str().encode_wide().chain([0]).collect();
+        let mut output = [0; 32768];
+        // SAFETY: the input is NUL-terminated and output has the supplied capacity.
+        let length =
+            unsafe { GetShortPathNameW(path.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+                as usize;
+        assert!((1..output.len()).contains(&length));
+        let short_path = PathBuf::from(String::from_utf16(&output[..length]).unwrap());
+        let short = short_path.file_name().unwrap().to_str().unwrap();
+        let generated_alias = !short.eq_ignore_ascii_case(long_name);
+        let mut files = vec![
+            ("SKILL.md".to_owned(), b"fixture".to_vec()),
+            (format!("{long_name}/note.txt"), Vec::new()),
+        ];
+        if generated_alias {
+            files.push((short.to_owned(), Vec::new()));
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut hash = Sha256::new();
+        for (path, bytes) in &files {
+            hash.update((path.len() as u64).to_be_bytes());
+            hash.update(path.as_bytes());
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+        let digest = format!("{:x}", hash.finalize());
+        let package = Package::from_catalog_frame(files, &digest);
+        package.validate().unwrap();
+        let entry = name("example");
+        let registry_path = registry.root().join("registry.json");
+        let before = fs::read(&registry_path).unwrap();
+        let result = catalog_import(&registry, &entry, package, None);
+        if generated_alias {
+            assert!(matches!(result, Err(Error::Drift)));
+            assert_eq!(fs::read(&registry_path).unwrap(), before);
+            assert!(!registry.root().join("shared").exists());
+        } else {
+            assert!(result.unwrap().0, "the volume leaves long names unaliased");
+        }
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(fs::read_dir(registry.root()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("~p")
+        }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stage13_windows_probe_accepts_a_valid_destination_near_the_path_limit() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let (temp, _registry, source) = fixture();
+        let path = temp.path().to_str().unwrap();
+        let base = Path::new(path.strip_prefix(r"\\?\").unwrap_or(path));
+        let parent = base.join("x".repeat(240 - base.as_os_str().encode_wide().count() - 1));
+        drop(platform::create_directory(&parent).unwrap());
+
+        Package::read(&source)
+            .unwrap()
+            .validate_copy_destination(&parent.join("s"))
+            .unwrap();
+        assert!(fs::read_dir(&parent).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn stage13_portable_package_exceeding_native_path_limit_refuses_before_journal() {
+        use sha2::{Digest, Sha256};
+
+        let (_temp, registry, _source) = fixture();
+        #[cfg(windows)]
+        // Use the ordinary drive spelling to exercise the Win32 path limit.
+        let registry = {
+            let root = registry.root().to_str().unwrap();
+            Registry::at(root.strip_prefix(r"\\?\").unwrap_or(root).into()).unwrap()
+        };
+        let entry = name("example");
+        registry
+            .add(name("codex-45"), super::super::Provider::Codex)
+            .unwrap();
+        let long = vec!["x".repeat(255); 16].join("/");
+        let files = vec![("SKILL.md".into(), b"fixture".to_vec()), (long, Vec::new())];
+        let mut hash = Sha256::new();
+        for (path, bytes) in &files {
+            hash.update((path.len() as u64).to_be_bytes());
+            hash.update(path.as_bytes());
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+        let sha256 = format!("{:x}", hash.finalize());
+        let frame = crate::remote::skill_frame::encode(
+            &entry,
+            &sha256,
+            files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::remote::skill_frame::decode(frame.as_slice(), &entry, &sha256).unwrap(),
+            files,
+        );
+        let registry_path = registry.root().join("registry.json");
+        let before = fs::read(&registry_path).unwrap();
+        assert!(matches!(
+            super::super::catalog::import_skills(&registry, &entry, &sha256, files, None),
+            Err(Error::TooLarge)
+        ));
+        assert_eq!(fs::read(&registry_path).unwrap(), before);
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(!registry.root().join(INDEX).exists());
+        assert!(!registry.root().join("shared").exists());
+    }
+
+    #[test]
+    fn stage13_skills_cancel_before_and_after_intent_publication() {
+        use super::super::catalog::CANCEL_AFTER_PUBLICATION;
+        use crate::remote::set_test_cancellation;
+
+        let (_temp, registry, source) = fixture();
+        let package = Package::read(&source).unwrap();
+        let entry = name("example");
+
+        set_test_cancellation(true);
+        let result = catalog_import(&registry, &entry, package.clone(), None);
+        set_test_cancellation(false);
+        assert!(matches!(result, Err(Error::CatalogCancelled)));
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(!registry.root().join(format!("{JOURNAL}.tmp")).exists());
+        assert!(!skills::store_path(registry.root(), &entry).exists());
+
+        CANCEL_AFTER_PUBLICATION.set(true);
+        let result = catalog_import(&registry, &entry, package, None);
+        let cancelled = crate::remote::cancellation_requested();
+        set_test_cancellation(false);
+        assert!(cancelled);
+        assert_eq!(result.unwrap(), (true, 1));
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(skills::store_path(registry.root(), &entry).is_dir());
+    }
+
+    #[test]
+    fn stage13_copy_deadlines_expired_preparation_never_publishes_intent() {
+        let (_temp, registry, source) = fixture();
+        let package = Package::read(&source).unwrap();
+        let entry = name("codex-45");
+        assert!(matches!(
+            catalog_import(&registry, &entry, package.clone(), Some(Instant::now())),
+            Err(Error::CatalogDeadline)
+        ));
+        assert!(!crate::share::pending(registry.root()));
+        assert!(!registry.root().join("registry.json").exists());
+        assert!(!skills::store_path(registry.root(), &entry).exists());
+        assert_eq!(
+            catalog_import(&registry, &entry, package, None).unwrap(),
+            (true, 1)
+        );
+        use super::super::{catalog, catalog_sharing::Kind};
+        assert!(matches!(
+            catalog::export(&registry, Kind::Skills, &entry, Some(Instant::now())),
+            Err(Error::CatalogDeadline)
+        ));
+        assert_eq!(registry.revision(), Some(1));
+    }
     #[test]
     #[should_panic(expected = "skills unit tests must inject private vendor homes")]
     fn stage06_unit_tests_forbid_ambient_vendor_home_access() {
@@ -1385,6 +1725,8 @@ pub(super) mod tests {
                 surfaces: Some(super::super::model::Surfaces::default()),
                 state: Some(ProfileState::Active),
                 deletion_transaction: None,
+                display_name: None,
+                launch_args: None,
             });
         }
         let index = Index {
@@ -1407,6 +1749,7 @@ pub(super) mod tests {
                 index,
                 Manifest::default(),
                 vec![],
+                None,
                 None,
             ),
             Err(Error::TooLarge)

@@ -96,13 +96,17 @@ fn enable_mcp(registry: &Registry) {
 
 #[test]
 fn stage04_delete_recovery_stage07_mcp_cleanup() {
-    use crate::share::mcp::cli::McpAction;
+    use crate::{
+        registry::{catalog, catalog_sharing::Kind},
+        share::mcp::cli::McpAction,
+    };
     use serde_json::{Value, json};
 
     for phase in [
         None,
         Some("delete mcp render"),
         Some("delete mcp manifest"),
+        Some("delete mcp catalog"),
         Some("delete mcp"),
         Some("delete registry"),
     ] {
@@ -111,6 +115,11 @@ fn stage04_delete_recovery_stage07_mcp_cleanup() {
         let profile = registry.add(label.clone(), Provider::Claude).unwrap();
         let keep = registry.add(name("codex-45"), Provider::Codex).unwrap();
         enable_mcp(&registry);
+        assert!(
+            catalog::share(&registry, Kind::Mcp, &name("files"), true)
+                .unwrap()
+                .0
+        );
         let root = registry.root();
         let catalog = root.join("mcp.json");
         let before: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
@@ -145,6 +154,8 @@ fn stage04_delete_recovery_stage07_mcp_cleanup() {
             after["servers"][0]["switches"],
             json!([{"profile_id":2,"enabled":true}])
         );
+        let (_, listing) = catalog::list(&registry, Kind::Mcp).unwrap();
+        assert_eq!(listing["entries"][0]["all_machines"], true);
         let matrix = registry.mcp(McpAction::Matrix).unwrap();
         assert_eq!(matrix["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(matrix["profiles"][0]["name"], "codex-45");
@@ -153,6 +164,66 @@ fn stage04_delete_recovery_stage07_mcp_cleanup() {
         assert_eq!(
             list["servers"][0]["switches"],
             json!([{"profile_id":"2","enabled":true}])
+        );
+    }
+}
+
+#[test]
+fn stage13_legacy_delete_journal_refuses_to_orphan_bound_mcp_opt_ins() {
+    use crate::registry::{
+        catalog,
+        catalog_sharing::{Kind, Sharing},
+    };
+    use serde_json::Value;
+
+    for phase in ["delete journal", "delete mcp catalog", "delete registry"] {
+        let (_temp, registry) = fixture();
+        let label = name("claude-work");
+        let entry = name("files");
+        registry.add(label.clone(), Provider::Claude).unwrap();
+        enable_mcp(&registry);
+        let root = registry.root();
+        let catalog_path = root.join("mcp.json");
+        let before_catalog: Value =
+            serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+        let revision = before_catalog["revision"].as_u64().unwrap();
+        assert!(
+            catalog::share(&registry, Kind::Mcp, &entry, true)
+                .unwrap()
+                .0
+        );
+        let sharing_path = root.join("catalog-sharing.json");
+        let sharing = fs::read(&sharing_path).unwrap();
+
+        interrupted(phase, || registry.delete_profile(label.clone(), false));
+        // The legacy writer recorded MCP cleanup without a sharing transition.
+        let journal_path = root.join(JOURNAL);
+        let mut journal: Value = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+        assert!(
+            journal["transaction"]["references"]["mcp"]
+                .as_object_mut()
+                .unwrap()
+                .remove("sharing")
+                .is_some()
+        );
+        let journal = serde_json::to_vec(&journal).unwrap();
+        fs::write(&journal_path, &journal).unwrap();
+        fs::write(&sharing_path, &sharing).unwrap();
+
+        let registry_path = root.join("registry.json");
+        let registry_before = fs::read(&registry_path).unwrap();
+        let catalog_before = fs::read(&catalog_path).unwrap();
+        assert!(matches!(
+            registry.delete_profile(label, true),
+            Err(Error::RecoveryRequired)
+        ));
+        assert_eq!(fs::read(&registry_path).unwrap(), registry_before);
+        assert_eq!(fs::read(&catalog_path).unwrap(), catalog_before);
+        assert_eq!(fs::read(&journal_path).unwrap(), journal);
+        assert!(
+            Sharing::load(root)
+                .unwrap()
+                .opted_in(Kind::Mcp, revision, &entry)
         );
     }
 }
@@ -588,6 +659,8 @@ fn legacy(registry: &Registry, version: u64) -> std::path::PathBuf {
             surfaces: None,
             state: None,
             deletion_transaction: None,
+            display_name: None,
+            launch_args: None,
         }],
         ..Default::default()
     };
@@ -603,6 +676,16 @@ fn stage04_migration_empty_only() {
     for version in [1, 2] {
         let (_temp, registry) = fixture();
         let home = legacy(&registry, version);
+        use crate::registry::extras::Edit;
+        let profile = name("codex-45");
+        let read = registry.profile_extras(&profile).unwrap();
+        assert_eq!(read["profile_id"], "2");
+        assert!(read["display_name"].is_null());
+        assert_eq!(read["launch_args"], serde_json::json!([]));
+        assert!(matches!(
+            registry.edit_profile_extras(&profile, Edit::DisplayName(Some("Work".into())), &[]),
+            Err(Error::RecoveryRequired)
+        ));
         let occupied = home.join("synthetic-sentinel");
         fs::write(&occupied, b"untouched").unwrap();
         assert!(matches!(registry.migrate_profiles(), Err(Error::Conflict)));

@@ -47,6 +47,17 @@ pub fn show(entry: &ProfileEntry) -> String {
         crate::registry::display::path(&entry.state_dir)
     )
 }
+pub fn show_with_extras(entry: &ProfileEntry) -> String {
+    let mut output = show(entry);
+    let profile = &entry.profile;
+    let label = profile
+        .display_name
+        .as_deref()
+        .unwrap_or(profile.name.as_str());
+    let args = serde_json::json!(profile.launch_args.as_deref().unwrap_or_default());
+    let _ = writeln!(output, "Display name: {label}\nLaunch arguments: {args}");
+    output
+}
 pub fn list(mut entries: Vec<ProfileEntry>) -> String {
     if entries.is_empty() {
         return "No profiles.\n".into();
@@ -208,6 +219,8 @@ mod tests {
                 surfaces: None,
                 state: None,
                 deletion_transaction: None,
+                display_name: None,
+                launch_args: None,
             },
             state_dir: "root/profiles/1".into(),
             status,

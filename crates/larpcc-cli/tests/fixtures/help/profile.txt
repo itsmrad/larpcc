@@ -3,18 +3,21 @@ Manage profile records (no login, no provider launch)
 Usage: larp cc profile [OPTIONS] <COMMAND>
 
 Commands:
-  plan-label  Set or clear a profile's usage plan label
-  surface     Enable or disable a profile surface (does not qualify native launch)
-  add         Register a profile and create its empty state directory
-  list        List profiles
-  show        Show one profile
-  rename      Rename a profile; its ID and state directory do not change
-  forget      Remove a profile from the registry; its state directory is kept
-  delete      Permanently delete a quiescent profile and its state directory
-  recover     Resume an interrupted profile deletion after closing its sessions
-  migrate     Migrate eligible legacy profile homes to the current layout
+  display-name  Set or clear a profile's display name
+  launch-args   Set or clear a profile's default launch arguments
+  plan-label    Set or clear a profile's usage plan label
+  surface       Enable or disable a profile surface (does not qualify native launch)
+  add           Register a profile and create its empty state directory
+  list          List profiles
+  show          Show one profile
+  rename        Rename a profile; its ID and state directory do not change
+  forget        Remove a profile from the registry; its state directory is kept
+  delete        Permanently delete a quiescent profile and its state directory
+  recover       Resume an interrupted profile deletion after closing its sessions
+  migrate       Migrate eligible legacy profile homes to the current layout
 
 Options:
       --json                                   Emit one local metadata JSON envelope
       --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
+      --host <NAME>                            Route a supported command to a configured SSH host
   -h, --help                                   Print help

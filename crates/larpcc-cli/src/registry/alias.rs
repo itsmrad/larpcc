@@ -285,6 +285,48 @@ fn ownership(root: &Path, dirs: &Directories, alias: &Alias) -> Result<Owned, Er
     )
 }
 
+pub(super) fn verify_v4_helpers(root: &Path, data: &store::Data) -> Result<(), Error> {
+    let dirs = Directories::open(root)?;
+    let bin = root.join("bin");
+    let mut expected = std::collections::HashSet::new();
+    if !data.aliases.is_empty() {
+        let current = Source::current(root)?;
+        for alias in &data.aliases {
+            let launcher = aliases::launcher_path(root, &alias.name);
+            let (receipt, digest) = Receipt::adjacent(&launcher, &alias.name)?;
+            if digest != unhex(&alias.receipt)?
+                || receipt.profile_id() != alias.profile_id
+                || receipt.surface() != alias.surface
+                || receipt.image_digest() != current.sha256
+            {
+                return Err(Error::UnverifiedProfileHelpers);
+            }
+            receipt.check_mapping(root, &digest)?;
+            expected.insert(launcher);
+            expected.insert(aliases::receipt_path(root, &alias.name));
+        }
+    }
+
+    // The bin directory is dedicated to Larp helpers. Unknown entries include
+    // capture hooks and partial installs whose compatibility we cannot establish.
+    match fs::read_dir(&bin) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry.map_err(|_| Error::UnverifiedProfileHelpers)?.path();
+                if !expected.remove(&path) {
+                    return Err(Error::UnverifiedProfileHelpers);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(Error::UnverifiedProfileHelpers),
+    }
+    if !expected.is_empty() || Directories::open(root)?.pin() != dirs.pin() {
+        return Err(Error::UnverifiedProfileHelpers);
+    }
+    Ok(())
+}
+
 fn remove_artifacts(root: &Path, pin: &DirectoryPin, removed: &[Removed]) -> Result<(), Error> {
     let dirs = verify_directories(root, pin)?;
     let proven = prepare_removal(root, &dirs, removed, true)?;
@@ -478,7 +520,7 @@ pub(super) fn alias_json(root: &Path, a: &Alias) -> Value {
         "path":super::display::path(&aliases::launcher_path(root,&a.name)),"state":state})
 }
 fn active(data: &store::Data) -> Result<(), Error> {
-    store::require_v3(data)?;
+    store::require_current_layout(data)?;
     if data
         .profiles
         .iter()
@@ -807,7 +849,7 @@ impl AliasPin {
         root: &Path,
         data: &store::Data,
     ) -> Result<Vec<CheckedObject>, Error> {
-        store::require_v3(data)?;
+        store::require_current_layout(data)?;
         let alias = data
             .aliases
             .iter()

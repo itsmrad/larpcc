@@ -7,7 +7,7 @@ import tarfile
 import tomllib
 
 package = Path(os.environ["CARGO_TARGET_DIR"]) / "package"
-name = "larpcc-cli-0.1.0"
+name = "larpcc-cli-0.1.1"
 with tarfile.open(package / f"{name}.crate") as archive:
     members = archive.getnames()
     assert not any(path.startswith(f"{name}/tests/") for path in members), members

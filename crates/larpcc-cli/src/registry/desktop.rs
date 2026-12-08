@@ -54,7 +54,7 @@ impl Registry {
     ) -> Result<(CheckedSnapshot, CheckedApp, AuthGuard), Error> {
         let (id, revision) = {
             let (data, _lock) = store::snapshot(self.root(), self.expected)?;
-            store::require_v3(&data)?;
+            store::require_current_layout(&data)?;
             let p = data
                 .profiles
                 .iter()
@@ -139,7 +139,7 @@ impl Registry {
         if snapshot.root.path != self.root() || data.revision != snapshot.revision {
             return Err(Error::AdmissionChanged);
         }
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if !data.profiles.iter().any(|p| {
             p.id == snapshot.profile_id
                 && p.provider == snapshot.provider
@@ -164,7 +164,7 @@ impl Registry {
         let _lock = store::lock(self.root(), Duration::from_secs(10))?;
         let mut data = store::load(self.root())?;
         store::precondition(&data, self.expected)?;
-        store::require_v3(&data)?;
+        store::require_current_layout(&data)?;
         if recorded_version
             .as_deref()
             .is_some_and(|v| super::parse_recorded_version(v).is_err())

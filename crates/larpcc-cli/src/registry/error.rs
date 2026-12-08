@@ -7,6 +7,9 @@ use std::{fmt, io, path::PathBuf};
 )]
 pub enum Error {
     UsagePlanLabel,
+    InvalidProfileExtras,
+    ProfileExtrasWrite(Box<Error>),
+    UnverifiedProfileHelpers,
     UsageUnsupported,
     StatuslineExists,
     StatuslineUnverifiable,
@@ -16,6 +19,9 @@ pub enum Error {
     UsageRemoteUnsupported,
     UsageConfirmation,
     Conflict,
+    HostNotFound,
+    CatalogDeadline,
+    CatalogCancelled,
     Drift,
     SkillNotFound,
     AliasNotFound,
@@ -115,6 +121,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LiveDisabled => f.write_str("LIVE usage is unavailable in this build"),
+            Self::ProfileExtrasWrite(error) => error.fmt(f),
+            Self::InvalidProfileExtras => f.write_str("provide a valid profile label or launch arguments, or use --clear"),
+            Self::UnverifiedProfileHelpers => f.write_str("installed alias launchers or usage capture hooks require verified compatibility with registry v4"),
             Self::UsagePlanLabel => f.write_str("provide a valid plan label or --clear"),
             Self::UsageUnsupported => f.write_str("only Claude supports statusLine capture"),
             Self::StatuslineExists => f.write_str("this profile already has its own statusLine"),
@@ -156,6 +165,9 @@ impl fmt::Display for Error {
                 f.write_str("cannot verify the loaded Larp image for alias creation")
             }
             Self::Conflict => f.write_str("registry revision or references conflict"),
+            Self::HostNotFound => f.write_str("SSH host was not found"),
+            Self::CatalogCancelled => f.write_str("catalog preparation was cancelled"),
+            Self::CatalogDeadline => f.write_str("catalog preparation exceeded its deadline"),
             Self::RecoveryRequired => {
                 f.write_str("explicit profile migration or recovery is required")
             }
@@ -236,7 +248,7 @@ impl fmt::Display for Error {
             }
             Self::NewerSchema { path, found } => write!(
                 f,
-                "registry {} uses schema version {found}; this Larp CC supports version 3",
+                "registry {} uses schema version {found}; this Larp CC supports version 4",
                 crate::registry::display::path(path)
             ),
             Self::NotFound { name } => write!(f, "no profile named {name}"),

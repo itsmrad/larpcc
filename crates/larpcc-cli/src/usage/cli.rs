@@ -109,6 +109,13 @@ impl PlanLabel {
 }
 
 impl ReadUsage {
+    pub(crate) fn remote_profile(&self) -> Result<Option<&ProfileName>, Error> {
+        if self.live {
+            return Err(Error::UsageRemoteUnsupported);
+        }
+        Ok(self.profile.as_ref())
+    }
+
     pub(crate) fn execute(
         self,
         registry: &Registry,

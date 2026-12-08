@@ -7,6 +7,7 @@ fn help_fixtures_and_missing_subcommands() {
     for (args, fixture) in [
         (vec![], "larp"),
         (vec!["cc"], "cc"),
+        (vec!["cc", "host"], "host"),
         (vec!["cc", "app"], "app"),
         (vec!["cc", "app", "bind"], "app-bind"),
         (vec!["cc", "app", "open"], "app-open"),
@@ -43,6 +44,8 @@ fn help_fixtures_and_missing_subcommands() {
         (vec!["cc", "profile", "add"], "add"),
         (vec!["cc", "profile", "list"], "list"),
         (vec!["cc", "profile", "show"], "show"),
+        (vec!["cc", "profile", "display-name"], "display-name"),
+        (vec!["cc", "profile", "launch-args"], "launch-args"),
         (vec!["cc", "profile", "rename"], "rename"),
         (vec!["cc", "profile", "forget"], "forget"),
     ] {
@@ -66,7 +69,7 @@ fn version_and_usage_errors_do_not_create_root() {
     let f = Fixture::new();
     let before = f.outside_snapshot();
     for flag in ["--version", "-V"] {
-        assert_eq!(stdout(&f.run(&[flag], 0)), "larp 0.1.0\n");
+        assert_eq!(stdout(&f.run(&[flag], 0)), "larp 0.1.1\n");
     }
     for args in [
         vec!["cc", "run"],
