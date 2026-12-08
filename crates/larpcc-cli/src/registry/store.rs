@@ -641,7 +641,8 @@ pub(super) fn mutate_checked(
         .map(|entry| (entry, data.revision, true))
 }
 pub(super) fn replace(from: &Path, to: &Path) -> Result<(), Error> {
-    replace_checked(from, to, || Ok(()))
+    let retries = if cfg!(windows) { 10 } else { 0 };
+    replace_retrying(to, retries, || Ok(()), || fs::rename(from, to))
 }
 
 pub(super) fn replace_checked(
@@ -650,7 +651,11 @@ pub(super) fn replace_checked(
     before_attempt: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let retries = if cfg!(windows) { 10 } else { 0 };
-    replace_retrying(to, retries, before_attempt, || fs::rename(from, to))
+    #[cfg(windows)]
+    let rename = crate::platform::journal_rename(from, to)?;
+    #[cfg(not(windows))]
+    let rename = || fs::rename(from, to);
+    replace_retrying(to, retries, before_attempt, rename)
 }
 
 fn replace_retrying(

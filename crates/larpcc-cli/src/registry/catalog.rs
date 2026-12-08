@@ -166,7 +166,7 @@ pub(crate) fn before_commit(deadline: Option<Instant>) -> Result<(), Error> {
 }
 
 pub(super) fn write_atomic(root: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
-    write_before_replace(root, name, bytes, || Ok(()))
+    write_before_replace(root, name, bytes, store::replace)
 }
 
 pub(super) fn publish_intent(
@@ -175,7 +175,9 @@ pub(super) fn publish_intent(
     bytes: &[u8],
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
-    write_before_replace(root, name, bytes, || before_commit(deadline))?;
+    write_before_replace(root, name, bytes, |from, to| {
+        store::replace_checked(from, to, || before_commit(deadline))
+    })?;
     #[cfg(test)]
     cancel_after_publication_if_set();
     Ok(())
@@ -185,7 +187,7 @@ fn write_before_replace(
     root: &Path,
     name: &str,
     bytes: &[u8],
-    before_replace: impl FnMut() -> Result<(), Error>,
+    replace: impl FnOnce(&Path, &Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let path = root.join(name);
     let tmp = root.join(format!("{name}.tmp"));
@@ -199,7 +201,7 @@ fn write_before_replace(
         .and_then(|_| file.sync_all())
         .map_err(|e| paths::io("write metadata", &tmp, e))?;
     drop(file);
-    match store::replace_checked(&tmp, &path, before_replace) {
+    match replace(&tmp, &path) {
         Err(error @ (Error::CatalogCancelled | Error::CatalogDeadline)) => {
             let _ = fs::remove_file(&tmp);
             return Err(error);

@@ -728,13 +728,9 @@ fn begin(
                 let destination = artifact_path(root, name, Some(*id));
                 #[cfg(unix)]
                 {
-                    skills::validate_native_path(&destination, ObjectKind::File)?;
-                    skills::store_path(root, name)
-                        .as_os_str()
-                        .as_encoded_bytes()
-                        .len()
-                        * 4
-                        + 512
+                    let target = skills::store_path(root, name);
+                    skills::validate_link_destination(&destination, &target)?;
+                    target.as_os_str().as_encoded_bytes().len() * 4 + 512
                 }
                 #[cfg(windows)]
                 {
@@ -1489,6 +1485,93 @@ pub(super) mod tests {
             default_home: Some(r.root().parent().unwrap().join("fake-home")),
         };
         r.skills_with_homes(action, Some(&homes))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage13_symlink_target_limit_is_checked_with_a_short_link_path() {
+        let (_temp, registry, _source) = fixture();
+        let profile = registry.add(name("codex-45"), Provider::Codex).unwrap();
+        let path = artifact_path(registry.root(), &name("example"), Some(profile.profile.id));
+        let long = "x".repeat(libc::PATH_MAX as usize);
+        let registry_path = registry.root().join("registry.json");
+        let before = fs::read(&registry_path).unwrap();
+        assert!(matches!(
+            skills::validate_link_destination(&path, Path::new(&long)),
+            Err(skills::Error::TooLarge | skills::Error::Io)
+        ));
+        skills::validate_link_destination(&path, Path::new("synthetic-target")).unwrap();
+        assert_eq!(fs::read(&registry_path).unwrap(), before);
+        assert!(!path.exists());
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(fs::read_dir(&profile.state_dir).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("~p")
+        }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stage13_windows_short_alias_collision_refuses_before_journal() {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let (_temp, registry, source) = fixture();
+        registry.add(name("codex-45"), Provider::Codex).unwrap();
+        let long_name = "Fixture Long Directory";
+        let sample = source.join(long_name);
+        drop(platform::create_directory(&sample).unwrap());
+        let path: Vec<_> = sample.as_os_str().encode_wide().chain([0]).collect();
+        let mut output = [0; 32768];
+        // SAFETY: the input is NUL-terminated and output has the supplied capacity.
+        let length =
+            unsafe { GetShortPathNameW(path.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+                as usize;
+        assert!((1..output.len()).contains(&length));
+        let short_path = PathBuf::from(String::from_utf16(&output[..length]).unwrap());
+        let short = short_path.file_name().unwrap().to_str().unwrap();
+        let generated_alias = !short.eq_ignore_ascii_case(long_name);
+        let mut files = vec![
+            ("SKILL.md".to_owned(), b"fixture".to_vec()),
+            (format!("{long_name}/note.txt"), Vec::new()),
+        ];
+        if generated_alias {
+            files.push((short.to_owned(), Vec::new()));
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut hash = Sha256::new();
+        for (path, bytes) in &files {
+            hash.update((path.len() as u64).to_be_bytes());
+            hash.update(path.as_bytes());
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+        let digest = format!("{:x}", hash.finalize());
+        let package = Package::from_catalog_frame(files, &digest);
+        package.validate().unwrap();
+        let entry = name("example");
+        let registry_path = registry.root().join("registry.json");
+        let before = fs::read(&registry_path).unwrap();
+        let result = catalog_import(&registry, &entry, package, None);
+        if generated_alias {
+            assert!(matches!(result, Err(Error::Drift)));
+            assert_eq!(fs::read(&registry_path).unwrap(), before);
+            assert!(!registry.root().join("shared").exists());
+        } else {
+            assert!(result.unwrap().0, "the volume leaves long names unaliased");
+        }
+        assert!(!registry.root().join(JOURNAL).exists());
+        assert!(fs::read_dir(registry.root()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("~p")
+        }));
     }
 
     #[test]

@@ -875,7 +875,58 @@ impl Package {
             }
             validate_native_path(&path.join(relative), kind)?;
         }
+        #[cfg(windows)]
+        self.probe_copy_names(path)?;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn probe_copy_names(&self, path: &Path) -> Result<()> {
+        let probe = DestinationProbe::new(path)?;
+        let mut created = Vec::new();
+        let result = (|| {
+            // Use exclusive creation in the same order as replay, including
+            // directories before files, to detect aliases across object kinds.
+            for (relative, kind) in self
+                .directories
+                .iter()
+                .map(|name| (name, ObjectKind::Directory))
+                .chain(
+                    self.files
+                        .iter()
+                        .map(|entry| (&entry.path, ObjectKind::File)),
+                )
+            {
+                let path = probe.path.join(relative);
+                match fs::symlink_metadata(&path) {
+                    Ok(_) => return Err(Error::Collision),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(io_error(error)),
+                }
+                let object = match kind {
+                    ObjectKind::Directory => platform::create_directory(&path),
+                    ObjectKind::File => platform::create_file(&path),
+                }
+                .map_err(|error| match error {
+                    crate::registry::Error::Io { source, .. }
+                        if source.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        Error::Collision
+                    }
+                    other => safety_error(other),
+                })?;
+                created.push((path, object.identity, kind));
+            }
+            Ok(())
+        })();
+        let mut cleanup = Ok(());
+        for (path, identity, kind) in created.into_iter().rev() {
+            if let Err(error) = platform::remove_skill_leaf(&path, &identity, kind) {
+                cleanup = Err(safety_error(error));
+            }
+        }
+        let removed = probe.remove();
+        result.and(cleanup).and(removed)
     }
 
     pub(crate) fn manifest_bound(&self) -> Result<usize> {
@@ -894,8 +945,80 @@ impl Package {
     }
 }
 
+// A fresh namespace on the destination filesystem, under the caller's held lock.
+struct DestinationProbe {
+    path: PathBuf,
+    directory: CheckedObject,
+    _ancestors: platform::AnchoredPath,
+}
+
+impl DestinationProbe {
+    fn new(destination: &Path) -> Result<Self> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let mut parent = destination.parent().ok_or(Error::Unsafe)?;
+        while platform::inspect(parent, ObjectKind::Directory)
+            .map_err(safety_error)?
+            .is_none()
+        {
+            parent = parent.parent().ok_or(Error::Unsafe)?;
+        }
+        let ancestors = ancestry(&parent.join("probe"))?;
+        for _ in 0..32 {
+            let suffix = NEXT
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(std::process::id());
+            let path = parent.join(format!("~p{:06x}", suffix & 0xff_ffff));
+            match platform::create_directory(&path) {
+                Ok(directory) => {
+                    return Ok(Self {
+                        path,
+                        directory,
+                        _ancestors: ancestors,
+                    });
+                }
+                Err(crate::registry::Error::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(safety_error(error)),
+            }
+        }
+        Err(Error::Collision)
+    }
+
+    fn remove(self) -> Result<()> {
+        let identity = self.directory.identity;
+        drop(self.directory.file);
+        #[cfg(windows)]
+        {
+            platform::remove_skill_leaf(&self.path, &identity, ObjectKind::Directory)
+                .map_err(safety_error)
+        }
+        #[cfg(unix)]
+        {
+            if checked(&self.path, ObjectKind::Directory)?.identity != identity {
+                return Err(Error::Drift);
+            }
+            fs::remove_dir(&self.path).map_err(io_error)
+        }
+    }
+}
+
 #[cfg(unix)]
-pub(crate) fn validate_native_path(path: &Path, _kind: ObjectKind) -> Result<()> {
+pub(crate) fn validate_link_destination(path: &Path, target: &Path) -> Result<()> {
+    validate_native_path(path, ObjectKind::File)?;
+    let probe = DestinationProbe::new(path)?;
+    let link = probe.path.join("link");
+    let result = match std::os::unix::fs::symlink(target, &link) {
+        Ok(()) => fs::remove_file(&link).map_err(io_error),
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Err(Error::TooLarge),
+        Err(error) => Err(io_error(error)),
+    };
+    let removed = probe.remove();
+    result.and(removed)
+}
+
+#[cfg(unix)]
+fn validate_native_path(path: &Path, _kind: ObjectKind) -> Result<()> {
     if path.as_os_str().as_encoded_bytes().len() >= libc::PATH_MAX as usize {
         return Err(Error::TooLarge);
     }
@@ -911,7 +1034,7 @@ fn native_name_limit(parent: &File) -> Result<usize> {
 }
 
 #[cfg(windows)]
-pub(crate) fn validate_native_path(path: &Path, kind: ObjectKind) -> Result<()> {
+fn validate_native_path(path: &Path, kind: ObjectKind) -> Result<()> {
     use std::{os::windows::ffi::OsStrExt, path::Prefix};
 
     // The checked Win32 calls receive the original spelling; this binary does
