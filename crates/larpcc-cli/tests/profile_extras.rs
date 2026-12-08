@@ -195,6 +195,52 @@ fn installed_helper_gate_checks_the_entire_root() {
     assert_eq!([&launcher, &receipt].map(|p| fs::read(p).unwrap()), helpers);
 }
 
+#[cfg(all(unix, feature = "synthetic-launch"))]
+#[test]
+fn intact_alias_from_a_different_image_requires_remove_and_add() {
+    use std::path::Path;
+
+    let f = Fixture::new();
+    f.profile(&["add", "claude-work", "--provider", "codex"], 0);
+    let add = &["cc", "alias", "add", "codex-45", "claude-work", "--json"];
+    // A different build installs its own intact executable and receipt.
+    let other = Path::new(env!("CARGO_BIN_EXE_larpcc-synthetic"));
+    let image = f.temp.path().join("other-image");
+    copy_executable(other, &image);
+    exec(
+        f.command_for(other, &["stage05-install", image.to_str().unwrap()]),
+        0,
+    );
+    let launcher = f.launcher("codex-45");
+    let receipt = f.alias_receipt("codex-45");
+    let before = registry(&f);
+    let helpers = [&launcher, &receipt].map(|path| fs::read(path).unwrap());
+    assert_eq!(
+        f.larp_json(&["cc", "alias", "list", "--json"], 0)["data"]["aliases"][0]["state"],
+        "ok"
+    );
+    assert_eq!(
+        extras(&f, &["display-name", "claude-work", "Work"], 1)["error"]["code"],
+        "recovery_required"
+    );
+    assert_eq!(registry(&f), before);
+    assert_eq!(
+        [&launcher, &receipt].map(|path| fs::read(path).unwrap()),
+        helpers
+    );
+
+    f.larp_json(&["cc", "alias", "remove", "codex-45", "--json"], 0);
+    f.larp_json(add, 0);
+    let helpers = [&launcher, &receipt].map(|path| fs::read(path).unwrap());
+    let applied = extras(&f, &["display-name", "claude-work", "Work"], 0);
+    assert_eq!(applied["revision"], "5");
+    assert_eq!(inspect(&f, "claude-work")["data"]["display_name"], "Work");
+    assert_eq!(
+        [&launcher, &receipt].map(|path| fs::read(path).unwrap()),
+        helpers
+    );
+}
+
 #[test]
 fn concurrent_edits_from_one_revision_commit_once() {
     let f = setup();
