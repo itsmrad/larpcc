@@ -926,7 +926,7 @@ impl Package {
             }
         }
         let removed = probe.remove();
-        result.and(cleanup).and(removed)
+        removed.and(cleanup).and(result)
     }
 
     pub(crate) fn manifest_bound(&self) -> Result<usize> {
@@ -964,6 +964,12 @@ impl DestinationProbe {
             parent = parent.parent().ok_or(Error::Unsafe)?;
         }
         let ancestors = ancestry(&parent.join("probe"))?;
+        // The scratch name can be longer than the actual destination name.
+        #[cfg(windows)]
+        let parent = {
+            let held = ancestors.ancestors.last().ok_or(Error::Unsafe)?;
+            platform::resolved(&held.file, parent).map_err(safety_error)?
+        };
         for _ in 0..32 {
             let suffix = NEXT
                 .fetch_add(1, Ordering::Relaxed)

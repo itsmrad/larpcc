@@ -553,7 +553,7 @@ pub fn create_directory(path: &Path) -> Result<CheckedObject, Error> {
     create(path, ObjectKind::Directory)
 }
 
-fn resolved(file: &File, path: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn resolved(file: &File, path: &Path) -> Result<PathBuf, Error> {
     let mut buf = vec![0u16; 32768];
     // SAFETY: live handle, bounded writable UTF-16 buffer.
     let n = unsafe {

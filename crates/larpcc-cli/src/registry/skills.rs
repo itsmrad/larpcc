@@ -1574,6 +1574,24 @@ pub(super) mod tests {
         }));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn stage13_windows_probe_accepts_a_valid_destination_near_the_path_limit() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let (temp, _registry, source) = fixture();
+        let path = temp.path().to_str().unwrap();
+        let base = Path::new(path.strip_prefix(r"\\?\").unwrap_or(path));
+        let parent = base.join("x".repeat(240 - base.as_os_str().encode_wide().count() - 1));
+        drop(platform::create_directory(&parent).unwrap());
+
+        Package::read(&source)
+            .unwrap()
+            .validate_copy_destination(&parent.join("s"))
+            .unwrap();
+        assert!(fs::read_dir(&parent).unwrap().next().is_none());
+    }
+
     #[test]
     fn stage13_portable_package_exceeding_native_path_limit_refuses_before_journal() {
         use sha2::{Digest, Sha256};
