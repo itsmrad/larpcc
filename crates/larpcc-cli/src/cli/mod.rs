@@ -325,6 +325,48 @@ enum ProviderAction {
         #[arg(long, help = "Replace an existing provider binding")]
         replace: bool,
     },
+    /// Install the provider's official CLI into Larp CC's data folder and bind it
+    Install {
+        #[arg(value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
+        provider: Provider,
+        /// Exact version (default: newest qualified, otherwise the vendor's stable version)
+        #[arg(long, value_name = "VERSION", conflicts_with = "list_versions")]
+        version: Option<String>,
+        /// List qualified, installed and (with --yes) published versions instead of installing
+        #[arg(long)]
+        list_versions: bool,
+        #[arg(
+            long,
+            help = "Replace an existing provider binding",
+            conflicts_with = "list_versions"
+        )]
+        replace: bool,
+        /// Allow the download from the vendor's official servers
+        #[arg(long)]
+        yes: bool,
+        /// Report progress on stderr (NDJSON events with --json)
+        #[arg(long)]
+        progress: bool,
+    },
+    /// Remove Larp CC-managed provider versions (never the bound one)
+    Uninstall {
+        #[arg(value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
+        provider: Provider,
+        /// Managed version to remove
+        #[arg(
+            long,
+            value_name = "VERSION",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
+        version: Option<String>,
+        /// Remove every managed version except the bound one
+        #[arg(long)]
+        all: bool,
+        /// Confirm the removal
+        #[arg(long)]
+        yes: bool,
+    },
     #[command(about = "List provider bindings")]
     List,
     #[command(about = "Print identity and SHA-256 of the bound executable (runs nothing)")]
@@ -673,6 +715,26 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
             crate::provider::detect::UNSUPPORTED_MESSAGE,
         );
     }
+    if let CcAction::Provider {
+        command: ProviderAction::Install { .. } | ProviderAction::Uninstall { .. },
+    } = &command
+    {
+        let name = json::command_name(&command);
+        if !crate::provider::managed::SUPPORTED {
+            return json_or_usage(
+                cli.json,
+                name,
+                "unsupported",
+                crate::provider::managed::UNSUPPORTED_MESSAGE,
+            );
+        }
+        if let CcAction::Provider {
+            command: ProviderAction::Uninstall { yes: false, .. },
+        } = &command
+        {
+            return json_or_usage(cli.json, name, "usage", "This operation requires --yes.");
+        }
+    }
     if matches!(
         &command,
         CcAction::Profile {
@@ -814,6 +876,46 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
                         .map(|e| e.human())
                 }
                 ProviderAction::List => r.expecting(expected).bindings().map(render::bindings),
+                ProviderAction::Install {
+                    provider,
+                    list_versions: true,
+                    yes,
+                    ..
+                } => crate::provider::managed::versions(&r.expecting(expected), provider, yes)
+                    .map(|data| crate::provider::managed::versions_human(&data)),
+                ProviderAction::Install {
+                    provider,
+                    version,
+                    replace,
+                    yes,
+                    progress,
+                    ..
+                } => {
+                    if yes {
+                        eprintln!("{}", crate::provider::managed::consent_text(provider));
+                    }
+                    crate::provider::managed::install(
+                        &r.expecting(expected),
+                        crate::provider::managed::InstallArgs {
+                            provider,
+                            version,
+                            replace,
+                            yes,
+                        },
+                        &crate::provider::managed::Progress {
+                            json: false,
+                            enabled: progress,
+                        },
+                    )
+                    .map(|o| crate::provider::managed::outcome_human(&o))
+                }
+                ProviderAction::Uninstall {
+                    provider, version, ..
+                } => crate::provider::managed::uninstall(
+                    &r.expecting(expected),
+                    crate::provider::managed::UninstallArgs { provider, version },
+                )
+                .map(|data| crate::provider::managed::uninstall_human(&data)),
                 ProviderAction::Bind {
                     provider,
                     executable,
@@ -1154,6 +1256,12 @@ pub(super) fn operational_error(error: Error) -> ExitCode {
     if matches!(
         error,
         Error::AlreadyBound { .. }
+            | Error::Install(
+                crate::provider::managed::InstallError::Consent
+                    | crate::provider::managed::InstallError::InvalidVersion
+                    | crate::provider::managed::InstallError::Platform
+                    | crate::provider::managed::InstallError::Tool(_)
+            )
             | Error::InvalidVersionLabel
             | Error::McpInvalid
             | Error::InvalidProfileExtras

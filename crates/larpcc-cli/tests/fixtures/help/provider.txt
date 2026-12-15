@@ -3,10 +3,12 @@ Manage native provider bindings
 Usage: larp cc provider [OPTIONS] <COMMAND>
 
 Commands:
-  detect    Find provider installations for onboarding
-  bind      Bind an absolute native executable
-  list      List provider bindings
-  evidence  Print identity and SHA-256 of the bound executable (runs nothing)
+  detect     Find provider installations for onboarding
+  bind       Bind an absolute native executable
+  install    Install the provider's official CLI into Larp CC's data folder and bind it
+  uninstall  Remove Larp CC-managed provider versions (never the bound one)
+  list       List provider bindings
+  evidence   Print identity and SHA-256 of the bound executable (runs nothing)
 
 Options:
       --json                                   Emit one local metadata JSON envelope

@@ -47,6 +47,7 @@ pub(super) fn json_or_usage(is_json: bool, command: &str, code: &str, message: &
 }
 pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) {
     match error {
+        Error::Install(e) => e.wire(),
         Error::InvalidProfileExtras => (
             "usage",
             "Provide a valid profile label or launch arguments, or use --clear.",
@@ -231,6 +232,19 @@ pub(super) fn command_name(action: &CcAction) -> &'static str {
         CcAction::Provider {
             command: ProviderAction::Detect { .. },
         } => "provider.detect",
+        CcAction::Provider {
+            command:
+                ProviderAction::Install {
+                    list_versions: true,
+                    ..
+                },
+        } => "provider.install.versions",
+        CcAction::Provider {
+            command: ProviderAction::Install { .. },
+        } => "provider.install",
+        CcAction::Provider {
+            command: ProviderAction::Uninstall { .. },
+        } => "provider.uninstall",
         CcAction::Doctor { .. } => "doctor",
         CcAction::Provider { .. } => "provider.bind",
         CcAction::Profile { command } => match command {
@@ -318,6 +332,9 @@ pub(super) fn execute_json(
         CcAction::Provider {command:ProviderAction::List} => r.metadata_json(command,None),
         CcAction::Provider {command:ProviderAction::Evidence {provider}} => crate::provider::evidence::collect(&r,provider).map(|e| e.json()),
         CcAction::Provider {command:ProviderAction::Detect {provider}} => crate::provider::detect::collect(&r,provider),
+        CcAction::Provider {command:ProviderAction::Install {provider,list_versions:true,yes,..}} => crate::provider::managed::versions(&r,provider,yes),
+        CcAction::Provider {command:ProviderAction::Install {provider,version,replace,yes,progress,..}} => crate::provider::managed::install(&r,crate::provider::managed::InstallArgs {provider,version,replace,yes},&crate::provider::managed::Progress {json:true,enabled:progress}).map(|o| crate::provider::managed::outcome_json(&o)),
+        CcAction::Provider {command:ProviderAction::Uninstall {provider,version,..}} => crate::provider::managed::uninstall(&r,crate::provider::managed::UninstallArgs {provider,version}),
         CcAction::Doctor {profile,detect_versions} => super::doctor::data(&r,profile.as_ref(),detect_versions),
         CcAction::Provider {command:ProviderAction::Bind {provider,executable,replace}} => r.bind(provider,executable,replace).map(|outcome| json!({"changed":outcome != crate::registry::BindOutcome::Unchanged,"profile_id":null,"name":null,"warnings":[]})),
         CcAction::Profile {command: action} => match action {

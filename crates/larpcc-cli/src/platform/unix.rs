@@ -475,7 +475,8 @@ fn executable_policy(
             .and_then(|r| r.contains(parent))
             .map_err(|e| io_error("inspect", root, e))?,
     };
-    if inside {
+    // Stage 27: only an exact `<root>/managed/<provider>/<version>/` folder, by identity.
+    if inside && !(ancestry == Ancestry::ProviderExecutable && managed_slot(root, parent)) {
         return Err(invalid("is inside the Larp CC data directory"));
     }
     let meta = fs::symlink_metadata(&resolved).map_err(|e| io_error("inspect", path, e))?;
@@ -523,6 +524,17 @@ fn executable_policy(
         return Err(invalid("is not the running Larp CC executable"));
     }
     Ok((resolved, identity(&opened)))
+}
+/// True when `dir` is a version folder two levels below `<root>/managed`, compared by identity.
+fn managed_slot(root: &Path, dir: &Path) -> bool {
+    let (Ok(managed), Ok(version)) = (DirId::open_dir(&root.join("managed")), DirId::open_dir(dir))
+    else {
+        return false;
+    };
+    version
+        .parent()
+        .and_then(|provider| provider.parent())
+        .is_ok_and(|top| top.id == managed.id)
 }
 // Search-only handles: walking needs only traversal, not read permission (a 0711 `/`).
 #[cfg(target_os = "macos")]

@@ -125,6 +125,10 @@ impl Registry {
             .find(|b| b.provider == provider)
             .map(|b| b.executable.clone()))
     }
+    /// Creates the data root (as the first registry lock does) before managed installs write into it.
+    pub(crate) fn prepare_root(&self) -> Result<(), Error> {
+        store::lock(self.root(), std::time::Duration::from_secs(10)).map(|_| ())
+    }
     pub fn bind(&self, p: Provider, exe: PathBuf, replace: bool) -> Result<BindOutcome, Error> {
         store::bind(self.root(), p, exe, replace, self.expected).map(|(outcome, revision)| {
             self.observed.set(Some(revision));
