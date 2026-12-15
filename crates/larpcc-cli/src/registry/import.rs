@@ -89,8 +89,11 @@ impl Request {
         if self.ids.iter().any(|id| !self.valid_id(id)) {
             return Some("An ID is invalid; use the IDs that --scan lists.");
         }
-        let projects: std::collections::BTreeSet<PathBuf> =
-            self.projects.iter().map(|p| p.components().collect()).collect();
+        let projects: std::collections::BTreeSet<PathBuf> = self
+            .projects
+            .iter()
+            .map(|p| p.components().collect())
+            .collect();
         if self.projects.len() > MAX_PROJECTS
             || projects.len() != self.projects.len()
             || self.projects.iter().any(|p| !p.is_absolute())
@@ -351,6 +354,7 @@ mod unix {
 
     /// Lists one skills directory. Dot and credential-shaped entries are
     /// skipped unopened; symlinks are reported, never followed.
+    #[allow(clippy::too_many_arguments)]
     fn scan_skills(
         id: &str,
         index: usize,
@@ -430,15 +434,17 @@ mod unix {
                     (None, Payload::None)
                 }
                 (Some(_), Ok(_)) if *budget == 0 => (Some("too_large"), Payload::None),
-                (Some(_), Ok(_)) => match pkg::source_directory(&path).and_then(|(object, _held)| {
-                    Package::source_within(&path, &object.identity, *budget)
-                }) {
-                    Ok(package) => {
-                        *budget = budget.saturating_sub(package.stats().1);
-                        (None, Payload::Skill(package))
+                (Some(_), Ok(_)) => {
+                    match pkg::source_directory(&path).and_then(|(object, _held)| {
+                        Package::source_within(&path, &object.identity, *budget)
+                    }) {
+                        Ok(package) => {
+                            *budget = budget.saturating_sub(package.stats().1);
+                            (None, Payload::Skill(package))
+                        }
+                        Err(error) => (Some(package_reason(error)), Payload::None),
                     }
-                    Err(error) => (Some(package_reason(error)), Payload::None),
-                },
+                }
             };
             found.push((raw, name, reason, payload));
         }
@@ -1368,8 +1374,8 @@ mod unix {
                 ids: vec![],
                 projects: vec![],
             };
-            let scan = run_with(&Registry::at(t.path().join("root")).unwrap(), &rescan, &env)
-                .unwrap();
+            let scan =
+                run_with(&Registry::at(t.path().join("root")).unwrap(), &rescan, &env).unwrap();
             let state = |id: &str| {
                 scan["items"]
                     .as_array()
