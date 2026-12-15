@@ -1,11 +1,13 @@
 //! Stage 24: locate each provider's own default home without reading it.
 //! Only the home path itself (and Claude's `~/.claude.json`) is ever passed to
 //! `stat`; nothing inside a home is opened, read, hashed or listed.
-use crate::registry::{Error, ExternalProfile, ProfileName, Provider, Registry};
+use crate::registry::{Error, ProfileName, Provider, Registry};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Only `present` is read on Windows; the rest feeds macOS/Linux detection.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct DefaultHome {
     pub provider: Provider,
     pub path: PathBuf,
@@ -74,8 +76,12 @@ pub(crate) fn default_name(provider: Provider) -> ProfileName {
     .expect("fixed default names are valid")
 }
 
-/// `provider.detect` rows, Claude before Codex.
-pub(crate) fn rows(externals: &[ExternalProfile], provider: Option<Provider>) -> Value {
+/// `provider.detect` rows, Claude before Codex. Detection is macOS/Linux only.
+#[cfg(unix)]
+pub(crate) fn rows(
+    externals: &[crate::registry::ExternalProfile],
+    provider: Option<Provider>,
+) -> Value {
     Value::Array(
         Provider::ALL
             .into_iter()
