@@ -536,14 +536,23 @@ Warnings are `not_qualified` (the version has no reviewed row) and
 `prerelease`. `changed` is false only when the copy was reused and the binding
 was unchanged.
 
-A different existing binding without `--replace` is `conflict` (exit 2). The
-verified copy is kept, so a later `--replace` binds it without downloading.
+A different existing binding without `--replace` is `conflict` (exit 2). It is
+returned before anything is downloaded. A release without a published digest
+is `unsupported` (exit 1), and so is an archive with no regular executable
+under the expected member name. A run cancelled by SIGINT, SIGTERM or SIGHUP
+before the bind prints no envelope: it cleans up and exits by the signal, and
+the binding is unchanged. A signal ignored by the parent (`nohup`) stays
+ignored. Once the bind starts it completes, and the run reports as usual.
 
 With `--progress`, stderr carries NDJSON events:
 
 - `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
 - `{"event":"download","received":"<n>","total":"<n>"|null}`
 
+The stream is bounded. A phase event is sent once per phase change. While a
+download runs, a download event is sent at most once per second, and only when
+`received` changed. One final download event follows a successful transfer. A
+failed or cancelled transfer sends no final event.
 Stdout stays exactly one envelope.
 
 **`provider install PROVIDER --list-versions [--yes] --json`** returns
@@ -557,7 +566,9 @@ Stdout stays exactly one envelope.
   `installed`. `path` is null unless the version is installed.
 
 Without `--yes`, nothing is contacted. The rows then come only from
-qualification data and installed copies.
+qualification data and installed copies. Listing writes nothing and takes no
+install lock, so it never returns `busy`. Installed copies are matched by size
+and modification time against their receipt.
 
 **`provider uninstall PROVIDER (--version V | --all) --yes --json`** returns
 `provider.uninstall`. The data is the mutation receipt plus `removed`
@@ -577,6 +588,55 @@ New error codes:
 
 These existing codes also apply: `usage` (an invalid version),
 `not_found` (a version or platform the vendor has not published),
-`too_large`, `busy` (another install of that provider is running) and `io`.
+`too_large`, `busy` (another install of that provider is running), `io`, and
+`unsupported`. For install, `unsupported` covers a release without a published
+digest, a release with no usable executable (for example a link member in the
+archive) and a missing system tool (`curl` or `tar`).
 For all three commands, `revision` is the registry revision that was observed,
 or null before a registry exists.
+
+## Unverified launch (stage 29, additive)
+
+Schema stays 1. See [Stage 29](../stages/29-unverified-launch.md).
+
+**`settings unverified-launch on --yes --json` / `settings unverified-launch off --json`**
+returns `settings.unverified-launch`. The data is the common mutation receipt
+(null `profile_id` and `name`) plus `unverified_launch`, the new value.
+`changed` is false when the value was already set. `on` without `--yes` is
+`usage` (exit 2). `--expected-revision` applies, and `--host` is refused.
+
+**`profile list --json`** data gains `unverified_launch: true` while the opt-in
+is on. It is absent while off, so older remote clients keep their exact shape;
+treat absent as false. The opt-in is Unix only.
+
+**`status NAME --json`** (`status.account`): `account` gains `unverified`
+(boolean). With the opt-in on and no qualification row, `state` is
+`signed_in`, `signed_out` or `unknown`, taken from the official status
+command's exit code only (0, 1, otherwise). In that case `email`, `plan` and
+`provider_version` are null and `unverified` is true. This is a third bounded
+exception next to stages 11 and 14. Output is captured under the stage 14
+bounds and dropped unread, and no account field is parsed from it.
+
+**`usage --json`**: LIVE rows gain `unverified` (boolean, optional; present on
+LIVE rows). With the opt-in on, `settings usage live on --acknowledge-risk`
+and `settings usage mode live` no longer return `live_disabled`.
+
+`run`, `login` and `logout` remain `json_native_io` with `--json`.
+
+**`shell-setup zsh --print --json` / `shell-setup zsh --apply --yes --json`**
+returns `shell-setup` with a null `revision`. The data has these fields:
+
+- `shell`: `"zsh"`;
+- `rc_path`: `$ZDOTDIR/.zshrc`, or `~/.zshrc` when `ZDOTDIR` is unset;
+- `block`: the exact three-line marked block;
+- `outcome`: `printed`, `applied` or `unchanged`;
+- `backup_path`: non-null only when `applied` changed an existing file.
+
+These errors apply:
+
+- `usage`: `--apply` without `--yes` (exit 2);
+- `unsafe_path`: an unsafe rc file, symlink target or directory, or a root
+  that cannot be quoted safely;
+- `conflict`: a different LarpCC block is present, or the file changed
+  during the update;
+- `unsupported`: Windows (exit 2).

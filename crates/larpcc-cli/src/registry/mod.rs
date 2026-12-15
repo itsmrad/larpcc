@@ -30,6 +30,11 @@ pub use model::{
 };
 use std::path::{Path, PathBuf};
 
+/// Holds the exclusive registry lock for its lifetime.
+pub(crate) struct RegistryGuard(
+    #[allow(dead_code, reason = "held for its lifetime")] store::RegistryLock,
+);
+
 fn open_remote_metadata(path: &Path) -> Result<Option<crate::platform::CheckedObject>, Error> {
     use crate::platform::{self, AcquisitionError, ObjectKind};
 
@@ -126,6 +131,24 @@ impl Registry {
             .find(|b| b.provider == provider)
             .map(|b| b.executable.clone()))
     }
+    /// One provider's binding read under the exclusive registry lock, which the caller
+    /// keeps (`RegistryGuard`) so no bind can change it until the guard drops.
+    pub(crate) fn binding_locked(
+        &self,
+        provider: Provider,
+    ) -> Result<(Option<PathBuf>, RegistryGuard), Error> {
+        let _ancestors = crate::platform::anchor(self.root())?.ancestors;
+        let lock = store::lock(self.root(), std::time::Duration::from_secs(10))?;
+        let data = store::load(self.root())?;
+        store::precondition(&data, self.expected)?;
+        self.observed.set(Some(data.revision));
+        let path = data
+            .bindings
+            .iter()
+            .find(|b| b.provider == provider)
+            .map(|b| b.executable.clone());
+        Ok((path, RegistryGuard(lock)))
+    }
     /// Creates the data root (as the first registry lock does) before managed installs write into it.
     pub(crate) fn prepare_root(&self) -> Result<(), Error> {
         store::lock(self.root(), std::time::Duration::from_secs(10)).map(|_| ())
@@ -140,12 +163,22 @@ impl Registry {
         &self,
         name: &ProfileName,
     ) -> Result<crate::launch::admission::AdmissionSnapshot, Error> {
-        self.admission_snapshot(name, |_| true)
+        self.admission_snapshot(name, |_, _| true)
+    }
+    /// Stage 29 opt-in from one read-only registry load; never creates the root.
+    pub(crate) fn unverified_launch(&self) -> Result<bool, Error> {
+        let _ancestors = crate::platform::anchor(self.root())?.ancestors;
+        Ok(store::load(self.root())?.unverified_launch)
+    }
+    pub(crate) fn set_unverified_launch(&self, on: bool) -> Result<bool, Error> {
+        let (changed, revision) = store::set_unverified_launch(self.root(), on, self.expected)?;
+        self.observed.set(Some(revision));
+        Ok(changed)
     }
     pub(crate) fn admission_snapshot(
         &self,
         name: &ProfileName,
-        candidate: impl Fn(Provider) -> bool,
+        candidate: impl Fn(Provider, bool) -> bool,
     ) -> Result<crate::launch::admission::AdmissionSnapshot, Error> {
         let _ancestors = crate::platform::anchor(self.root())?.ancestors;
         let mut held = store::fixed(self.root())?;
@@ -173,7 +206,7 @@ impl Registry {
                     .map_err(|_| Error::AdmissionChanged)?,
             );
         }
-        if !candidate(profile.provider) {
+        if !candidate(profile.provider, data.unverified_launch) {
             return Err(Error::QualificationPending);
         }
         store::require_current_layout(&data)?;
@@ -224,6 +257,7 @@ impl Registry {
             crate::provider::validate(profile.provider, &binding.executable, self.root())?;
         Ok(crate::launch::admission::AdmissionSnapshot {
             revision: data.revision,
+            unverified_launch: data.unverified_launch,
             homes,
             held,
             target: LaunchTarget {

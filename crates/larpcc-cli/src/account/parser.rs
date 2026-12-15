@@ -3,6 +3,18 @@ use super::Account;
 // A parser belongs to one reviewed row, never to a provider in general.
 pub(crate) type Parser = fn(Option<i32>, &[u8], &[u8]) -> Account;
 
+/// Stage 29 unverified status: the exit code alone decides; output is dropped unread.
+pub(crate) fn exit_code(code: Option<i32>, _stdout: &[u8], _stderr: &[u8]) -> Account {
+    match code {
+        Some(0) => Account::SignedIn {
+            email: None,
+            plan: None,
+        },
+        Some(1) => Account::SignedOut,
+        _ => Account::Unknown,
+    }
+}
+
 #[cfg(feature = "synthetic-launch")]
 pub(crate) fn invented(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Account {
     if !stderr.is_empty() {

@@ -18,6 +18,7 @@ pub enum Error {
     UsageInterval,
     UsageRemoteUnsupported,
     UsageConfirmation,
+    UnverifiedConfirmation,
     Conflict,
     ImportNotFound,
     ImportUnsupported,
@@ -160,6 +161,9 @@ impl fmt::Display for Error {
             }
             Self::UsageConfirmation => {
                 f.write_str("enabling LIVE usage requires --acknowledge-risk")
+            }
+            Self::UnverifiedConfirmation => {
+                f.write_str("turning on unverified launch requires --yes")
             }
             Self::InvalidVersionLabel => {
                 f.write_str("recorded version label is invalid or exceeds 128 bytes")

@@ -30,6 +30,10 @@ pub(super) struct Data {
     /// Adopted provider default homes (v5). Managed-profile code never iterates them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_profiles: Vec<super::model::ExternalProfile>,
+    /// Stage 29 opt-in (Unix): admit run, sign-in, status and LIVE usage without a
+    /// qualification row. Desktop admission is unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unverified_launch: bool,
 }
 impl Default for Data {
     fn default() -> Self {
@@ -43,6 +47,7 @@ impl Default for Data {
             desktop_bindings: Vec::new(),
             desktop_signature_cache: None,
             external_profiles: Vec::new(),
+            unverified_launch: false,
         }
     }
 }
@@ -380,6 +385,33 @@ pub(super) fn external(
     result?;
     outcome.revision = data.revision;
     Ok(Some(outcome))
+}
+/// Registry-only switch for the Stage 29 unverified-launch opt-in. Returns (changed, revision).
+pub(super) fn set_unverified_launch(
+    root: &Path,
+    on: bool,
+    expected: Option<u64>,
+) -> Result<(bool, u64), Error> {
+    let _ancestors = crate::platform::anchor(root)?.ancestors;
+    let _lock = lock(root, Duration::from_secs(10))?;
+    let _fixed = fixed(root)?;
+    let mut data = load(root)?;
+    precondition(&data, expected)?;
+    require_current_layout(&data)?;
+    if data.unverified_launch == on {
+        return Ok((false, data.revision));
+    }
+    data.unverified_launch = on;
+    data.revision = data.revision.checked_add(1).ok_or(Error::Exhausted)?;
+    let bytes = serialize(&data)?;
+    let mut applied = false;
+    let mut created = false;
+    let result = persist(root, &bytes, &mut applied, &mut created);
+    if result.is_err() && !applied && created {
+        let _ = fs::remove_file(root.join("registry.json.tmp"));
+    }
+    result?;
+    Ok((true, data.revision))
 }
 pub(super) type RegistryLock = (File, Vec<crate::platform::CheckedObject>);
 pub(super) fn snapshot(

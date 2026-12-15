@@ -7,5 +7,7 @@ pub struct LaunchPlan {
     pub argv: Vec<OsString>,
     pub cwd: Option<PathBuf>,
     pub env_delta: Vec<(OsString, OsString)>,
+    /// Inherited variables the child must not see (stage 29 ambient credentials).
+    pub env_remove: Vec<OsString>,
     pub identity: FileIdentity,
 }

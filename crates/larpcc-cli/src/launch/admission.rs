@@ -15,6 +15,90 @@ pub(crate) const ROUTING_NOTICE: &str = "Profiles select native state, not a ver
 pub(crate) const AUTH_NOTICE: &str = "Quiesce relevant sessions before authentication changes. Refresh and logout may affect grants and integrations.";
 pub(crate) const AUTH_HELP: &str = "Profiles select native state, not a verified account, model or endpoint. Native project, configuration and administrator policy still apply. Provider restrictions remain possible.\nQuiesce relevant sessions before authentication changes. Refresh and logout may affect grants and integrations.";
 pub(crate) const ROWS: &[ArtifactRow] = &[];
+pub(crate) const UNVERIFIED_NOTICE: &str =
+    "Isolation for this version is not verified yet (unverified launch is on).";
+/// Stage 29 review: provider credentials in the caller's environment would make every
+/// profile use one account, so unverified plans never pass them to the child.
+pub(crate) const fn ambient_credentials(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Claude => &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ],
+        Provider::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
+    }
+}
+/// Names only, never values. None when nothing was removed.
+pub(crate) fn credentials_notice(removed: &[OsString]) -> Option<String> {
+    (!removed.is_empty()).then(|| {
+        let names = removed
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Not passing {names} to this profile; profiles use their own sign-in.")
+    })
+}
+/// The opt-in is Unix-only until Windows launch is tested.
+fn unverified_enabled(registry: &Registry) -> bool {
+    cfg!(unix) && registry.unverified_launch().unwrap_or(false)
+}
+// Stage 29: built-in command vectors used only when no qualification row exists for the
+// operation and provider and the user turned unverified launch on. Confirmed against
+// the official CLI help (docs/stages/29-unverified-launch.md); every other check stays.
+const fn unverified(
+    provider: Provider,
+    operation: Operation,
+    argv: &'static [&'static str],
+) -> ArtifactRow {
+    ArtifactRow {
+        provider,
+        release: "unverified",
+        sha256: [0; 32],
+        install_kind: "unverified",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        operation,
+        interface: "unverified",
+        backend: "unverified",
+        policy_revision: 0,
+        argv,
+        run_arg_vectors: &[],
+        denied_env: &[],
+        paths: &[],
+        evidence: "docs/stages/29-unverified-launch.md",
+    }
+}
+// Usage vectors equal `usage_argv`, which admission still enforces for Usage.
+static UNVERIFIED_ROWS: [ArtifactRow; 10] = [
+    unverified(Provider::Claude, Operation::Run, &[]),
+    unverified(Provider::Claude, Operation::Login, &["auth", "login"]),
+    unverified(Provider::Claude, Operation::Status, &["auth", "status"]),
+    unverified(Provider::Claude, Operation::Logout, &["auth", "logout"]),
+    unverified(Provider::Codex, Operation::Run, &[]),
+    unverified(Provider::Codex, Operation::Login, &["login"]),
+    unverified(Provider::Codex, Operation::Status, &["login", "status"]),
+    unverified(Provider::Codex, Operation::Logout, &["logout"]),
+    unverified(Provider::Codex, Operation::Usage, &["app-server"]),
+    unverified(
+        Provider::Claude,
+        Operation::Usage,
+        &[
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    ),
+];
+fn unverified_row(provider: Provider, op: Operation) -> Option<&'static ArtifactRow> {
+    UNVERIFIED_ROWS
+        .iter()
+        .find(|r| r.provider == provider && r.operation == op)
+}
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +148,7 @@ pub(crate) struct NativePath {
 }
 pub(crate) struct AdmissionSnapshot {
     pub revision: u64,
+    pub unverified_launch: bool,
     pub target: LaunchTarget,
     pub homes: Vec<(ProfileId, FileIdentity)>,
     pub held: Vec<CheckedObject>,
@@ -81,6 +166,8 @@ pub(crate) struct Admitted<'a> {
     pub row: &'a ArtifactRow,
     pub artifact: CheckedArtifact,
     pub plan: LaunchPlan,
+    /// The row is a Stage 29 unverified plan, not a qualification row.
+    pub unverified: bool,
 }
 pub(crate) struct AuthGuard {
     file: File,
@@ -108,6 +195,11 @@ pub(crate) fn usage_rows() -> &'static [ArtifactRow] {
         return rows;
     }
     ROWS
+}
+
+/// LIVE usage is admissible: a reviewed Usage row, or the Stage 29 opt-in (Unix only).
+pub(crate) fn usage_admissible(unverified_launch: bool) -> bool {
+    usage_qualified() || (cfg!(unix) && unverified_launch)
 }
 
 pub(crate) fn usage_qualified() -> bool {
@@ -193,9 +285,13 @@ pub(crate) fn invoke(
     yes: bool,
     rows: &[ArtifactRow],
 ) -> Result<u32, Error> {
-    // This check precedes even root/environment discovery.
+    // Without a reviewed candidate, only a read-only opt-in check precedes refusal.
     if !rows.iter().any(|r| candidate(r, op)) {
-        return Err(Error::QualificationPending);
+        let registry = Registry::locate().map_err(|_| Error::QualificationPending)?;
+        if !unverified_enabled(&registry) {
+            return Err(Error::QualificationPending);
+        }
+        return invoke_with(registry, op, name, args, yes, rows);
     }
     invoke_with(Registry::locate()?, op, name, args, yes, rows)
 }
@@ -208,7 +304,7 @@ pub(crate) fn invoke_pinned(
     args: Vec<OsString>,
     rows: &[ArtifactRow],
 ) -> Result<u32, Error> {
-    if !rows.iter().any(|r| candidate(r, Operation::Run)) {
+    if !rows.iter().any(|r| candidate(r, Operation::Run)) && !unverified_enabled(&registry) {
         return Err(Error::QualificationPending);
     }
     invoke_with(registry, Operation::Run, name, Some(args), false, rows)
@@ -268,7 +364,10 @@ fn invoke_with(
     #[cfg(unix)]
     let admitted = {
         let mut admitted = admitted;
-        if admitted.row.operation == Operation::Run && admitted.row.provider == Provider::Claude {
+        if admitted.row.operation == Operation::Run
+            && admitted.row.provider == Provider::Claude
+            && !admitted.unverified
+        {
             crate::registry::usage::data::hook::attach_to_launch(&registry, &mut admitted)?;
         }
         admitted
@@ -294,15 +393,28 @@ fn admit_with_defaults<'a>(
     rows: &'a [ArtifactRow],
     env: &[OsString],
 ) -> Result<Admitted<'a>, Error> {
-    if !rows.iter().any(|r| candidate(r, op)) {
+    let reviewed = |p: Provider| rows.iter().any(|r| candidate(r, op) && r.provider == p);
+    if !rows.iter().any(|r| candidate(r, op)) && !unverified_enabled(registry) {
         return Err(Error::QualificationPending);
     }
-    let mut snapshot = registry.admission_snapshot(name, |p| {
-        rows.iter().any(|r| candidate(r, op) && r.provider == p)
+    // The opt-in is re-read from the same snapshot that admission revalidates.
+    let mut snapshot = registry.admission_snapshot(name, |p, unverified| {
+        reviewed(p) || (cfg!(unix) && unverified)
     })?;
     let t = &snapshot.target;
     let artifact = checked_artifact(&t.resolved_executable, registry.root())?;
-    let row = select_row(rows, op, t.profile.provider, artifact.sha256)?;
+    // Only a missing qualification row is replaced; a reviewed row still requires its digest.
+    let (row, unverified) = if reviewed(t.profile.provider) {
+        (
+            select_row(rows, op, t.profile.provider, artifact.sha256)?,
+            false,
+        )
+    } else {
+        let row = unverified_row(t.profile.provider, op)
+            .filter(|_| cfg!(unix) && snapshot.unverified_launch)
+            .ok_or(Error::QualificationPending)?;
+        (row, true)
+    };
     let variable = match t.profile.provider {
         Provider::Claude => "CLAUDE_CONFIG_DIR",
         Provider::Codex => "CODEX_HOME",
@@ -330,7 +442,17 @@ fn admit_with_defaults<'a>(
         label: "argument syntax",
     };
     let mut argv: Vec<_> = row.argv.iter().map(OsString::from).collect();
-    if op == Operation::Run && registry.alias_pin.is_none() {
+    if unverified && op == Operation::Run {
+        // Unverified run and alias dispatch forward every argument unchanged, never logged.
+        argv.extend(args.unwrap_or_else(|| {
+            t.profile
+                .launch_args
+                .iter()
+                .flatten()
+                .map(OsString::from)
+                .collect()
+        }));
+    } else if op == Operation::Run && registry.alias_pin.is_none() {
         let args = args.unwrap_or_else(|| {
             t.profile
                 .launch_args
@@ -369,6 +491,15 @@ fn admit_with_defaults<'a>(
         argv,
         cwd: None,
         env_delta: vec![(variable.into(), t.state_dir.as_os_str().into())],
+        env_remove: if unverified {
+            ambient_credentials(t.profile.provider)
+                .iter()
+                .map(OsString::from)
+                .filter(|name| env.contains(name))
+                .collect()
+        } else {
+            Vec::new()
+        },
         identity: artifact.identity.clone(),
     };
     snapshot.held.extend(native_held);
@@ -379,6 +510,7 @@ fn admit_with_defaults<'a>(
         row,
         artifact,
         plan,
+        unverified,
     })
 }
 fn env_equal(a: &[u8], b: &[u8]) -> bool {
@@ -625,6 +757,12 @@ pub(crate) fn revalidate_guard(root: &Path, id: ProfileId, guard: &AuthGuard) ->
 pub(crate) fn dispatch(a: Admitted<'_>, _guard: Option<AuthGuard>) -> Result<u32, Error> {
     // Admitted and AuthGuard own their path handles until the explicit drops after reap.
     eprintln!("{ROUTING_NOTICE}");
+    if a.unverified {
+        eprintln!("{UNVERIFIED_NOTICE}");
+    }
+    if let Some(notice) = credentials_notice(&a.plan.env_remove) {
+        eprintln!("{notice}");
+    }
     if a.row.operation != Operation::Run {
         eprintln!("{AUTH_NOTICE}");
     }
@@ -636,6 +774,7 @@ pub(crate) fn dispatch(a: Admitted<'_>, _guard: Option<AuthGuard>) -> Result<u32
                 &a.plan.argv0,
                 &a.plan.argv,
                 &a.plan.env_delta,
+                &a.plan.env_remove,
             );
         }
         let exit = platform::auth_spawn_wait(&a.plan)?;
@@ -700,6 +839,58 @@ mod tests {
             evidence: "fixture-only",
         };
         (temp, registry, row)
+    }
+    #[cfg(unix)]
+    #[test]
+    fn stage29_opt_in_change_mid_admission_and_reviewed_digest_mismatch() {
+        let (_temp, registry, row) = fixture();
+        fn run<'a>(
+            registry: &Registry,
+            rows: &'a [ArtifactRow],
+            env: &[OsString],
+        ) -> Result<Admitted<'a>, Error> {
+            let name: ProfileName = "work".parse().unwrap();
+            admit_with_defaults(registry, Operation::Run, &name, None, rows, env)
+        }
+        assert!(matches!(
+            run(&registry, &[], &[]),
+            Err(Error::QualificationPending)
+        ));
+        registry.set_unverified_launch(true).unwrap();
+        let env = [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "PATH",
+        ]
+        .map(OsString::from);
+        let admitted = run(&registry, &[], &env).unwrap();
+        assert!(admitted.unverified);
+        // Only this provider's credential names, in list order.
+        assert_eq!(
+            admitted.plan.env_remove,
+            ["OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"].map(OsString::from)
+        );
+        assert_eq!(
+            credentials_notice(&admitted.plan.env_remove).unwrap(),
+            "Not passing OPENAI_API_KEY, CODEX_ACCESS_TOKEN to this profile; profiles use their own sign-in."
+        );
+        registry.set_unverified_launch(false).unwrap();
+        assert!(matches!(
+            revalidate(&admitted),
+            Err(Error::AdmissionChanged)
+        ));
+        // A reviewed row still wins and still needs its digest, opt-in or not.
+        registry.set_unverified_launch(true).unwrap();
+        let mut mismatch = row.clone();
+        mismatch.sha256 = [7; 32];
+        assert!(matches!(
+            run(&registry, std::slice::from_ref(&mismatch), &env),
+            Err(Error::ArtifactInvalid)
+        ));
+        let reviewed = run(&registry, std::slice::from_ref(&row), &env).unwrap();
+        assert!(!reviewed.unverified);
+        assert!(reviewed.plan.env_remove.is_empty());
     }
     #[cfg(unix)]
     #[test]
