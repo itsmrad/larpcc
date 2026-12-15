@@ -17,5 +17,7 @@ Options:
           Required for the names claude and codex; never overwrites an existing file
       --host <NAME>
           Route a supported command to a configured SSH host
+      --replace
+          Atomically replace an existing alias of this name (any profile) or create it
   -h, --help
           Print help

@@ -197,6 +197,9 @@ enum AliasCommand {
         /// Required for the names claude and codex; never overwrites an existing file
         #[arg(long)]
         shadow: bool,
+        /// Atomically replace an existing alias of this name (any profile) or create it
+        #[arg(long)]
+        replace: bool,
     },
     /// List aliases
     List,
@@ -205,6 +208,19 @@ enum AliasCommand {
         /// Alias name
         name: ProfileName,
     },
+    /// Atomically rename an alias; it keeps its profile and surface
+    Rename {
+        /// Current alias name
+        old: ProfileName,
+        /// New alias name (same rules as add)
+        #[arg(value_parser = ProfileName::parse_new)]
+        new: ProfileName,
+        /// Required for the new names claude and codex; never overwrites an existing file
+        #[arg(long)]
+        shadow: bool,
+    },
+    /// Re-copy aliases left incompatible by a Larp update, one atomic step each
+    Refresh,
 }
 impl AliasCommand {
     fn command(&self) -> &'static str {
@@ -212,6 +228,8 @@ impl AliasCommand {
             Self::Add { .. } => "alias.add",
             Self::List => "alias.list",
             Self::Remove { .. } => "alias.remove",
+            Self::Rename { .. } => "alias.rename",
+            Self::Refresh => "alias.refresh",
         }
     }
     // Usage refusals precede every registry effect.
@@ -219,6 +237,11 @@ impl AliasCommand {
         match self {
             Self::Add {
                 name,
+                shadow: false,
+                ..
+            }
+            | Self::Rename {
+                new: name,
                 shadow: false,
                 ..
             } if crate::aliases::shadow_required(name) => {
@@ -234,6 +257,7 @@ impl AliasCommand {
                 profile,
                 desktop,
                 shadow,
+                replace,
             } => {
                 // An explicit shadow intends to precede a same-named command on PATH.
                 let search_path = if shadow {
@@ -250,10 +274,21 @@ impl AliasCommand {
                         crate::registry::Surface::Cli
                     },
                     search_path.as_deref(),
+                    replace,
                 )
             }
             Self::List => r.alias_list(),
             Self::Remove { name } => r.alias_remove(&name),
+            Self::Rename { old, new, shadow } => {
+                let search_path = if shadow {
+                    None
+                } else {
+                    std::env::var_os("PATH")
+                };
+                r.alias_rename(&old, new, search_path.as_deref())
+            }
+            // Names that need --shadow skip the PATH check, as they did when added.
+            Self::Refresh => r.alias_refresh(std::env::var_os("PATH").as_deref()),
         }
     }
 }
@@ -1045,12 +1080,12 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
             if let Some(message) = command.usage() {
                 return json_or_usage(false, command.command(), "usage", message);
             }
-            let add = matches!(command, AliasCommand::Add { .. });
+            let kind = command.command();
             return match Registry::locate().and_then(|r| {
                 let r = r.expecting(expected);
                 command
                     .execute(&r)
-                    .map(|data| render::alias(r.root(), add, &data))
+                    .map(|data| render::alias(r.root(), kind, &data))
             }) {
                 Ok(output) => write_output(
                     output.as_bytes(),

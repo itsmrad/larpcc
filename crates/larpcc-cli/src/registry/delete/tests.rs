@@ -43,6 +43,7 @@ fn references(base: &Path, registry: &Registry, label: &ProfileName) {
             label,
             super::super::Surface::Cli,
             None,
+            false,
             |root| Ok(crate::aliases::test_source(&executable, root)),
         )
         .unwrap();

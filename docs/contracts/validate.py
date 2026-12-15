@@ -165,8 +165,8 @@ def semantic(value):
                 assert data['warnings'] == []
             if command in {'profile.add', 'profile.rename', 'profile.forget',
                            'profile.delete', 'profile.recover', 'profile.surface',
-                           'alias.add', 'alias.remove', 'skills.enable', 'skills.disable',
-                           'profile.plan-label', 'settings.usage.claude-statusline'}:
+                           'alias.add', 'alias.remove', 'alias.rename', 'skills.enable',
+                           'skills.disable', 'profile.plan-label', 'settings.usage.claude-statusline'}:
                 assert data['profile_id'] is not None and data['name'] is not None
             if command in {'mcp.enable', 'mcp.disable', 'mcp.add', 'mcp.remove',
                            'skills.add', 'skills.remove'}:
@@ -412,6 +412,13 @@ for alias in ('-oProxyCommand=x', 'alias with space', 'bad*alias', 'alias\n'):
     invalid['data']['hosts'][1]['ssh']['alias'] = alias
     assert not matches(invalid, SCHEMA)
     negative_checks += 1
+refresh = next(x for x in fixtures if x['command'] == 'alias.refresh' and x['ok'])
+for mutate in (lambda d: d.pop('skipped'), lambda d: d['refreshed'].append('bad name'),
+               lambda d: d.update(profile_id='1'), lambda d: d.update(changed='true')):
+    invalid = copy.deepcopy(refresh)
+    mutate(invalid['data'])
+    assert not matches(invalid, SCHEMA)
+    negative_checks += 1
 for command in ('host.catalog.list', 'host.catalog.share', 'host.catalog.apply',
                 'host.catalog.copy', 'host.catalog.import'):
     invalid = copy.deepcopy(next(x for x in fixtures if x['command'] == command and x['ok']))
@@ -420,7 +427,7 @@ for command in ('host.catalog.list', 'host.catalog.share', 'host.catalog.apply',
     negative_checks += 1
 for command in ('profile.add', 'profile.rename', 'profile.forget',
                 'profile.delete', 'profile.recover', 'profile.surface',
-                'alias.add', 'alias.remove', 'skills.enable', 'skills.disable'):
+                'alias.add', 'alias.remove', 'alias.rename', 'skills.enable', 'skills.disable'):
     invalid = copy.deepcopy(next(x for x in fixtures if x['command'] == command and x['ok']))
     invalid['data']['profile_id'] = None
     invalid_mutations.append(invalid)

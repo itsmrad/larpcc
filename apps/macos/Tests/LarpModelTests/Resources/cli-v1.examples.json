@@ -871,6 +871,32 @@
   },
   {
     "schema": 1,
+    "command": "alias.rename",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": "2",
+      "name": "next",
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
+    "command": "alias.refresh",
+    "ok": true,
+    "revision": "9",
+    "data": {
+      "changed": true,
+      "refreshed": [
+        "next"
+      ],
+      "skipped": [],
+      "warnings": []
+    }
+  },
+  {
+    "schema": 1,
     "command": "alias.remove",
     "ok": true,
     "revision": "7",

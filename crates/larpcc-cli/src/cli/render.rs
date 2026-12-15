@@ -137,7 +137,7 @@ pub fn bindings(
     result
 }
 
-pub fn alias(root: &std::path::Path, add: bool, data: &serde_json::Value) -> String {
+pub fn alias(root: &std::path::Path, command: &str, data: &serde_json::Value) -> String {
     let bin = crate::registry::display::path(&root.join("bin"));
     if let Some(aliases) = data["aliases"].as_array() {
         if aliases.is_empty() {
@@ -157,10 +157,41 @@ pub fn alias(root: &std::path::Path, add: bool, data: &serde_json::Value) -> Str
         }
         return out;
     }
+    let names = |key: &str| {
+        data[key]
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    if command == "alias.refresh" {
+        let mut out = match names("refreshed") {
+            refreshed if refreshed.is_empty() => "No aliases needed a refresh.\n".to_owned(),
+            refreshed => format!("Refreshed aliases: {refreshed}.\n"),
+        };
+        let skipped = names("skipped");
+        if !skipped.is_empty() {
+            let _ = writeln!(
+                out,
+                "Not refreshed: {skipped}. Each needs a repair, or a command of the same name is now on PATH."
+            );
+        }
+        return out;
+    }
     let name = data["name"].as_str().unwrap_or_default();
     let id = data["profile_id"].as_str().unwrap_or_default();
-    if !add {
-        return format!("Removed alias {name} (profile id {id}).\n");
+    match command {
+        "alias.remove" => return format!("Removed alias {name} (profile id {id}).\n"),
+        "alias.rename" => return format!("Renamed alias to {name} (profile id {id}).\n"),
+        _ if data["changed"] == false => {
+            return format!("Alias {name} already launches profile id {id}.\n");
+        }
+        _ => {}
     }
     format!(
         "Added alias {name} for profile id {id} in {bin}.\nLarp CC does not edit PATH or shell files. To use it, add {bin} to PATH yourself; it only shadows a same-named command when it precedes that command in PATH.\n"

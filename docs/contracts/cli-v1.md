@@ -181,8 +181,11 @@ and provider mutations and all stage 04–09 metadata mutations use the common
 Profile add/rename/forget/delete/recover/surface receipts always carry the
 non-null affected ID and profile name (post-rename name for rename). Deletion
 and recovery retain these from the tombstone even after record removal.
-Alias add/remove and per-profile skills enable/disable receipts carry the
-non-null target profile ID; their `name` is the alias/skill name. MCP
+Alias add/remove/rename and per-profile skills enable/disable receipts carry the
+non-null target profile ID; their `name` is the alias/skill name (the new name
+for rename). Stage 29c: `alias add --replace` keeps the `alias.add` shape;
+`alias.refresh` returns `{changed, refreshed, skipped, warnings}`, where
+`refreshed` and `skipped` are alias names ([stage 29c](../stages/29c-alias-atomic.md)). MCP
 single-profile enable/disable carries its target ID and server name; `--all`
 uses null ID and server name. Global catalog mutations use null ID and the
 catalog entry name; all-profile sync/mode/provider/app-bind operations use null

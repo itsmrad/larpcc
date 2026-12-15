@@ -80,15 +80,24 @@ pub(crate) fn staged_paths(root: &Path, name: &ProfileName) -> [PathBuf; 2] {
 }
 
 /// Metadata only: never execute or read an existing command to test collision.
+/// `replacing` skips this alias's own final paths, including `<root>/bin` on PATH:
+/// the caller proves those files are the registered alias before replacing them.
 pub(crate) fn check_collision(
     root: &Path,
     name: &ProfileName,
     search_path: Option<&OsStr>,
+    replacing: bool,
 ) -> Result<(), Error> {
     let mut candidates = Vec::from(staged_paths(root, name));
-    candidates.extend([launcher_path(root, name), receipt_path(root, name)]);
+    if !replacing {
+        candidates.extend([launcher_path(root, name), receipt_path(root, name)]);
+    }
+    let bin = root.join("bin");
     if let Some(search_path) = search_path {
         for directory in std::env::split_paths(search_path) {
+            if replacing && same_path(&directory, &bin).unwrap_or(false) {
+                continue;
+            }
             #[cfg(not(windows))]
             candidates.push(directory.join(name.as_str()));
             #[cfg(windows)]
@@ -731,6 +740,39 @@ pub(crate) fn state(
         }
         _ => "incompatible",
     }
+}
+
+/// Stage 29c: `incompatible` only because the image at the recorded source path changed,
+/// and that path is `source`'s. The launcher and receipt are intact and current-ABI, so a
+/// refresh re-publishes the same mapping from `source` without re-pointing it elsewhere.
+pub(crate) fn stale_source(
+    root: &Path,
+    name: &ProfileName,
+    profile_id: ProfileId,
+    surface: Surface,
+    receipt_digest: &[u8; 32],
+    source: &Source,
+) -> bool {
+    if state(root, name, profile_id, surface, receipt_digest) != "incompatible" {
+        return false;
+    }
+    let Ok(dirs) = Directories::open(root) else {
+        return false;
+    };
+    let Ok(Some(mut object)) = dirs.read(&receipt_path(root, name)) else {
+        return false;
+    };
+    let Ok(bytes) = read_bounded(&mut object.file) else {
+        return false;
+    };
+    let Ok(r) = serde_json::from_slice::<Receipt>(&bytes) else {
+        return false;
+    };
+    digest(&bytes) == *receipt_digest
+        && r.version == 1
+        && r.abi == ABI
+        && r.source == source.path
+        && (Identity::from(&source.identity) != r.source_identity || source.sha256 != r.sha256)
 }
 
 pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {

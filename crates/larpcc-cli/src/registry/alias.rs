@@ -45,6 +45,15 @@ enum Step {
     Remove {
         aliases: Vec<Removed>,
     },
+    /// Stage 29c: replace `old` with a new alias named `name` (the same name for
+    /// `add --replace` and refresh, another name for rename) in one registry commit.
+    /// Before `staged` is recorded nothing is published and recovery rolls back. Once it
+    /// is recorded, recovery rolls forward, so the command is either the old alias or the new.
+    Replace {
+        name: ProfileName,
+        old: Removed,
+        staged: Option<Box<Staged>>,
+    },
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +132,10 @@ fn read_journal(root: &Path) -> Result<Option<Journal>, Error> {
             Step::Remove { aliases } => aliases
                 .iter()
                 .any(|r| ProfileName::parse_new(r.alias.name.as_str()).is_err()),
+            Step::Replace { name, old, .. } => {
+                ProfileName::parse_new(name.as_str()).is_err()
+                    || ProfileName::parse_new(old.alias.name.as_str()).is_err()
+            }
         }
     {
         return Err(Error::RecoveryRequired);
@@ -270,8 +283,297 @@ fn recover(root: &Path, current: &store::Data) -> Result<(), Error> {
             remove_artifacts(root, &j.directories, removed)?;
             store::persist(root, after.as_bytes(), &mut false, &mut false)?;
         }
+        Step::Replace { name, old, staged } => {
+            let [stage_launcher, stage_receipt] = aliases::staged_paths(root, name);
+            if committed {
+                let staged = staged.as_ref().ok_or(Error::RecoveryRequired)?;
+                let alias = current
+                    .aliases
+                    .iter()
+                    .find(|a| &a.name == name)
+                    .ok_or(Error::RecoveryRequired)?;
+                if ownership(root, &dirs, alias)? != staged.owned()
+                    || dirs.read(&stage_launcher)?.is_some()
+                    || dirs.read(&stage_receipt)?.is_some()
+                    || (&old.alias.name != name
+                        && (dirs
+                            .read(&aliases::launcher_path(root, &old.alias.name))?
+                            .is_some()
+                            || dirs
+                                .read(&aliases::receipt_path(root, &old.alias.name))?
+                                .is_some()))
+                {
+                    return Err(Error::AliasInvalid);
+                }
+                return finish(root);
+            }
+            if !current.aliases.contains(&old.alias) {
+                return Err(Error::RecoveryRequired);
+            }
+            match staged {
+                // Nothing was published and the old alias is untouched. Unrecorded
+                // staging files stay for manual recovery.
+                None => {
+                    if dirs.read(&stage_launcher)?.is_some() || dirs.read(&stage_receipt)?.is_some()
+                    {
+                        return Err(Error::AliasInvalid);
+                    }
+                }
+                Some(staged) => {
+                    let path = if staged.receipt.present(&dirs, &stage_receipt)? == Some(true) {
+                        stage_receipt
+                    } else {
+                        aliases::receipt_path(root, name)
+                    };
+                    let receipt = Receipt::staged(
+                        root,
+                        &dirs,
+                        &path,
+                        name,
+                        &staged.launcher,
+                        &staged.receipt,
+                    )?;
+                    if &old.alias.name != name && current.aliases.iter().any(|a| &a.name == name) {
+                        return Err(Error::RecoveryRequired);
+                    }
+                    let expected = replaced(
+                        current,
+                        &old.alias,
+                        staged.alias(name, receipt.profile_id(), receipt.surface()),
+                    )?;
+                    let after = j.after_registry.as_deref().ok_or(Error::RecoveryRequired)?;
+                    if store::serialize(&expected)? != after.as_bytes() {
+                        return Err(Error::RecoveryRequired);
+                    }
+                    roll_forward(root, &dirs, &j)?;
+                }
+            }
+        }
     }
     finish(root)
+}
+
+impl Staged {
+    fn owned(&self) -> Owned {
+        Owned {
+            launcher: Some(self.launcher.clone()),
+            receipt: Some(self.receipt.clone()),
+        }
+    }
+    fn alias(&self, name: &ProfileName, profile_id: ProfileId, surface: Surface) -> Alias {
+        Alias {
+            name: name.clone(),
+            profile_id,
+            surface,
+            receipt: hex(&self.receipt.digest),
+        }
+    }
+}
+
+/// `data` without `old` and with `new`, one revision later.
+fn replaced(data: &store::Data, old: &Alias, new: Alias) -> Result<store::Data, Error> {
+    let mut after = copy(data)?;
+    after.aliases.retain(|a| a != old);
+    after.aliases.push(new);
+    after.aliases.sort_by(|a, b| a.name.cmp(&b.name));
+    after.revision = after.revision.checked_add(1).ok_or(Error::Exhausted)?;
+    Ok(after)
+}
+
+/// Present and exactly `expected` (`true`), absent (`false`), or refused as drift.
+fn exact(dirs: &Directories, path: &Path, expected: &Artifact) -> Result<bool, Error> {
+    match expected.present(dirs, path)? {
+        Some(true) => Ok(true),
+        Some(false) => Err(Error::AliasInvalid),
+        None => Ok(false),
+    }
+}
+
+/// Finish a prepared replacement: delete the old alias's proven artifacts, publish the
+/// staged ones without replacement, prove the result, then commit the registry.
+/// Every path is classified before any entry is touched.
+fn roll_forward(root: &Path, dirs: &Directories, j: &Journal) -> Result<(), Error> {
+    let Step::Replace {
+        name,
+        old,
+        staged: Some(staged),
+    } = &j.step
+    else {
+        return Err(Error::RecoveryRequired);
+    };
+    let after = j.after_registry.as_deref().ok_or(Error::RecoveryRequired)?;
+    let same = &old.alias.name == name;
+    let [stage_launcher, stage_receipt] = aliases::staged_paths(root, name);
+    let kinds = [
+        (
+            aliases::launcher_path(root, &old.alias.name),
+            old.owned.launcher.as_ref(),
+            aliases::launcher_path(root, name),
+            stage_launcher,
+            &staged.launcher,
+        ),
+        (
+            aliases::receipt_path(root, &old.alias.name),
+            old.owned.receipt.as_ref(),
+            aliases::receipt_path(root, name),
+            stage_receipt,
+            &staged.receipt,
+        ),
+    ];
+    let mut plan = Vec::with_capacity(2);
+    for (old_path, old_artifact, final_path, stage_path, new) in &kinds {
+        let old_present = match old_artifact
+            .map(|a| a.present(dirs, old_path))
+            .transpose()?
+        {
+            Some(Some(true)) => true,
+            // In place, the final path may already hold the new artifact.
+            Some(Some(false)) if same => false,
+            Some(Some(false)) => return Err(Error::AliasInvalid),
+            Some(None) => false,
+            None if !same && dirs.read(old_path)?.is_some() => return Err(Error::AliasInvalid),
+            None => false,
+        };
+        let published = !(same && old_present) && exact(dirs, final_path, new)?;
+        let pending = exact(dirs, stage_path, new)?;
+        if published == pending {
+            return Err(Error::AliasInvalid);
+        }
+        plan.push((old_present, pending));
+    }
+    for ((old_path, old_artifact, ..), (old_present, _)) in kinds.iter().zip(&plan) {
+        if let (true, Some(artifact)) = (old_present, old_artifact) {
+            verify_directories(root, &j.directories)?;
+            if artifact.present(dirs, old_path)? != Some(true) {
+                return Err(Error::AliasInvalid);
+            }
+            dirs.remove(old_path, &artifact.identity)?;
+            fault("replaced_old")?;
+        }
+    }
+    dirs.sync()?;
+    for ((_, _, final_path, stage_path, new), (_, pending)) in kinds.iter().zip(&plan) {
+        if *pending {
+            verify_directories(root, &j.directories)?;
+            dirs.publish(stage_path, final_path, new)?;
+            fault("replaced_new")?;
+        }
+    }
+    dirs.sync()?;
+    verify_directories(root, &j.directories)?;
+    let parsed = store::parse(Path::new("registry.json"), after.as_bytes())?;
+    let alias = parsed
+        .aliases
+        .iter()
+        .find(|a| &a.name == name)
+        .ok_or(Error::RecoveryRequired)?;
+    if ownership(root, dirs, alias)? != staged.owned() {
+        return Err(Error::AliasInvalid);
+    }
+    store::persist(root, after.as_bytes(), &mut false, &mut false)
+}
+
+/// Stage complete launcher and receipt files at `name`'s exclusive pending paths.
+fn stage(
+    root: &Path,
+    dirs: &Directories,
+    name: &ProfileName,
+    profile_id: ProfileId,
+    surface: Surface,
+    source: &Source,
+) -> Result<Box<Staged>, Error> {
+    let [stage_launcher, stage_receipt] = aliases::staged_paths(root, name);
+    let launcher = dirs.create(&stage_launcher)?;
+    let launcher_identity = launcher.identity.clone();
+    fault("launcher")?;
+    aliases::fill_launcher(launcher, source)?;
+    let receipt = Receipt::for_launcher(
+        root,
+        dirs,
+        name.clone(),
+        profile_id,
+        surface,
+        source,
+        &launcher_identity,
+    )?
+    .encode()?;
+    let mut receipt_file = dirs.create(&stage_receipt)?;
+    receipt_file
+        .file
+        .write_all(&receipt)
+        .and_then(|()| receipt_file.file.sync_all())
+        .map_err(|_| Error::AliasInvalid)?;
+    let receipt_identity = receipt_file.identity;
+    drop(receipt_file.file);
+    dirs.sync()?;
+    Ok(Box::new(Staged {
+        launcher: Artifact {
+            identity: launcher_identity,
+            digest: source.sha256,
+        },
+        receipt: Artifact {
+            identity: receipt_identity,
+            digest: aliases::digest(&receipt),
+        },
+    }))
+}
+
+/// Journal-replace `old` with `name` -> `profile_id`/`surface` from `source`. Call under the
+/// registry write lock after the precondition, recovery and collision checks.
+fn replace_alias(
+    root: &Path,
+    data: &store::Data,
+    old: &Alias,
+    name: &ProfileName,
+    profile_id: ProfileId,
+    surface: Surface,
+    source: &Source,
+) -> Result<store::Data, Error> {
+    let dirs = Directories::open(root)?;
+    let owned = ownership(root, &dirs, old)?;
+    let mut j = Journal {
+        version: 2,
+        kind: KIND.into(),
+        before_registry: utf8(store::serialize(data)?)?,
+        after_registry: None,
+        directories: dirs.pin(),
+        step: Step::Replace {
+            name: name.clone(),
+            old: Removed {
+                alias: old.clone(),
+                owned,
+            },
+            staged: None,
+        },
+    };
+    write_journal(root, &j)?;
+    let result = (|| {
+        fault("journal")?;
+        let staged = stage(root, &dirs, name, profile_id, surface, source)?;
+        let after = replaced(data, old, staged.alias(name, profile_id, surface))?;
+        j.after_registry = Some(utf8(store::serialize(&after)?)?);
+        if let Step::Replace { staged: slot, .. } = &mut j.step {
+            *slot = Some(staged);
+        }
+        verify_directories(root, &j.directories)?;
+        write_journal(root, &j)?;
+        fault("prepared")?;
+        roll_forward(root, &dirs, &j)?;
+        fault("registry")?;
+        Ok(after)
+    })();
+    match result {
+        Ok(after) => {
+            finish(root)?;
+            Ok(after)
+        }
+        Err(error) => {
+            if !crashed() {
+                let _ = store::load_unchecked(root).and_then(|current| recover(root, &current));
+            }
+            Err(error)
+        }
+    }
 }
 
 fn ownership(root: &Path, dirs: &Directories, alias: &Alias) -> Result<Owned, Error> {
@@ -519,6 +821,26 @@ pub(super) fn alias_json(root: &Path, a: &Alias) -> Value {
     json!({"name":a.name,"profile_id":a.profile_id.to_string(),"surface":a.surface,
         "path":super::display::path(&aliases::launcher_path(root,&a.name)),"state":state})
 }
+fn unicode_root(root: &Path) -> Result<&str, Error> {
+    root.to_str().ok_or_else(|| Error::InvalidRoot {
+        path: root.into(),
+        reason: "alias receipts require a Unicode root path".into(),
+    })
+}
+/// The Larp image to copy, with a Unicode path, and the `bin` folder present.
+fn checked_source(
+    root: &Path,
+    source: impl FnOnce(&Path) -> Result<Source, Error>,
+) -> Result<Source, Error> {
+    let source = source(root)?;
+    if source.path.to_str().is_none() {
+        return Err(Error::NamespaceUnverified);
+    }
+    if paths::mkdir(&root.join("bin"))? {
+        paths::sync(root)?;
+    }
+    Ok(source)
+}
 fn active(data: &store::Data) -> Result<(), Error> {
     store::require_current_layout(data)?;
     if data
@@ -610,8 +932,16 @@ impl Registry {
         profile: &ProfileName,
         surface: Surface,
         search_path: Option<&OsStr>,
+        replace: bool,
     ) -> Result<Value, Error> {
-        self.alias_add_with(name, profile, surface, search_path, Source::current)
+        self.alias_add_with(
+            name,
+            profile,
+            surface,
+            search_path,
+            replace,
+            Source::current,
+        )
     }
 
     /// Lock, journal, exclusive artifacts, identity/hash validation, registry commit.
@@ -621,15 +951,11 @@ impl Registry {
         profile: &ProfileName,
         surface: Surface,
         search_path: Option<&OsStr>,
+        replace: bool,
         source: impl FnOnce(&Path) -> Result<Source, Error>,
     ) -> Result<Value, Error> {
         let root = self.root();
-        let encoding = || {
-            root.to_str().ok_or_else(|| Error::InvalidRoot {
-                path: root.into(),
-                reason: "alias receipts require a Unicode root path".into(),
-            })
-        };
+        let encoding = || unicode_root(root);
         if self.expected.is_none() {
             encoding()?;
         }
@@ -649,19 +975,28 @@ impl Registry {
                 name: profile.clone(),
             })?
             .id;
-        if ProfileName::parse_new(name.as_str()).is_err()
-            || data.aliases.iter().any(|a| a.name == name)
-        {
+        let existing = data.aliases.iter().find(|a| a.name == name).cloned();
+        if ProfileName::parse_new(name.as_str()).is_err() || (existing.is_some() && !replace) {
             return Err(Error::Conflict);
         }
-        aliases::check_collision(root, &name, search_path)?;
-        let source = source(root)?;
-        if source.path.to_str().is_none() {
-            return Err(Error::NamespaceUnverified);
+        let mutation = |changed: bool| json!({"changed":changed,"profile_id":profile_id.to_string(),"name":name,"warnings":[]});
+        // Replacing an intact alias with the same mapping changes nothing.
+        if let Some(old) = &existing
+            && old.profile_id == profile_id
+            && old.surface == surface
+            && unhex(&old.receipt).is_ok_and(|digest| {
+                aliases::state(root, &name, profile_id, surface, &digest) == "ok"
+            })
+        {
+            self.observed.set(Some(data.revision));
+            return Ok(mutation(false));
         }
-        let bin = root.join("bin");
-        if paths::mkdir(&bin)? {
-            paths::sync(root)?;
+        aliases::check_collision(root, &name, search_path, existing.is_some())?;
+        let source = checked_source(root, source)?;
+        if let Some(old) = &existing {
+            let after = replace_alias(root, &data, old, &name, profile_id, surface, &source)?;
+            self.observed.set(Some(after.revision));
+            return Ok(mutation(true));
         }
         let dirs = Directories::open(root)?;
         let mut j = Journal {
@@ -679,50 +1014,12 @@ impl Registry {
         let result = (|| {
             fault("journal")?;
             let [stage_launcher, stage_receipt] = aliases::staged_paths(root, &name);
-            let launcher = dirs.create(&stage_launcher)?;
-            let launcher_identity = launcher.identity.clone();
-            fault("launcher")?;
-            aliases::fill_launcher(launcher, &source)?;
-            let receipt = Receipt::for_launcher(
-                root,
-                &dirs,
-                name.clone(),
-                profile_id,
-                surface,
-                &source,
-                &launcher_identity,
-            )?
-            .encode()?;
-            let mut receipt_file = dirs.create(&stage_receipt)?;
-            receipt_file
-                .file
-                .write_all(&receipt)
-                .and_then(|()| receipt_file.file.sync_all())
-                .map_err(|_| Error::AliasInvalid)?;
-            let receipt_identity = receipt_file.identity;
-            drop(receipt_file.file);
-            dirs.sync()?;
+            let staged = stage(root, &dirs, &name, profile_id, surface, &source)?;
             let mut after = copy(&data)?;
-            let digest = aliases::digest(&receipt);
-            after.aliases.push(Alias {
-                name: name.clone(),
-                profile_id,
-                surface,
-                receipt: hex(&digest),
-            });
+            after.aliases.push(staged.alias(&name, profile_id, surface));
             after.aliases.sort_by(|a, b| a.name.cmp(&b.name));
             after.revision = after.revision.checked_add(1).ok_or(Error::Exhausted)?;
             let after_bytes = store::serialize(&after)?;
-            let staged = Box::new(Staged {
-                launcher: Artifact {
-                    identity: launcher_identity,
-                    digest: source.sha256,
-                },
-                receipt: Artifact {
-                    identity: receipt_identity,
-                    digest,
-                },
-            });
             j.after_registry = Some(utf8(after_bytes.clone())?);
             j.step = Step::Add {
                 name: name.clone(),
@@ -761,10 +1058,8 @@ impl Registry {
                     .iter()
                     .find(|a| a.name == name)
                     .ok_or(Error::AliasInvalid)?,
-            )? != (Owned {
-                launcher: Some(staged.launcher.clone()),
-                receipt: Some(staged.receipt.clone()),
-            }) {
+            )? != staged.owned()
+            {
                 return Err(Error::AliasInvalid);
             }
             store::persist(root, &after_bytes, &mut false, &mut false)?;
@@ -782,7 +1077,131 @@ impl Registry {
         };
         finish(root)?;
         self.observed.set(Some(revision));
-        Ok(json!({"changed":true,"profile_id":profile_id.to_string(),"name":name,"warnings":[]}))
+        Ok(mutation(true))
+    }
+
+    pub fn alias_rename(
+        &self,
+        old: &ProfileName,
+        new: ProfileName,
+        search_path: Option<&OsStr>,
+    ) -> Result<Value, Error> {
+        self.alias_rename_with(old, new, search_path, Source::current)
+    }
+
+    /// Stage 29c: one journaled replacement keeps the profile ID and surface under NEW.
+    pub(crate) fn alias_rename_with(
+        &self,
+        old: &ProfileName,
+        new: ProfileName,
+        search_path: Option<&OsStr>,
+        source: impl FnOnce(&Path) -> Result<Source, Error>,
+    ) -> Result<Value, Error> {
+        let root = self.root();
+        if self.expected.is_none() {
+            unicode_root(root)?;
+        }
+        let _ancestors = platform::anchor(root)?.ancestors;
+        let _lock = self.alias_mutation_lock(Error::AliasNotFound)?;
+        let _fixed = store::fixed(root)?;
+        let data = self.alias_resumed()?;
+        active(&data)?;
+        unicode_root(root)?;
+        let alias = data
+            .aliases
+            .iter()
+            .find(|a| &a.name == old)
+            .cloned()
+            .ok_or(Error::AliasNotFound)?;
+        if ProfileName::parse_new(new.as_str()).is_err()
+            || data.aliases.iter().any(|a| a.name == new)
+        {
+            return Err(Error::Conflict);
+        }
+        aliases::check_collision(root, &new, search_path, false)?;
+        let source = checked_source(root, source)?;
+        let after = replace_alias(
+            root,
+            &data,
+            &alias,
+            &new,
+            alias.profile_id,
+            alias.surface,
+            &source,
+        )?;
+        self.observed.set(Some(after.revision));
+        Ok(
+            json!({"changed":true,"profile_id":alias.profile_id.to_string(),"name":new,"warnings":[]}),
+        )
+    }
+
+    pub fn alias_refresh(&self, search_path: Option<&OsStr>) -> Result<Value, Error> {
+        self.alias_refresh_with(search_path, Source::current)
+    }
+
+    /// Stage 29c: re-publish, one journaled replacement each, every alias that is
+    /// `incompatible` only because the image at its recorded source path (the running Larp)
+    /// changed. Other incompatible aliases, and any name a command on PATH now claims
+    /// (unless it needs `--shadow`), are skipped and listed, never re-pointed or forced.
+    pub(crate) fn alias_refresh_with(
+        &self,
+        search_path: Option<&OsStr>,
+        source: impl FnOnce(&Path) -> Result<Source, Error>,
+    ) -> Result<Value, Error> {
+        let root = self.root();
+        let _ancestors = platform::anchor(root)?.ancestors;
+        let _lock = self.alias_mutation_lock(Error::RecoveryRequired)?;
+        let _fixed = store::fixed(root)?;
+        let mut data = self.alias_resumed()?;
+        let stale: Vec<_> = data
+            .aliases
+            .iter()
+            .filter(|a| {
+                unhex(&a.receipt).is_ok_and(|digest| {
+                    aliases::state(root, &a.name, a.profile_id, a.surface, &digest)
+                        == "incompatible"
+                })
+            })
+            .cloned()
+            .collect();
+        let (mut refreshed, mut skipped) = (vec![], vec![]);
+        if !stale.is_empty() {
+            active(&data)?;
+            unicode_root(root)?;
+            let source = checked_source(root, source)?;
+            for alias in stale {
+                let path = (!aliases::shadow_required(&alias.name))
+                    .then_some(search_path)
+                    .flatten();
+                if !aliases::stale_source(
+                    root,
+                    &alias.name,
+                    alias.profile_id,
+                    alias.surface,
+                    &unhex(&alias.receipt)?,
+                    &source,
+                ) || aliases::check_collision(root, &alias.name, path, true).is_err()
+                {
+                    skipped.push(alias.name);
+                    continue;
+                }
+                data = replace_alias(
+                    root,
+                    &data,
+                    &alias,
+                    &alias.name,
+                    alias.profile_id,
+                    alias.surface,
+                    &source,
+                )?;
+                refreshed.push(alias.name);
+            }
+        }
+        self.observed.set(Some(data.revision));
+        Ok(
+            json!({"changed":!refreshed.is_empty(),"refreshed":refreshed,
+            "skipped":skipped,"warnings":[]}),
+        )
     }
 
     pub fn alias_remove(&self, name: &ProfileName) -> Result<Value, Error> {
@@ -933,9 +1352,47 @@ mod tests {
             self.add_on(&self.r, alias, profile)
         }
         fn add_on(&self, r: &Registry, alias: &str, profile: &str) -> Result<Value, Error> {
-            r.alias_add_with(name(alias), &name(profile), Surface::Cli, None, |root| {
-                Ok(aliases::test_source(&self.source, root))
-            })
+            r.alias_add_with(
+                name(alias),
+                &name(profile),
+                Surface::Cli,
+                None,
+                false,
+                |root| Ok(aliases::test_source(&self.source, root)),
+            )
+        }
+        fn source(&self) -> impl FnOnce(&Path) -> Result<Source, Error> + '_ {
+            |root| Ok(aliases::test_source(&self.source, root))
+        }
+        fn replace(&self, alias: &str, profile: &str) -> Result<Value, Error> {
+            self.r.alias_add_with(
+                name(alias),
+                &name(profile),
+                Surface::Cli,
+                None,
+                true,
+                self.source(),
+            )
+        }
+        fn rename(&self, old: &str, new: &str) -> Result<Value, Error> {
+            self.r
+                .alias_rename_with(&name(old), name(new), None, self.source())
+        }
+        fn refresh(&self, search_path: Option<&OsStr>) -> Result<Value, Error> {
+            self.r.alias_refresh_with(search_path, self.source())
+        }
+        // A Larp update: new bytes at a new identity, published over the same path.
+        fn update_source(&self) {
+            let next = self.source.with_extension("next");
+            let mut bytes = fs::read(&self.source).unwrap();
+            bytes.extend_from_slice(b"update\n");
+            rewrite_new(&next, &bytes);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            fs::rename(&next, &self.source).unwrap();
         }
         fn launcher(&self, alias: &str) -> PathBuf {
             aliases::launcher_path(self.r.root(), &name(alias))
@@ -1017,6 +1474,195 @@ mod tests {
         assert!(!f.launcher("codex-45").exists() && !f.receipt("codex-45").exists());
         assert!(f.states().is_empty());
         f.r.forget(&name("claude-x")).unwrap();
+    }
+
+    #[test]
+    fn stage29c_replace_rename_and_refresh_keep_one_command() {
+        let f = fixture();
+        assert!(matches!(
+            f.replace("codex-45", "missing"),
+            Err(Error::NotFound { .. })
+        ));
+        // --replace creates a missing alias like add.
+        assert_eq!(
+            f.replace("codex-45", "claude-work").unwrap(),
+            json!({"changed":true,"profile_id":"1","name":"codex-45","warnings":[]})
+        );
+        assert_eq!(f.r.revision(), Some(3));
+        // The same intact mapping changes nothing.
+        assert_eq!(
+            f.replace("codex-45", "claude-work").unwrap(),
+            json!({"changed":false,"profile_id":"1","name":"codex-45","warnings":[]})
+        );
+        assert_eq!(f.r.revision(), Some(3));
+        let before = fs::read(f.receipt("codex-45")).unwrap();
+        assert_eq!(
+            f.replace("codex-45", "codex-45").unwrap(),
+            json!({"changed":true,"profile_id":"2","name":"codex-45","warnings":[]})
+        );
+        assert_eq!(f.r.revision(), Some(4));
+        assert_ne!(fs::read(f.receipt("codex-45")).unwrap(), before);
+        assert_eq!(f.states(), ["codex-45:ok"]);
+        assert_eq!(f.target("codex-45").unwrap(), name("codex-45"));
+        assert!(!f.pending());
+        // A missing launcher is repaired in place.
+        fs::remove_file(f.launcher("codex-45")).unwrap();
+        assert_eq!(f.states(), ["codex-45:missing"]);
+        f.replace("codex-45", "codex-45").unwrap();
+        assert_eq!(f.states(), ["codex-45:ok"]);
+        // Drift is never replaced.
+        let launcher = fs::read(f.launcher("codex-45")).unwrap();
+        rewrite(&f.launcher("codex-45"), b"changed");
+        assert!(matches!(
+            f.replace("codex-45", "claude-work"),
+            Err(Error::AliasInvalid)
+        ));
+        assert!(!f.pending());
+        rewrite(&f.launcher("codex-45"), &launcher);
+        assert_eq!(f.states(), ["codex-45:ok"]);
+
+        // Rename keeps the profile and surface under the new name only.
+        assert!(matches!(
+            f.rename("other", "next"),
+            Err(Error::AliasNotFound)
+        ));
+        f.add("taken", "claude-work").unwrap();
+        for new in ["taken", "codex-45"] {
+            assert!(matches!(f.rename("codex-45", new), Err(Error::Conflict)));
+        }
+        rewrite_new(&aliases::staged_paths(f.r.root(), &name("next"))[0], b"x");
+        assert!(matches!(f.rename("codex-45", "next"), Err(Error::Conflict)));
+        fs::remove_file(aliases::staged_paths(f.r.root(), &name("next"))[0].clone()).unwrap();
+        assert_eq!(
+            f.rename("codex-45", "next").unwrap(),
+            json!({"changed":true,"profile_id":"2","name":"next","warnings":[]})
+        );
+        assert!(!f.launcher("codex-45").exists() && !f.receipt("codex-45").exists());
+        assert_eq!(f.states(), ["next:ok", "taken:ok"]);
+        assert_eq!(f.target("next").unwrap(), name("codex-45"));
+
+        // Nothing to refresh while every alias is current.
+        assert_eq!(
+            f.refresh(None).unwrap(),
+            json!({"changed":false,"refreshed":[],"skipped":[],"warnings":[]})
+        );
+        let revision = f.r.revision();
+        f.update_source();
+        assert_eq!(f.states(), ["next:incompatible", "taken:incompatible"]);
+        assert!(f.target("next").is_err());
+        // A command of the same name now on PATH is never shadowed by a refresh.
+        let commands = f._temp.path().join("commands");
+        platform::create_directory(&commands).unwrap();
+        rewrite_new(&commands.join("taken"), b"unrelated");
+        let search = std::env::join_paths([&commands, &f.r.root().join("bin")]).unwrap();
+        assert_eq!(
+            f.refresh(Some(&search)).unwrap(),
+            json!({"changed":true,"refreshed":["next"],"skipped":["taken"],"warnings":[]})
+        );
+        assert_eq!(f.r.revision(), revision.map(|r| r + 1));
+        assert_eq!(f.states(), ["next:ok", "taken:incompatible"]);
+        assert_eq!(f.target("next").unwrap(), name("codex-45"));
+        assert_eq!(fs::read(commands.join("taken")).unwrap(), b"unrelated");
+        // Without that command, and with this alias's own bin on PATH, it refreshes.
+        let search = std::env::join_paths([&f.r.root().join("bin")]).unwrap();
+        assert_eq!(
+            f.refresh(Some(&search)).unwrap(),
+            json!({"changed":true,"refreshed":["taken"],"skipped":[],"warnings":[]})
+        );
+        assert_eq!(f.states(), ["next:ok", "taken:ok"]);
+        assert!(!f.pending());
+    }
+
+    #[test]
+    fn stage29c_refresh_never_repoints_another_source() {
+        let f = fixture();
+        f.add("codex-45", "claude-work").unwrap();
+        let other = f._temp.path().join("other-install");
+        platform::create_directory(&other).unwrap();
+        let copy = other.join(f.source.file_name().unwrap());
+        rewrite_new(&copy, &fs::read(&f.source).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        f.update_source();
+        let refreshed =
+            f.r.alias_refresh_with(None, |root| Ok(aliases::test_source(&copy, root)));
+        assert_eq!(
+            refreshed.unwrap(),
+            json!({"changed":false,"refreshed":[],"skipped":["codex-45"],"warnings":[]})
+        );
+        assert_eq!(f.states(), ["codex-45:incompatible"]);
+    }
+
+    #[test]
+    fn stage29c_interrupted_replace_rolls_back_before_prepared_and_forward_after() {
+        for rename in [false, true] {
+            for phase in [
+                "journal",
+                "prepared",
+                "replaced_old",
+                "replaced_new",
+                "registry",
+            ] {
+                let f = fixture();
+                f.add("codex-45", "claude-work").unwrap();
+                set_fault(Some(phase));
+                let result = if rename {
+                    f.rename("codex-45", "next")
+                } else {
+                    f.replace("codex-45", "codex-45")
+                };
+                set_fault(None);
+                assert!(result.is_err(), "{phase}");
+                assert!(f.pending(), "{phase}");
+                assert!(f.target("codex-45").is_err(), "{phase}");
+                let states = f.states();
+                assert!(!f.pending(), "{phase}");
+                let rolled_back = phase == "journal";
+                let (alias, profile) = match (rename, rolled_back) {
+                    (_, true) => ("codex-45", "claude-work"),
+                    (true, false) => ("next", "claude-work"),
+                    (false, false) => ("codex-45", "codex-45"),
+                };
+                assert_eq!(states, [format!("{alias}:ok")], "{phase}");
+                assert_eq!(f.target(alias).unwrap(), name(profile), "{phase}");
+                for path in aliases::staged_paths(f.r.root(), &name("codex-45"))
+                    .into_iter()
+                    .chain(aliases::staged_paths(f.r.root(), &name("next")))
+                {
+                    assert!(!path.exists(), "{phase}");
+                }
+                if rename && !rolled_back {
+                    assert!(!f.launcher("codex-45").exists() && !f.receipt("codex-45").exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stage29c_unrecorded_replacement_stage_stays_pending_with_the_old_alias() {
+        let f = fixture();
+        f.add("codex-45", "claude-work").unwrap();
+        set_fault(Some("launcher"));
+        assert!(f.replace("codex-45", "codex-45").is_err());
+        set_fault(None);
+        let [stage, _] = aliases::staged_paths(f.r.root(), &name("codex-45"));
+        assert!(matches!(f.r.alias_list(), Err(Error::AliasInvalid)));
+        assert!(stage.exists() && f.pending());
+        assert!(f.launcher("codex-45").exists() && f.receipt("codex-45").exists());
+        fs::remove_file(stage).unwrap();
+        assert_eq!(f.states(), ["codex-45:ok"]);
+        assert_eq!(f.target("codex-45").unwrap(), name("claude-work"));
+        // A changed staged file stops the roll-forward before anything else changes.
+        set_fault(Some("prepared"));
+        assert!(f.replace("codex-45", "codex-45").is_err());
+        set_fault(None);
+        let [_, stage_receipt] = aliases::staged_paths(f.r.root(), &name("codex-45"));
+        rewrite(&stage_receipt, b"{}");
+        assert!(matches!(f.r.alias_list(), Err(Error::AliasInvalid)));
+        assert!(f.pending() && f.launcher("codex-45").exists() && f.receipt("codex-45").exists());
     }
 
     #[test]

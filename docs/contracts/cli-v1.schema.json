@@ -2727,6 +2727,40 @@
         "unchanged"
       ],
       "additionalProperties": false
+    },
+    "alias_refresh": {
+      "description": "Stage 29c: aliases re-published because only the Larp image at their recorded source path changed, and incompatible aliases left as they are (another cause, or a same-named command now on PATH).",
+      "type": "object",
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "refreshed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "changed",
+        "refreshed",
+        "skipped",
+        "warnings"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -3756,6 +3790,78 @@
         },
         "data": {
           "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "alias.rename"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "alias.refresh"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/alias_refresh"
         }
       },
       "required": [
@@ -5371,6 +5477,8 @@
             "provider.bind",
             "alias.add",
             "alias.remove",
+            "alias.rename",
+            "alias.refresh",
             "skills.add",
             "skills.remove",
             "skills.enable",

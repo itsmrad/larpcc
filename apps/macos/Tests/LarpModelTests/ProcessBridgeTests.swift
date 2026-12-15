@@ -15,7 +15,9 @@ final class ProcessBridgeTests: XCTestCase {
                                                  "provider.evidence", "profile.show.extras", "profile.display-name", "profile.launch-args",
                                                  "provider.uninstall",
                                                  // Stage 29 shapes, decoded by the stage 29 app (#81).
-                                                 "settings.unverified-launch", "shell-setup"]
+                                                 "settings.unverified-launch", "shell-setup",
+                                                 // Stage 29c refresh receipt, decoded once the app runs it.
+                                                 "alias.refresh"]
         var checkedProspective: Set<String> = []
         for (index, e) in try Self.examples().enumerated() {
             if e["ok"] as? Bool == true, let command = e["command"] as? String,
