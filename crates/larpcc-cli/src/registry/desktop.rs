@@ -107,9 +107,11 @@ impl Registry {
             })?;
         let provider = p.provider;
         let recorded_version = b.recorded_version.clone();
-        let (app, cache) = validate(provider, &b.path, data.desktop_signature_cache.as_ref())?;
-        if cache != data.desktop_signature_cache {
-            data.desktop_signature_cache = cache;
+        let path = b.path.clone();
+        let slot = data.signature_cache(provider);
+        let (app, cache) = validate(provider, &path, slot.as_ref())?;
+        if cache != *slot {
+            *slot = cache;
             let bytes = store::serialize(&data)?;
             app.recheck()?;
             store::persist(self.root(), &bytes, &mut false, &mut false)?;
@@ -190,14 +192,14 @@ impl Registry {
             .iter()
             .position(|b| b.provider == provider);
         if !binding_changed(old.map(|i| &data.desktop_bindings[i]), &binding, replace)? {
-            data.desktop_signature_cache = cache;
+            *data.signature_cache(provider) = cache;
             let bytes = store::serialize(&data)?;
             checked.recheck()?;
             store::persist(self.root(), &bytes, &mut false, &mut false)?;
             self.observed.set(Some(data.revision));
             return Ok(false);
         }
-        data.desktop_signature_cache = cache;
+        *data.signature_cache(provider) = cache;
         if let Some(i) = old {
             data.desktop_bindings[i] = binding;
         } else {

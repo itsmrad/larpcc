@@ -20,27 +20,34 @@ pub(crate) struct StatusRow {
 // No native status build has passed qualification.
 pub(crate) const ROWS: &[StatusRow] = &[];
 const DEADLINE: Duration = Duration::from_secs(10);
-// Stage 29: the unverified status plan reads only the official command's exit code.
-// Its artifact is never matched; admission supplies the unverified command vector.
+// Stage 29: the unverified status plans. The exit code decides the state; Claude's
+// default JSON output adds only allowlisted email and plan fields. The artifact is
+// never matched; admission supplies the unverified command vector.
+const UNVERIFIED_ARTIFACT: ArtifactRow = ArtifactRow {
+    provider: crate::registry::Provider::Codex,
+    release: "unverified",
+    sha256: [0; 32],
+    install_kind: "unverified",
+    os: "",
+    arch: "",
+    operation: Operation::Status,
+    interface: "unverified",
+    backend: "unverified",
+    policy_revision: 0,
+    argv: &[],
+    run_arg_vectors: &[],
+    denied_env: &[],
+    paths: &[],
+    evidence: "docs/stages/29-unverified-launch.md",
+};
 static UNVERIFIED_STATUS: StatusRow = StatusRow {
-    artifact: ArtifactRow {
-        provider: crate::registry::Provider::Codex,
-        release: "unverified",
-        sha256: [0; 32],
-        install_kind: "unverified",
-        os: "",
-        arch: "",
-        operation: Operation::Status,
-        interface: "unverified",
-        backend: "unverified",
-        policy_revision: 0,
-        argv: &[],
-        run_arg_vectors: &[],
-        denied_env: &[],
-        paths: &[],
-        evidence: "docs/stages/29-unverified-launch.md",
-    },
+    artifact: UNVERIFIED_ARTIFACT,
     parser: parser::exit_code,
+    deadline: DEADLINE,
+};
+static UNVERIFIED_CLAUDE_STATUS: StatusRow = StatusRow {
+    artifact: UNVERIFIED_ARTIFACT,
+    parser: parser::claude_auth_status,
     deadline: DEADLINE,
 };
 
@@ -122,9 +129,14 @@ impl Summary {
             .unwrap_or_default();
         let provider = profile["provider"].as_str().unwrap_or_default();
         let version = self.version.unwrap_or("version unknown");
+        // Unverified account text stays in the JSON field only.
+        let account = match &self.account {
+            Account::SignedIn { .. } if self.unverified => "Signed in".to_owned(),
+            account => account.human(),
+        };
         format!(
             "{name} ({provider} {version})\n{}\n{}",
-            self.account.human(),
+            account,
             graph::status_graph(self.usage.as_ref(), self.read_clock),
         )
     }
@@ -197,7 +209,11 @@ fn prepare<'a>(
             Err(error) => return Err(error),
         };
     if admitted.unverified {
-        return Ok(Prepared::Observe(Box::new(admitted), &UNVERIFIED_STATUS));
+        let row = match admitted.snapshot.target.profile.provider {
+            crate::registry::Provider::Claude => &UNVERIFIED_CLAUDE_STATUS,
+            crate::registry::Provider::Codex => &UNVERIFIED_STATUS,
+        };
+        return Ok(Prepared::Observe(Box::new(admitted), row));
     }
     let mut matching = rows.iter().filter(|row| {
         row.artifact.operation == admitted.row.operation
@@ -232,7 +248,23 @@ pub(crate) fn status(
             let usage = registry.local_usage_row(profile, read_clock).ok().flatten();
             Ok((prepared, usage, profile.display_name.clone()))
         })?;
-    finish(metadata, display_name, prepared, json, usage, read_clock)
+    let mut summary = finish(metadata, display_name, prepared, json, usage, read_clock)?;
+    // Stage 29 (user request): `codex login status` reports no account, so a signed-in
+    // unverified Codex profile asks the official app-server for its email and plan.
+    // JSON only; the values never reach human output or logs.
+    #[cfg(unix)]
+    if json
+        && summary.unverified
+        && summary.metadata["profile"]["provider"] == "codex"
+        && let Account::SignedIn { email, plan } = &mut summary.account
+        && let Some(id) = summary.metadata["profile"]["id"].as_str()
+        && let Some((found_email, found_plan)) =
+            crate::registry::usage::data::live_client::codex_account(registry, name, id)
+    {
+        *email = found_email.as_deref().and_then(parser::email);
+        *plan = found_plan.and_then(parser::plan);
+    }
+    Ok(summary)
 }
 
 fn finish(

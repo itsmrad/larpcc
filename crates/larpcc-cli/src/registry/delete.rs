@@ -542,7 +542,7 @@ fn quiet(root: &Path, data: &store::Data, profile: &Profile, partial: bool) -> R
         let (app, _) = desktop::validate_binding(
             profile.provider,
             &application.path,
-            data.desktop_signature_cache.as_ref(),
+            data.cached_signature(profile.provider),
             false,
         )
         .map_err(|_| Error::AuthBusy)?;

@@ -114,8 +114,8 @@ authorizes local dispatch of strictly verified ChatGPT.app on macOS following
 the D34 attribution re-test, with a fixed warning for untested/unknown versions.
 Unsupported platforms remain `qualification_pending`. Claude.app (stage 29b)
 opens through the same path only while unverified launch is on, otherwise
-`qualification_pending`; its receipt has `unverified: true` (the field is
-optional and false for ChatGPT.app). CLI native rows remain empty and `qualified:false`;
+`qualification_pending`; its receipt has `unverified: true`. The field is
+present (true) only for Claude.app; the ChatGPT.app receipt is unchanged. CLI native rows remain empty and `qualified:false`;
 local desktop dispatch does not qualify accounts or storage isolation.
 CORE resolves one coherent v3 profile/provider/cli/desktop/binding snapshot,
 validates ancestry/ACLs and paths, and revalidates snapshot before dispatch.
@@ -548,10 +548,13 @@ Unix only.
 **`status NAME --json`** (`status.account`): `account` gains `unverified`
 (boolean). With the opt-in on and no qualification row, `state` is
 `signed_in`, `signed_out` or `unknown`, taken from the official status
-command's exit code only (0, 1, otherwise). In that case `email`, `plan` and
-`provider_version` are null and `unverified` is true. This is a third bounded
-exception next to stages 11 and 14. Output is captured under the stage 14
-bounds and dropped unread, and no account field is parsed from it.
+command's exit code (0, 1, otherwise). `provider_version` is null and
+`unverified` is true. For `signed_in`, `email` and `plan` come from the official
+client within the stage 14 bounds, or are null: Claude Code's `auth status` JSON
+(`email`, `subscriptionType` only) and, for Codex, one stage 11 app-server
+`account/read` (`refreshToken: false`; a `chatgpt` account's `email` and a known
+`planType` only). This is a third bounded exception next to stages 11 and 14. No
+credential or auth file is read, and human output never shows these values.
 
 **`usage --json`**: LIVE rows gain `unverified` (boolean, optional; present on
 LIVE rows). With the opt-in on, `settings usage live on --acknowledge-risk`

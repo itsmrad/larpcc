@@ -2,7 +2,7 @@ use super::{Extra, FIVE_HOUR, MAX_WINDOW, Observation, ResetCredits, WEEKLY, Win
 use crate::{
     launch::{LaunchPlan, admission},
     platform,
-    registry::{Error, Profile, Provider, Registry},
+    registry::{Error, Profile, ProfileName, Provider, Registry},
 };
 use serde_json::{Value, json};
 use std::{
@@ -47,6 +47,7 @@ pub(crate) fn read(
     let response = probe(
         &plan,
         profile.provider,
+        Request::RateLimits,
         deadline.min(Instant::now() + TIMEOUT),
         || {
             admission::revalidate_guard(registry.root(), id, &guard)?;
@@ -85,9 +86,69 @@ fn credits(count: Option<u32>) -> ResetCredits {
     }
 }
 
+/// Stage 29 (user request): the Codex account's email and plan, read from the official
+/// app-server under the unverified plan with stage 11's session bounds. Only the
+/// `chatgpt` account's `email` and `planType` are returned; callers bound them.
+/// `refreshToken: false` asks for the stored account only, never a token refresh.
+pub(crate) fn codex_account(
+    registry: &Registry,
+    name: &ProfileName,
+    profile_id: &str,
+) -> Option<(Option<String>, Option<&'static str>)> {
+    let admitted = admission::admit(
+        registry,
+        admission::Operation::Usage,
+        name,
+        vec![],
+        admission::usage_rows(),
+        &platform::usage_env_keys(),
+    )
+    .ok()?;
+    let target = &admitted.snapshot.target.profile;
+    if !admitted.unverified
+        || target.provider != Provider::Codex
+        || target.id.to_string() != profile_id
+    {
+        return None;
+    }
+    let id = target.id;
+    let guard = admission::acquire_auth_guard(registry.root(), id).ok()?;
+    let mut plan = admitted.plan.clone();
+    plan.cwd = Some(admitted.root.clone());
+    let reply = probe(
+        &plan,
+        Provider::Codex,
+        Request::Account,
+        Instant::now() + TIMEOUT,
+        || {
+            admission::revalidate_guard(registry.root(), id, &guard)?;
+            admission::revalidate(&admitted)
+        },
+    )
+    .ok()?
+    .ok()?;
+    let account = &reply["account"];
+    if account["type"] != "chatgpt" {
+        return Some((None, None));
+    }
+    Some((
+        account["email"].as_str().map(str::to_owned),
+        account["planType"]
+            .as_str()
+            .and_then(super::codex::live_plan),
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum Request {
+    RateLimits,
+    Account,
+}
+
 fn probe(
     plan: &LaunchPlan,
     provider: Provider,
+    request: Request,
     deadline: Instant,
     revalidate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<Result<Value, &'static str>, Error> {
@@ -123,8 +184,16 @@ fn probe(
                 }}))?;
                 wire.reply(provider, 1)?.as_object().ok_or(UNAVAILABLE)?;
                 wire.send(json!({"method": "initialized"}))?;
-                wire.send(json!({"id": 2, "method": "account/rateLimits/read", "params": null}))?;
+                wire.send(match request {
+                    Request::RateLimits => {
+                        json!({"id": 2, "method": "account/rateLimits/read", "params": null})
+                    }
+                    Request::Account => {
+                        json!({"id": 2, "method": "account/read", "params": {"refreshToken": false}})
+                    }
+                })?;
             }
+            Provider::Claude if matches!(request, Request::Account) => return Err(UNAVAILABLE),
             Provider::Claude => {
                 wire.send(json!({"type":"control_request","request_id":"1",
                     "request":{"subtype":"initialize"}}))?;

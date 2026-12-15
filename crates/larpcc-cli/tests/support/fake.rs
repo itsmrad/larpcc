@@ -114,7 +114,11 @@ fn run() -> io::Result<u32> {
         std::fs::remove_file(pending)?;
     }
     match mode.as_str() {
-        "exit" => (),
+        "exit" => {
+            if let Some(text) = std::env::var_os("LARPCC_FAKE_STDOUT") {
+                io::stdout().write_all(text.as_encoded_bytes())?;
+            }
+        }
         "echo-io" => {
             io::copy(&mut io::stdin().lock(), &mut io::stdout().lock())?;
         }
@@ -325,7 +329,6 @@ fn usage_mode(codex: bool) -> io::Result<()> {
     assert!(std::env::var_os("ANTHROPIC_API_KEY").is_none());
     let home = PathBuf::from(std::env::var_os(home).unwrap());
     std::fs::write(home.join("usage-child"), std::process::id().to_string())?;
-    let mode = std::fs::read_to_string(home.join("usage-scenario"))?;
     let mut lines = io::stdin().lock().lines();
     let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
     let response = |id, value| {
@@ -347,8 +350,36 @@ fn usage_mode(codex: bool) -> io::Result<()> {
     println!("{}", response(1, json!({})));
     if codex {
         assert_eq!(next()["method"], "initialized");
+        let request = next();
+        if request["method"] == "account/read" {
+            // Stage 29: the stored account only; a refresh is never requested.
+            assert_eq!(
+                request,
+                json!({"id":2,"method":"account/read","params":{"refreshToken":false}})
+            );
+            let scenario = std::fs::read_to_string(home.join("account-scenario"))?;
+            let account = match scenario.as_str() {
+                "chatgpt" => {
+                    json!({"type":"chatgpt","email":"person@example.test","planType":"plus"})
+                }
+                "apikey" => json!({"type":"apiKey"}),
+                "hostile" => {
+                    json!({"type":"chatgpt","email":"a b@@x","planType":"private-plan-name"})
+                }
+                "signed-out" => serde_json::Value::Null,
+                _ => panic!("unrecognized synthetic account scenario"),
+            };
+            println!(
+                "{}",
+                response(2, json!({"account":account,"requiresOpenaiAuth":true}))
+            );
+            io::stdout().flush()?;
+            drop(lines);
+            let _ = io::stdin().lock().read_line(&mut String::new());
+            return Ok(());
+        }
         assert_eq!(
-            next(),
+            request,
             json!({"id":2,"method":"account/rateLimits/read","params":null})
         );
     } else {
@@ -359,6 +390,7 @@ fn usage_mode(codex: bool) -> io::Result<()> {
         );
     }
     eprintln!("synthetic stderr must stay private");
+    let mode = std::fs::read_to_string(home.join("usage-scenario"))?;
     match mode.as_str() {
         "timeout" => std::thread::sleep(std::time::Duration::from_secs(30)),
         "oversize" => io::stdout().write_all(&vec![b'x'; 1024 * 1024 + 1])?,

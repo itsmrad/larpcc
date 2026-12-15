@@ -425,9 +425,9 @@
       },
       "provider_version": null,
       "account": {
-        "state": "signed_out",
-        "email": null,
-        "plan": null,
+        "state": "signed_in",
+        "email": "person@example.test",
+        "plan": "plus",
         "unverified": true
       },
       "usage": {
@@ -713,8 +713,7 @@
       "provider": "codex",
       "surface": "desktop",
       "outcome": "launched",
-      "native_auth": "not_observed",
-      "unverified": false
+      "native_auth": "not_observed"
     }
   },
   {

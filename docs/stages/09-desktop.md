@@ -51,7 +51,8 @@ operations. Ordinary `app open` is enabled only for unmodified
 `/Applications/ChatGPT.app` with strict, all-architecture signature validation against identifier
 `com.openai.codex`, Apple generic anchor, Developer ID certificate constraints,
 and team `2DC432GLL2`. Native Claude binding/open remains closed because its
-signing identity is unverified. The observed ChatGPT version is `26.1111.21308`
+signing identity is unverified, except stage 29b under the unverified-launch
+opt-in ([stage 29](29-unverified-launch.md#claudeapp-stage-29b)). The observed ChatGPT version is `26.1111.21308`
 (build `27194`). Other or unavailable versions produce a fixed warning and may
 launch after the same identity/snapshot checks. Version labels never grant
 identity, account, or isolation qualification. Security.framework reads static

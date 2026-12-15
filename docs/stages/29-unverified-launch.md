@@ -1,7 +1,8 @@
 # Stage 29 — unverified launch (D66, D66b, D67, D68)
 
-Users can sign in, launch, read LIVE usage and type a profile's own terminal
-command before LarpCC has qualification rows. All of this sits behind one
+Users can sign in, launch, read LIVE usage, type a profile's own terminal
+command and (since stage 29b, on macOS) open Claude.app per profile before LarpCC
+has qualification rows. All of this sits behind one
 persisted opt-in that says isolation for this version is not verified yet.
 The user does every sign-in; agents never sign in.
 
@@ -145,11 +146,33 @@ grant.
 - the auth guard;
 - revalidation after the child is reaped.
 
-The unverified plan's parser reads only the exit code. Captured output is dropped
-unread, so no email, plan or token can be shown or stored, and no credential file
-is ever opened. In the result, `email`, `plan` and `provider_version` are null,
-and `account.unverified` is true. With the opt-in off, the state is
-`not_qualified`, as before.
+The exit code decides the state: 0 is `signed_in`, 1 is `signed_out`, anything
+else is `unknown`. `provider_version` stays null and `account.unverified` is
+true. With the opt-in off, the state is `not_qualified`, as before.
+
+Email and plan (JSON mode only) come from the official client and pass the stage
+14 bounds (email: one `@`, printable ASCII, 64 and 253 byte parts; plan: 1 to 64
+printable ASCII bytes, no outer spaces). Anything outside them is null. LarpCC
+never opens a credential or auth file, never reads a keychain, and never prints
+or logs these values: human `status` says only `Signed in`.
+
+- **Claude Code:** `claude auth status` prints JSON by default. Only the
+  top-level strings `email` and `subscriptionType` are taken, and an explicit
+  `loggedIn: false` means `signed_out`. Every other field (organisation, auth
+  method and the rest) is dropped unread, and non-JSON output leaves both null.
+  The key names are not confirmed by `--help` (the official binary ships
+  compiled code); they are the documented output shape and stay unverified
+  until the Mac sign-in check.
+- **Codex:** `codex login status` reports only the login method. After a
+  signed-in exit, LarpCC opens one stage 11 app-server session for the same
+  profile (same admission, guard, 10 s deadline, 1 MiB reply cap, null stderr,
+  killed process group) and sends `account/read` with `refreshToken: false`, so
+  the stored account is read and no token is refreshed. The `account/read`
+  method and its `email`, `planType` and `requiresOpenaiAuth` fields appear in
+  the official 0.177.4 binary's strings. Only a `chatgpt` account's `email` and
+  `planType` are taken; the plan must be one of stage 11's known Codex plans. An
+  API-key account, a null account, an error or a timeout leave both null. No
+  session starts for `signed_out` or `unknown`, or in human mode.
 
 ## LIVE usage (D68)
 
@@ -270,9 +293,16 @@ check. If it ignored `--user-data-dir`, no lock would appear in the profile
 folder, and later opens would ask the running default instance instead of
 focusing a profile instance.
 
-The macOS-only code is not compiled on the Linux builder. Fixture tests cover
-the identity table, the path and executable checks, the opt-in gate, receipts
-and the SingletonLock association with invented targets.
+The macOS-only code is not compiled on the Linux builder; the Mac builder
+compiles and tests it on aarch64-apple-darwin. Fixture tests cover the identity
+table, the path and executable checks, the opt-in gate and the receipts. The
+Claude process checks (the lock PID's executable path, its running-code
+signature and its start time against the lock) run only in the macOS dispatch
+code, and the Mac launch check covers them; no fixture exercises them.
+
+Each app has its own signature-cache slot in `registry.json`
+(`desktop_signature_cache` for ChatGPT.app, `claude_desktop_signature_cache`
+for Claude.app), so opening one never evicts the other's verdict.
 
 ## Tests
 
@@ -299,6 +329,12 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - status exit 0, 1 and 7 mapped to `signed_in`, `signed_out` and `unknown`;
   - the human status notice;
   - `json_native_io`.
+- **Email and plan:** fake clients only. Claude JSON fills email and plan, and
+  `loggedIn: false` gives `signed_out`. Codex `account/read` (exact frame,
+  `refreshToken: false`) fills them for a `chatgpt` account. An API-key account,
+  hostile values, a null account and a missing reply all give nulls. Human output
+  never shows the email, and no app-server starts after a signed-out exit or with
+  the opt-in off. The unit test covers the Claude allowlist and bounds.
 - **Opt-in toggles:** turning the opt-in off closes again.
 - **Aliases:** alias dispatch is closed with the opt-in off, then forwards every
   argument once it is on.
@@ -308,7 +344,8 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - the identity table and requirement text;
   - the opt-in gate for open and bind, with no registry write while off;
   - the in-flight revision change after the opt-in is turned off;
-  - the receipt's `unverified` flag;
+  - the receipt's `unverified` flag (present only for Claude.app);
+  - per-provider signature cache slots;
   - replacing the Claude executable or the desktop folder refuses before
     effects;
   - the synthetic launch and focus vector, with `CLAUDE_CONFIG_DIR` and the

@@ -629,3 +629,84 @@ fn stage29_live_usage_read_through_the_unverified_plan_is_marked() {
             && f.root.join("profiles/2/cli/usage-child").exists()
     );
 }
+
+#[cfg(feature = "synthetic-launch")]
+#[test]
+fn stage29_status_fills_email_and_plan_from_the_official_clients_only_in_json() {
+    let f = setup();
+    opt_in(&f, true);
+    let address = ["someone", "@", "example.test"].concat();
+    // Claude: `claude auth status` JSON; only email and subscriptionType are taken.
+    let body = json!({"loggedIn":true,"authMethod":"claude.ai","email":address,
+        "subscriptionType":"max","orgName":"Org Never Shown"})
+    .to_string();
+    let claude = |json_mode: bool| {
+        let args: &[&str] = if json_mode {
+            &["cc", "status", "claude-1", "--json"]
+        } else {
+            &["cc", "status", "claude-1"]
+        };
+        let mut command = larp(&f, args);
+        command.env("LARPCC_FAKE_STDOUT", &body);
+        exec(command, 0)
+    };
+    let out = claude(true);
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    let value = envelope(&out);
+    assert_eq!(
+        value["data"]["account"],
+        json!({"state":"signed_in","email":address,"plan":"max","unverified":true})
+    );
+    assert_eq!(value["data"]["provider_version"], Value::Null);
+    assert!(!stdout(&out).contains("Org Never Shown"));
+    // Human output never shows unverified account text.
+    let out = claude(false);
+    assert!(stdout(&out).contains("Signed in\n"), "{}", stdout(&out));
+    assert!(!stdout(&out).contains(&address) && !stderr(&out).contains(&address));
+    let mut signed_out = larp(&f, &["cc", "status", "claude-1", "--json"]);
+    signed_out.env("LARPCC_FAKE_STDOUT", r#"{"loggedIn":false}"#);
+    assert_eq!(
+        envelope(&exec(signed_out, 0))["data"]["account"]["state"],
+        "signed_out"
+    );
+
+    // Codex: `codex login status` decides the state; app-server account/read adds the rest.
+    let home = f.root.join("profiles/1/cli");
+    let codex = |scenario: Option<&str>| {
+        let path = home.join("account-scenario");
+        let _ = fs::remove_file(&path);
+        if let Some(scenario) = scenario {
+            create_file(&path, scenario.as_bytes());
+        }
+        let out = exec(larp(&f, &["cc", "status", "work", "--json"]), 0);
+        assert!(out.stderr.is_empty(), "{}", stderr(&out));
+        envelope(&out)["data"]["account"].clone()
+    };
+    assert_eq!(
+        codex(Some("chatgpt")),
+        json!({"state":"signed_in","email":"person@example.test","plan":"plus","unverified":true})
+    );
+    for scenario in [Some("apikey"), Some("hostile"), Some("signed-out"), None] {
+        assert_eq!(
+            codex(scenario),
+            json!({"state":"signed_in","email":null,"plan":null,"unverified":true}),
+            "{scenario:?}"
+        );
+    }
+    create_file(&home.join("account-scenario"), b"chatgpt");
+    let out = exec(larp(&f, &["cc", "status", "work"]), 0);
+    assert!(!stdout(&out).contains("person@") && !stderr(&out).contains("person@"));
+    // Signed out by exit code: no app-server session is started.
+    fs::remove_file(home.join("usage-child")).unwrap();
+    let mut command = larp(&f, &["cc", "status", "work", "--json"]);
+    command.env("LARPCC_FAKE_EXIT", "1");
+    assert_eq!(
+        envelope(&exec(command, 0))["data"]["account"]["state"],
+        "signed_out"
+    );
+    assert!(!home.join("usage-child").exists());
+    // Opt-in off: not qualified, no client at all.
+    opt_in(&f, false);
+    assert_eq!(codex(Some("chatgpt"))["state"], "not_qualified");
+    assert!(!home.join("usage-child").exists());
+}

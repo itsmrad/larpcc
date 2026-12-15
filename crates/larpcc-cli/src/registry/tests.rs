@@ -1692,3 +1692,68 @@ fn extras_upgrade_preserves_an_unrelated_tombstone() {
     assert_eq!((after.version, after.revision, after.next_id), (4, 3, 3));
     assert_eq!(before.profiles[1], after.profiles[1]);
 }
+
+#[test]
+fn stage29b_signature_cache_slots_are_per_provider() {
+    use crate::desktop::{SignatureCache, synthetic::fixture_app_named};
+    let (temp, r) = fixture();
+    let profile = name("claude-work");
+    r.add(profile.clone(), Provider::Claude).unwrap();
+    r.surface(profile.clone(), Surface::Desktop, true).unwrap();
+    r.set_unverified_launch(true).unwrap();
+    let app = temp.path().join("Invented.app");
+    for path in [&app, &app.join("Contents"), &app.join("Contents/MacOS")] {
+        crate::platform::create_directory(path).unwrap();
+    }
+    fixture_file(&app.join("Contents/MacOS/Claude"), b"invented executable");
+    fixture_file(
+        &app.join("Contents/Info.plist"),
+        b"invented bundle metadata",
+    );
+    let cache = |byte: u8| -> SignatureCache {
+        serde_json::from_value(serde_json::json!({
+            "version": 1, "executable": vec![byte; 7], "info": vec![byte; 7], "cdhash": vec![byte; 20]
+        }))
+        .unwrap()
+    };
+    let chatgpt = cache(1);
+    let mut data = store::load(r.root()).unwrap();
+    data.desktop_signature_cache = Some(chatgpt.clone());
+    data.desktop_bindings.push(model::DesktopBinding {
+        provider: Provider::Claude,
+        path: app.clone(),
+        recorded_version: None,
+    });
+    store::persist(
+        r.root(),
+        &store::serialize(&data).unwrap(),
+        &mut false,
+        &mut false,
+    )
+    .unwrap();
+    let claude = cache(2);
+    for expected_previous in [None, Some(claude.clone())] {
+        let (snapshot, checked, guard) = r
+            .desktop_target_with(&profile, |_, path, previous| {
+                // Claude never sees ChatGPT's verdict, and keeps its own between opens.
+                assert_eq!(previous, expected_previous.as_ref());
+                Ok((
+                    fixture_app_named(path.into(), "Claude").unwrap(),
+                    Some(claude.clone()),
+                ))
+            })
+            .unwrap();
+        drop((snapshot, checked, guard));
+        let loaded = store::load(r.root()).unwrap();
+        assert_eq!(loaded.desktop_signature_cache.as_ref(), Some(&chatgpt));
+        assert_eq!(
+            loaded.claude_desktop_signature_cache.as_ref(),
+            Some(&claude)
+        );
+    }
+    // An invalid Claude slot is refused like the ChatGPT one.
+    let mut registry: serde_json::Value = serde_json::from_slice(&bytes(&r)).unwrap();
+    registry["claude_desktop_signature_cache"]["cdhash"] = serde_json::json!(vec![3; 19]);
+    write(&r, registry.to_string());
+    assert!(matches!(store::load(r.root()), Err(Error::Corrupt { .. })));
+}

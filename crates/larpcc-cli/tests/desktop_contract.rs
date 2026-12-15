@@ -494,7 +494,7 @@ fn desktop_singleton_rejects_malformed_or_oversized_names_without_pid_output() {
 }
 
 #[test]
-fn desktop_native_entry_never_executes_invented_targets_or_closed_claude() {
+fn desktop_native_entry_never_executes_invented_targets() {
     for provider in registry::Provider::ALL {
         let f = Fixture::new(provider);
         let mut checks = 0;
