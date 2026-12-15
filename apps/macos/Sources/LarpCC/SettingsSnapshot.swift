@@ -55,12 +55,17 @@ enum SettingsSnapshot {
         log("resize: resizable=\(window.styleMask.contains(.resizable)) frame=\(start) min=\(window.minSize) "
             + "max=\(window.maxSize) contentMin=\(window.contentMinSize) contentMax=\(window.contentMaxSize) "
             + "screen=\(visible.size)")
-        let taller = min(visible.height, start.height + 120)
+        // Stay between the window's minimum and the screen, which can be small on CI runners.
+        let minimum = window.minSize
+        let low = minimum.height + (visible.height - minimum.height) / 4
+        let high = visible.height - (visible.height - minimum.height) / 4
+        let narrow = max(minimum.width, start.width - 100)
+        let wide = min(visible.width, narrow + 120)
         let targets = [
-            ("taller", NSSize(width: start.width, height: taller)),
-            ("shorter", NSSize(width: start.width, height: start.height - 120)),
-            ("wider and taller", NSSize(width: min(visible.width, start.width + 100), height: taller)),
-            ("narrower and shorter", NSSize(width: start.width - 100, height: start.height - 120)),
+            ("shorter", NSSize(width: narrow, height: low)),
+            ("taller", NSSize(width: narrow, height: high)),
+            ("wider and shorter", NSSize(width: wide, height: low)),
+            ("narrower and taller", NSSize(width: narrow, height: high)),
         ]
         var passed = true
         for (name, size) in targets {
