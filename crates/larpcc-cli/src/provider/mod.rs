@@ -3,6 +3,7 @@ use std::path::{Component, Path};
 pub(crate) mod default_home;
 pub(crate) mod detect;
 pub(crate) mod evidence;
+pub(crate) mod managed;
 pub(crate) mod version;
 pub fn lexical(path: &Path) -> Result<(), &'static str> {
     let value = path.to_str().ok_or("must be Unicode")?;
@@ -92,7 +93,9 @@ pub fn input(provider: Provider, path: &Path, root: &Path) -> Result<(), Error> 
         reason: reason.into(),
     };
     lexical(path).map_err(invalid)?;
-    if crate::platform::contains_path(path, root)? {
+    if crate::platform::contains_path(path, root)?
+        && !(cfg!(unix) && managed::is_managed_path(provider, path, root))
+    {
         return Err(invalid("is inside the Larp CC data directory"));
     }
     Ok(())

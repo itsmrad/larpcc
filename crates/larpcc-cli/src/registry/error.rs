@@ -124,6 +124,8 @@ pub enum Error {
     },
     TooLarge,
     Exhausted,
+    /// Stage 27 managed provider installs.
+    Install(crate::provider::managed::InstallError),
     Io {
         action: &'static str,
         path: PathBuf,
@@ -138,6 +140,7 @@ impl fmt::Display for Error {
             Self::InvalidProfileExtras => f.write_str("provide a valid profile label or launch arguments, or use --clear"),
             Self::UnverifiedProfileHelpers => f.write_str("installed alias launchers or usage capture hooks require verified compatibility with registry v4"),
             Self::UsagePlanLabel => f.write_str("provide a valid plan label or --clear"),
+            Self::Install(e) => write!(f, "{e}"),
             Self::UsageUnsupported => f.write_str("only Claude supports statusLine capture"),
             Self::StatuslineExists => f.write_str("this profile already has its own statusLine"),
             Self::StatuslineUnverifiable => {
@@ -302,6 +305,7 @@ impl std::error::Error for Error {}
 impl Error {
     pub fn hint(&self) -> Option<String> {
         Some(match self {
+            Self::Install(e) => return e.hint(),
             Self::QualificationPending => {
                 "review the documented qualification matrix".into()
             }
