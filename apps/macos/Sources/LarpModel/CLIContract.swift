@@ -140,9 +140,12 @@ struct CLIEnvelope: Decodable {
         case let .mcp(m):
             try unique(m.servers.map(\.name)); for s in m.servers { try unique(s.switches.map(\.profile_id)); try unique(s.secret_refs.map { $0.kind + "." + $0.name }) }
         case let .skills(s): try unique(s.skills.map(\.name)); for item in s.skills { try unique(item.switches.map(\.profile_id)) }
-        case let .adopt(a): try unique(a.adopted.map(\.id)); try unique(a.adopted.map(\.name))
+        case let .adopt(a):
+            try unique(a.adopted.map(\.id)); try unique(a.adopted.map(\.name))
+            guard a.adopted.allSatisfy({ $0.home == "external" }) else { throw ClientError.invalidResponse }
         case let .providerDetect(d):
             try unique(d.default_homes.map(\.provider.rawValue))
+            guard d.default_homes.allSatisfy({ $0.adopted == ($0.profile != nil) }) else { throw ClientError.invalidResponse }
             try unique(d.externalProfiles.map(\.id)); try unique(d.externalProfiles.map(\.name))
         case let .status(s): if let p = s.profile { try profiles([p]) }; try unique(s.detected_versions.map { $0.provider + "." + $0.surface })
         case let .mutation(m):

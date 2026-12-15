@@ -213,6 +213,7 @@ private actor ExampleTransport: CLITransport {
     }
     private func ok(_ command: String) throws -> ProcessOutput {
         var e = examples.first { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
+        if command == "provider.detect" { e["revision"] = "7" } // the scan reads the listed revision
         if failed, revisionMoves, e["revision"] is String { e["revision"] = "8" }
         return ProcessOutput(stdout: try ProcessBridgeTests.bytes(e), status: 0)
     }

@@ -171,8 +171,8 @@ public enum LarpAction: Sendable {
     case removeSkill(name: String)
     case syncSkills
     case setCatalog(kind: CatalogKind, itemID: String, profileID: String, enabled: Bool)
-    /// `profile adopt --all-detected`: records every present, not yet adopted default home.
-    case adoptExisting
+    /// `profile adopt <provider>` for each confirmed provider, in order, under its default name.
+    case adopt(providers: [Provider])
 }
 
 public enum ClientError: Error, LocalizedError, Sendable, Equatable {
@@ -190,6 +190,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
         case let .blocked(command):
             switch command {
             case "profile.forget": return "Larp can't forget this profile yet. Remove its command names and shared items first."
+            case "profile.adopt": return "A profile with that name already exists; rename it to add your existing account."
             case "skills.remove": return "Turn this skill off for every profile before removing it."
             default: return "Larp refused because existing items depend on this. Nothing was changed."
             }
@@ -212,6 +213,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "confirmation_required": return "Larp needs confirmation for this action."
             case "usage": return "Larp rejected the request's arguments. Nothing was changed."
             case "external_profile": return "LarpCC doesn't change existing accounts."
+            case "not_owned": return "That folder is owned by another user, so it can't be added."
             default: return "Larp refused the operation. Check local metadata and recovery state."
             }
         case .invalidName: return "Use a new lowercase name: letters, digits, - or _, up to 32 characters."
@@ -282,11 +284,14 @@ public struct ProviderDetection: Decodable, Sendable {
         public let account: String
         public let adopted: Bool
         public let profile: ProfileRef?
+        /// The name `profile adopt <provider>` gives it.
+        public var defaultName: String { "\(provider.rawValue)-default" }
     }
     public let default_homes: [DefaultHome]
-    /// Homes `profile adopt --all-detected` would add: present, owned by this user, not adopted yet.
-    public var adoptableHomes: [DefaultHome] {
-        default_homes.filter { $0.present && !$0.adopted && $0.owner_matches != false }
+    /// Homes setup may add: present, owned by this user, not adopted yet, and their default
+    /// name free among `takenNames`. Nothing else is ever adopted.
+    public func adoptableHomes(takenNames: Set<String>) -> [DefaultHome] {
+        default_homes.filter { $0.present && !$0.adopted && $0.owner_matches == true && !takenNames.contains($0.defaultName) }
     }
     public var externalProfiles: [ExternalProfile] {
         default_homes.compactMap { home in home.profile.map { ExternalProfile(id: $0.id, name: $0.name, provider: home.provider) } }
@@ -295,14 +300,18 @@ public struct ProviderDetection: Decodable, Sendable {
 
 /// The message for a `profile adopt` result. `skipped` reasons: not_present, already_adopted, name_taken.
 public enum AdoptionText {
-    public static func message(adopted: [String], nameTaken: [Provider]) -> String {
+    public static func nameTaken(_ provider: Provider) -> String {
+        "A profile named \(provider.rawValue)-default already exists; rename it to add your existing account."
+    }
+    public static func message(adopted: [String], nameTaken: [Provider], missing: [Provider] = [],
+                               notOwned: [Provider] = []) -> String {
         var parts: [String] = []
         if !adopted.isEmpty {
             parts.append("Added existing account\(adopted.count == 1 ? "" : "s"): \(adopted.joined(separator: ", ")).")
         }
-        for provider in nameTaken {
-            parts.append("A profile named \(provider.rawValue)-default already exists; rename it to add your existing account.")
-        }
+        parts += nameTaken.map(nameTaken)
+        parts += missing.map { "The \($0.title) default folder is no longer there." }
+        parts += notOwned.map { "The \($0.title) default folder is owned by another user, so it can't be added." }
         return parts.isEmpty ? "No existing accounts to add." : parts.joined(separator: " ")
     }
 }
@@ -441,9 +450,9 @@ public actor FixtureLarpClient: LarpClient {
             state.profiles[i].recoverable = false
         case .migrate, .syncServers, .syncSkills:
             break
-        case .adoptExisting:
+        case let .adopt(providers):
             var adopted: [String] = [], nameTaken: [Provider] = []
-            for provider in Provider.allCases where !state.externalProfiles.contains(where: { $0.provider == provider }) {
+            for provider in providers where !state.externalProfiles.contains(where: { $0.provider == provider }) {
                 let name = "\(provider.rawValue)-default"
                 if state.profiles.contains(where: { $0.name == name }) { nameTaken.append(provider); continue }
                 let ids = (state.profiles.map(\.id) + state.externalProfiles.map(\.id)).compactMap { UInt64($0) }

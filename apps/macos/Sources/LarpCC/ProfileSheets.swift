@@ -14,7 +14,10 @@ struct AddProfileSheet: View {
     @FocusState private var nameFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
-    private var taken: Bool { store.snapshot?.profiles.contains { $0.name == trimmed(name) } ?? false }
+    private var taken: Bool {
+        guard let snapshot = store.snapshot else { return false }
+        return snapshot.profiles.contains { $0.name == trimmed(name) } || snapshot.externalProfiles.contains { $0.name == trimmed(name) }
+    }
     private var valid: Bool { LarpNames.isValidProfile(trimmed(name)) && !taken }
 
     var body: some View {

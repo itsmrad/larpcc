@@ -5,6 +5,9 @@ public actor ProcessLarpClient: LarpClient {
     private var displayed: Snapshot?
     private var generation = 0
     private var verified = false
+    /// The last `provider detect` result and its registry revision. The scan is slow, so it runs
+    /// again only when the revision changes; a failed scan keeps the last existing accounts.
+    private var detection: (revision: String, result: ProviderDetection)?
     // Packaging smoke check, without CLI execution or provider access.
     public static func validateBundledContract() throws {
         let bytes = Data(#"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.0"}}"#.utf8) + Data([10])
@@ -108,13 +111,23 @@ public actor ProcessLarpClient: LarpClient {
         let s = try await request(["skills", "matrix"], revision: revision)
         let list = try await request(["mcp", "list"], revision: revision)
         let skills = try await request(["skills", "list"], revision: revision)
-        // Adopted default homes are listed only by `provider detect`. A failed scan leaves them out.
-        var externals: [ExternalProfile] = []
-        if let detect = try? await request(["provider", "detect"], revision: revision), detect.revision == revision,
-           case let .providerDetect(detection) = detect.data {
-            externals = detection.externalProfiles
-            guard Set(externals.map(\.id)).isDisjoint(with: profiles.map(\.id)),
-                  Set(externals.map(\.name)).isDisjoint(with: profiles.map(\.name)) else { throw ClientError.invalidResponse }
+        // Adopted default homes are listed only by `provider detect`.
+        var externals = detection?.result.externalProfiles ?? []
+        if detection?.revision != revision {
+            do {
+                let result = try await detect(revision: revision)
+                detection = (revision, result)
+                externals = result.externalProfiles
+            } catch ClientError.conflict {
+                throw ClientError.conflict
+            } catch {
+                // A slow or failed scan keeps the last list, so existing accounts don't vanish.
+            }
+        }
+        if !Set(externals.map(\.id)).isDisjoint(with: profiles.map(\.id))
+            || !Set(externals.map(\.name)).isDisjoint(with: profiles.map(\.name)) {
+            if detection?.revision == revision { throw ClientError.invalidResponse }
+            externals = [] // A stale list that no longer fits.
         }
         guard case let .matrix(mcp) = m.data, case let .matrix(skill) = s.data,
               case let .mcp(metadata) = list.data, case let .skills(skillMetadata) = skills.data else { throw ClientError.invalidResponse }
@@ -157,11 +170,46 @@ public actor ProcessLarpClient: LarpClient {
     }
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard let revision, displayed?.revision == revision else { throw ClientError.staleSelection }
+        if let detection, detection.revision == revision { return detection.result }
         let token = generation
+        let result = try await detect(revision: revision)
+        guard generation == token else { throw ClientError.conflict }
+        detection = (revision, result)
+        return result
+    }
+
+    private func detect(revision: String) async throws -> ProviderDetection {
         let result = try await request(["provider", "detect"], revision: revision)
-        guard generation == token, result.revision == revision else { throw ClientError.conflict }
+        guard result.revision == revision else { throw ClientError.conflict }
         guard case let .providerDetect(detection) = result.data else { throw ClientError.invalidResponse }
         return detection
+    }
+
+    /// Adopts each provider's default home in turn (`profile adopt <provider>`, never
+    /// `--all-detected`), chaining the revision each change returns.
+    private func adopt(_ providers: [Provider], revision: String) async throws -> String {
+        var revision = revision, adopted: [String] = [], nameTaken: [Provider] = [], missing: [Provider] = []
+        var notOwned: [Provider] = []
+        for provider in providers {
+            do {
+                let result = try await request(["profile", "adopt", provider.rawValue], revision: revision, mutation: true)
+                guard case let .adopt(a) = result.data, let next = result.revision,
+                      a.adopted.allSatisfy({ $0.provider == provider }) else { throw ClientError.invalidResponse }
+                adopted += a.adopted.map(\.name)
+                revision = next
+            } catch ClientError.blocked(command: "profile.adopt") {
+                nameTaken.append(provider) // conflict with the revision unchanged: the name is taken
+            } catch ClientError.refused(code: "not_found") {
+                missing.append(provider)
+            } catch ClientError.refused(code: "not_owned") {
+                notOwned.append(provider)
+            } catch {
+                guard !adopted.isEmpty else { throw error }
+                return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned)
+                    + " Refresh before trying again."
+            }
+        }
+        return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned)
     }
 
     public func usage(source: UsageSource) async throws -> [String: UsageReport] {
@@ -216,7 +264,9 @@ public actor ProcessLarpClient: LarpClient {
         case let .forget(id): return ["profile", "forget", try name(id), "--yes"]
         case let .recover(id): return ["profile", "recover", try name(id), "--yes"]
         case .migrate: return ["profile", "migrate"]
-        case .adoptExisting: return ["profile", "adopt", "--all-detected"]
+        case let .adopt(providers):
+            guard let provider = providers.first, providers.count == 1 else { throw ClientError.invalidInput }
+            return ["profile", "adopt", provider.rawValue]
         case let .open(id, surface):
             guard surface == .desktop else { throw ClientError.commandUnavailable }
             return ["app", "open", try name(id)]
@@ -261,6 +311,12 @@ public actor ProcessLarpClient: LarpClient {
     }
     public func perform(_ action: LarpAction) async throws -> String {
         guard let state = displayed, let revision = state.revision else { throw ClientError.staleSelection }
+        if case let .adopt(providers) = action {
+            guard !providers.isEmpty, Set(providers).count == providers.count else { throw ClientError.invalidInput }
+            generation += 1
+            displayed = nil
+            return try await adopt(providers, revision: revision)
+        }
         let args = try Self.arguments(action, snapshot: state)
         generation += 1
         let token = generation
@@ -272,10 +328,6 @@ public actor ProcessLarpClient: LarpClient {
             guard case let .open(requested, _) = action, r.profile_id == requested,
                   state.profiles.contains(where: { $0.id == requested && $0.provider.rawValue == r.provider }) else { throw ClientError.invalidResponse }
             return "Larp reports local app \(r.outcome). Authentication, readiness and isolation were not observed."
-        }
-        if case let .adopt(a) = result.data {
-            return AdoptionText.message(adopted: a.adopted.map(\.name),
-                                        nameTaken: a.skipped.filter { $0.reason == "name_taken" }.map(\.provider))
         }
         if case let .mutation(m) = result.data, !m.warnings.isEmpty {
             return (["Larp updated local metadata."] + m.warnings.map { Self.warningText(code: $0.code, message: $0.message) }).joined(separator: " ")

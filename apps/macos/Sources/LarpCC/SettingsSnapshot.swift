@@ -56,7 +56,9 @@ enum SettingsSnapshot {
             + "max=\(window.maxSize) contentMin=\(window.contentMinSize) contentMax=\(window.contentMaxSize) "
             + "screen=\(visible.size)")
         // Stay between the window's minimum and the screen, which can be small on CI runners.
-        let minimum = window.minSize
+        let contentMinimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        let minimum = NSSize(width: max(window.minSize.width, contentMinimum.width),
+                             height: max(window.minSize.height, contentMinimum.height))
         let low = minimum.height + (visible.height - minimum.height) / 4
         let high = visible.height - (visible.height - minimum.height) / 4
         let narrow = max(minimum.width, start.width - 100)
@@ -66,7 +68,12 @@ enum SettingsSnapshot {
             ("taller", NSSize(width: narrow, height: high)),
             ("wider and shorter", NSSize(width: wide, height: low)),
             ("narrower and taller", NSSize(width: narrow, height: high)),
-        ]
+        ].filter { _, size in
+            // A size that can't fit between the minimum and the screen proves nothing.
+            size.width >= minimum.width && size.width <= visible.width && size.height >= minimum.height
+                && size.height <= visible.height
+        }
+        if high - low < 20 { log("resize: screen too small to test height"); return false }
         var passed = true
         for (name, size) in targets {
             let allowed = window.delegate?.windowWillResize?(window, to: size) ?? size

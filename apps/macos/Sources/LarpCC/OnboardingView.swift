@@ -40,7 +40,8 @@ struct OnboardingView: View {
     @State private var profileName: String?
     @State private var providerBindings: Set<Provider> = []
     @State private var desktopBindings: Set<Provider> = []
-    @State private var confirmingAdopt = false
+    /// The homes the open confirmation will add, fixed when it opens.
+    @State private var pendingAdoption: [ProviderDetection.DefaultHome] = []
     @State private var adoptMessage: String?
 
     init(store: AppStore, step: OnboardingStep = .welcome) {
@@ -121,11 +122,13 @@ struct OnboardingView: View {
                 step = .done
             }
         }
-        .confirmationDialog(adoptTitle, isPresented: $confirmingAdopt, titleVisibility: .visible) {
+        .confirmationDialog(adoptTitle, isPresented: Binding(
+            get: { !pendingAdoption.isEmpty }, set: { if !$0 { pendingAdoption = [] } }
+        ), titleVisibility: .visible) {
             Button("Add") { adopt() }.disabled(store.busy)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("LarpCC adds \(adoptNames) as \(adoptCount == 1 ? "a profile that uses your existing folder" : "profiles that use your existing folders"). It never changes, moves or copies those folders.")
+            Text(adoptMessageText)
         }
         .sheet(item: $binding) { target in
             SetupBindingSheet(store: store, target: target) {
@@ -220,9 +223,10 @@ struct OnboardingView: View {
                 HStack {
                     Text("Existing accounts").font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    if !scan.adoptableHomes.isEmpty {
-                        Button(scan.adoptableHomes.count == 1 ? "Add Existing Account…" : "Add Existing Accounts…") {
-                            confirmingAdopt = true
+                    let adoptable = scan.adoptableHomes(takenNames: takenNames)
+                    if !adoptable.isEmpty {
+                        Button(adoptable.count == 1 ? "Add Existing Account…" : "Add Existing Accounts…") {
+                            pendingAdoption = adoptable
                         }
                         .disabled(store.busy || store.snapshot?.revision != loadedKey?.revision)
                     }
@@ -244,22 +248,30 @@ struct OnboardingView: View {
 
     private func homeStatus(_ home: ProviderDetection.DefaultHome) -> String {
         if let profile = home.profile { return "Added as \(profile.name)" }
-        if home.owner_matches == false { return "Owned by another user · Can't be added" }
+        if home.owner_matches != true { return "Owned by another user · Can't be added" }
+        if takenNames.contains(home.defaultName) { return AdoptionText.nameTaken(home.provider) }
         return "Not added yet"
     }
 
-    private var adoptable: [ProviderDetection.DefaultHome] {
-        loadedKey == scanKey ? scan?.adoptableHomes ?? [] : []
+    /// Names already used by managed profiles and existing accounts.
+    private var takenNames: Set<String> {
+        Set((store.snapshot?.profiles.map(\.name) ?? []) + (store.snapshot?.externalProfiles.map(\.name) ?? []))
     }
-    private var adoptCount: Int { adoptable.count }
-    private var adoptNames: String { adoptable.map { "\($0.provider.rawValue)-default" }.joined(separator: " and ") }
     private var adoptTitle: String {
-        "Add your existing \(adoptable.map { toolName($0.provider) }.joined(separator: " and ")) account\(adoptCount == 1 ? "" : "s")?"
+        let tools = pendingAdoption.map { toolName($0.provider) }.joined(separator: " and ")
+        return "Add your existing \(tools) account\(pendingAdoption.count == 1 ? "" : "s")?"
+    }
+    private var adoptMessageText: String {
+        let rows = pendingAdoption.map { "\(toolName($0.provider)) as “\($0.defaultName)”" }.joined(separator: " and ")
+        return "LarpCC adds \(rows), using \(pendingAdoption.count == 1 ? "that folder" : "those folders") as they are. "
+            + "It never changes, moves or copies them."
     }
 
     private func adopt() {
+        let providers = pendingAdoption.map(\.provider)
+        pendingAdoption = []
         adoptMessage = nil
-        store.perform(.adoptExisting) { failure in adoptMessage = failure ?? store.message }
+        store.perform(.adopt(providers: providers)) { failure in adoptMessage = failure ?? store.message }
     }
 
     private func providerRows(_ provider: Provider, in scan: ProviderDetection) -> some View {

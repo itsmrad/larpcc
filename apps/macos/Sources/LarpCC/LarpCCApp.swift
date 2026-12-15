@@ -358,10 +358,9 @@ final class AppStore: ObservableObject {
             guard generation == token, !Task.isCancelled else { return }
             snapshot = value
             offerSetup()
-            if let path {
-                selectedPath = path
-                scheduleLiveRefresh()
-            }
+            if let path { selectedPath = path }
+            // Start the opt-in interval after the first successful read, even after a failed one.
+            if path != nil || liveRefresh == nil { scheduleLiveRefresh() }
             // Local usage is data already on this Mac, so it follows every refresh.
             // Live usage is only read on request or on the user's chosen interval.
             if UsagePreferences.source == .local { refreshUsage() }

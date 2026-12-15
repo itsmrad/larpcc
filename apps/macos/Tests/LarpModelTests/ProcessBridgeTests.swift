@@ -170,9 +170,11 @@ final class ProcessBridgeTests: XCTestCase {
                 XCTAssertEqual($0 as? ClientError, .refused(code: "external_profile"))
             }
         }
-        XCTAssertEqual(try ProcessLarpClient.arguments(.adoptExisting, snapshot: snapshot), ["profile", "adopt", "--all-detected"])
-        let message = try await client.perform(.adoptExisting)
+        XCTAssertEqual(try ProcessLarpClient.arguments(.adopt(providers: [.codex]), snapshot: snapshot), ["profile", "adopt", "codex"])
+        let message = try await client.perform(.adopt(providers: [.claude]))
         XCTAssertEqual(message, "Added existing account: claude-default.")
+        let adoptCalls = await transport.calls.filter { $0.prefix(3) == ["cc", "profile", "adopt"] }
+        XCTAssertEqual(adoptCalls, [["cc", "profile", "adopt", "claude", "--json", "--expected-revision", "7"]])
         XCTAssertEqual(AdoptionText.message(adopted: [], nameTaken: [.codex]),
                        "A profile named codex-default already exists; rename it to add your existing account.")
         XCTAssertEqual(ClientError.refused(code: "external_profile").errorDescription, "LarpCC doesn't change existing accounts.")
@@ -291,6 +293,60 @@ final class ProcessBridgeTests: XCTestCase {
         let changed = ProcessLarpClient(transport: VersionTransport(version: "0.1.1", failure: ClientError.invalidExecutable))
         do { try await changed.verifyVersion("0.1.1"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
     }
+    func testOnlyConfirmedOwnedHomesWithAFreeNameAreAdoptable() throws {
+        func home(_ provider: Provider, present: Bool = true, owner: Bool? = true, adopted: Bool = false) -> ProviderDetection.DefaultHome {
+            .init(provider: provider, path: "/fixture/.\(provider.rawValue)", source: "default", present: present,
+                  owner_matches: owner, config_present: nil, account: "unknown", adopted: adopted,
+                  profile: adopted ? .init(id: "9", name: "\(provider.rawValue)-default") : nil)
+        }
+        let scan = ProviderDetection(skipped: [], executables: [], desktop_apps: [], limited: false,
+                                     default_homes: [home(.claude, owner: false), home(.codex)])
+        XCTAssertEqual(scan.adoptableHomes(takenNames: []).map(\.provider), [.codex], "another user's home is never adopted")
+        XCTAssertEqual(scan.adoptableHomes(takenNames: ["codex-default"]).map(\.provider), [])
+        let none = ProviderDetection(skipped: [], executables: [], desktop_apps: [], limited: false,
+                                     default_homes: [home(.claude, present: false, owner: nil), home(.codex, adopted: true)])
+        XCTAssertEqual(none.adoptableHomes(takenNames: []).count, 0)
+    }
+    func testAdoptionRunsPerConfirmedProviderAndExplainsATakenName() async throws {
+        let transport = try RecordingTransport(mode: "adopt-taken")
+        let client = ProcessLarpClient(transport: transport)
+        _ = try await client.snapshot()
+        let message = try await client.perform(.adopt(providers: [.codex]))
+        XCTAssertEqual(message, AdoptionText.nameTaken(.codex))
+        let calls = await transport.calls
+        XCTAssertEqual(calls.filter { $0.prefix(3) == ["cc", "profile", "adopt"] },
+                       [["cc", "profile", "adopt", "codex", "--json", "--expected-revision", "7"]])
+        XCTAssertFalse(calls.contains { $0.contains("--all-detected") })
+    }
+    func testDetectionIsCachedByRevisionAndAFailedScanKeepsExistingAccounts() async throws {
+        let transport = try RecordingTransport(mode: "external-flaky")
+        let client = ProcessLarpClient(transport: transport)
+        let first = try await client.snapshot()
+        XCTAssertEqual(first.externalProfiles.map(\.name), ["claude-default"])
+        _ = try await client.snapshot()
+        let cached = try await client.detectProviders(revision: "7")
+        XCTAssertEqual(cached.externalProfiles.map(\.name), ["claude-default"])
+        let scans = await transport.detects
+        XCTAssertEqual(scans, 1, "same revision: no new scan, also for onboarding")
+        await transport.moveRevision()
+        let moved = try await client.snapshot() // the scan times out at the new revision
+        XCTAssertEqual(moved.revision, "8")
+        XCTAssertEqual(moved.externalProfiles.map(\.name), ["claude-default"])
+    }
+    func testDetectionAtAnotherRevisionIsAConflict() async throws {
+        let transport = try RecordingTransport(mode: "detect-mismatch")
+        do { _ = try await ProcessLarpClient(transport: transport).snapshot(); XCTFail() } catch ClientError.conflict {}
+    }
+    func testAdoptionAndDetectionEnvelopesFailClosed() throws {
+        var adopt = try XCTUnwrap(try Self.examples().first { $0["command"] as? String == "profile.adopt" })
+        var data = adopt["data"] as! [String: Any], rows = data["adopted"] as! [[String: Any]]
+        rows[0]["home"] = "managed"; data["adopted"] = rows; adopt["data"] = data
+        XCTAssertThrowsError(try CLIContract.decode(Self.bytes(adopt), exit: 0))
+        var detect = try XCTUnwrap(try Self.examples().last { $0["command"] as? String == "provider.detect" })
+        var detectData = detect["data"] as! [String: Any], homes = detectData["default_homes"] as! [[String: Any]]
+        homes[0]["profile"] = NSNull(); detectData["default_homes"] = homes; detect["data"] = detectData
+        XCTAssertThrowsError(try CLIContract.decode(Self.bytes(detect), exit: 0))
+    }
     func testProductionSelectionRejectsScriptsDirectoriesAndWrongNames() throws {
         let url = try script("exit 0\n")
         XCTAssertThrowsError(try SelectedLarp(url: url))
@@ -303,7 +359,10 @@ final class ProcessBridgeTests: XCTestCase {
 
 private actor RecordingTransport: CLITransport {
     var calls = [[String]]()
+    var detects = 0
     var replacementDeletes = 0
+    func moveRevision() { revisionMoved = true }
+    private var revisionMoved = false
     private var reused = false
     private let mode: String
     private var delayed = false
@@ -323,9 +382,18 @@ private actor RecordingTransport: CLITransport {
         }
         if reused, command == "profile.delete" { replacementDeletes += 1 }
         var e = examples.first { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
-        if mode == "external", command == "provider.detect" {
-            e = examples.last { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
-            e["revision"] = "7"
+        if command == "provider.detect" {
+            detects += 1
+            if mode == "external" || mode == "external-flaky" {
+                e = examples.last { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
+            }
+            // The scan reads the listed revision, unless this test moves it.
+            e["revision"] = mode == "detect-mismatch" ? "8" : "7"
+            if mode == "external-flaky", detects > 1 { throw ClientError.timedOut }
+        }
+        if mode == "adopt-taken", command == "profile.adopt" {
+            let error: [String: Any] = ["schema": 1, "command": command, "ok": false, "error": ["code": "conflict", "message": "never shown"]]
+            return ProcessOutput(stdout: try ProcessBridgeTests.bytes(error), status: 1)
         }
         if mode == "mixed", command == "mcp.matrix" { e["revision"] = "8" }
         if mode == "mixed-bindings", command == "provider.list" { e["revision"] = "8" }
@@ -348,7 +416,7 @@ private actor RecordingTransport: CLITransport {
             var data = e["data"] as! [String: Any], columns = data["profiles"] as! [[String: Any]]
             columns[0]["name"] = "other"; data["profiles"] = columns; e["data"] = data
         }
-        if reused, e["revision"] is String { e["revision"] = "8" }
+        if reused || revisionMoved, e["revision"] is String { e["revision"] = "8" }
         var bytes = try ProcessBridgeTests.bytes(e)
         if reused {
             // Rename ID 2 away; a new ID 3 now owns codex-45. Update all coherent refs.
