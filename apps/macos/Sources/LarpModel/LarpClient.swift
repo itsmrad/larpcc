@@ -179,6 +179,10 @@ public enum LarpAction: Sendable {
     case setUnverifiedLaunch(Bool)
     /// `shell-setup zsh --apply --yes` (D67): one marked PATH block in ~/.zshrc, with a backup.
     case shellSetup
+    /// `settings usage live on --acknowledge-risk` (stage 11 consent; admitted under D66).
+    case enableLiveUsage
+    /// `settings usage mode live|local`, installation-wide.
+    case setUsageMode(UsageSource)
     case addAlias(name: String, profileID: String, desktop: Bool = false, shadow: Bool = false)
     case removeAlias(name: String)
     case addServer(name: String, transport: MCPTransport)
@@ -212,6 +216,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             switch command {
             case "profile.forget": return "Larp can't forget this profile yet. Remove its command names and shared items first."
             case "profile.adopt": return "A profile with that name already exists; rename it to add your existing account."
+            case "alias.add": return "A command with that name already exists on this Mac."
             case "skills.remove": return "Turn this skill off for every profile before removing it."
             default: return "Larp refused because existing items depend on this. Nothing was changed."
             }
@@ -626,6 +631,8 @@ public actor FixtureLarpClient: LarpClient {
             return on ? "Sample: launching before verification is on." : "Sample: launching before verification is off."
         case .shellSetup:
             return "Sample: no shell file was changed."
+        case .enableLiveUsage, .setUsageMode:
+            return "Sample: usage settings updated in memory."
         case let .importItems(kind, ids):
             let scan = try await importScan(kind, revision: state.revision)
             var added: [String] = []
@@ -742,6 +749,8 @@ extension LarpAction {
         case let .importItems(kind, _): words = kind == .skill ? "skills import" : "mcp import"
         case .setUnverifiedLaunch: words = "settings unverified-launch"
         case .shellSetup: words = "shell-setup"
+        case .enableLiveUsage: words = "settings usage"
+        case .setUsageMode: words = "settings usage"
         case .addAlias: words = "alias add"
         case .removeAlias: words = "alias remove"
         case .addServer: words = "mcp add"

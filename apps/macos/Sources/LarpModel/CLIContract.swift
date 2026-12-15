@@ -177,7 +177,12 @@ struct CLIEnvelope: Decodable {
             let profileCommands = ["profile.add", "profile.rename", "profile.forget", "profile.delete", "profile.recover", "profile.surface", "alias.add", "alias.remove", "skills.enable", "skills.disable"]
             if profileCommands.contains(command), m.profile_id == nil { throw ClientError.invalidResponse }
             let global = ["profile.migrate", "provider.bind", "app.bind", "mcp.sync", "mcp.sync-all", "skills.sync",
-                          "settings.unverified-launch"]
+                          "settings.unverified-launch", "settings.usage.live", "settings.usage.interval"]
+            // Installation-wide (null/null) or per profile (ID and name).
+            if command == "settings.usage.mode" {
+                guard (m.profile_id == nil) == (m.name == nil) else { throw ClientError.invalidResponse }
+                break
+            }
             if global.contains(command), m.profile_id != nil || m.name != nil { throw ClientError.invalidResponse }
             if !global.contains(command), m.name == nil { throw ClientError.invalidResponse }
         default: break

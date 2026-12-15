@@ -101,6 +101,19 @@ private struct TerminalSetupPrompt: ViewModifier {
             Text("LarpCC saves a backup of ~/.zshrc, then adds one marked line so a new terminal window "
                  + "knows LarpCC's commands. Then typing \(name) opens the command-line tool in that profile.")
         }
+        .alert("“\(store.shadowOffer?.name ?? "")” is already a command on this Mac", isPresented: Binding(
+            get: { active && store.shadowOffer != nil },
+            set: { if !$0 { store.shadowOffer = nil } }
+        ), presenting: store.shadowOffer) { offer in
+            Button("Use for This Profile") {
+                store.shadowOffer = nil
+                store.addTerminalCommand(offer.name, profileID: offer.profileID, shadow: true)
+            }
+            Button("Skip", role: .cancel) {}
+        } message: { offer in
+            Text("Use it for this profile anyway? In new terminal windows, \(offer.name) then opens this profile "
+                 + "instead of the other command. You can change the name on the profile page.")
+        }
     }
 }
 

@@ -2,15 +2,13 @@ import SwiftUI
 import LarpModel
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, mcp, skills, aliases, desktop, about
+    case general, mcp, skills, about
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return "General"
         case .mcp: return "MCP Servers"
         case .skills: return "Skills"
-        case .aliases: return "Aliases"
-        case .desktop: return "Desktop Apps"
         case .about: return "About"
         }
     }
@@ -19,8 +17,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return "gearshape.fill"
         case .mcp: return "server.rack"
         case .skills: return "sparkles"
-        case .aliases: return "terminal.fill"
-        case .desktop: return "macwindow"
         case .about: return "info"
         }
     }
@@ -29,19 +25,15 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return .gray
         case .mcp: return .indigo
         case .skills: return .pink
-        case .aliases: return .orange
-        case .desktop: return .blue
         case .about: return Color(white: 0.35)
         }
     }
     /// Extra words matched by the sidebar search.
     var keywords: String {
         switch self {
-        case .general: return "appearance dark light executable larp data folder sample"
+        case .general: return "appearance dark light executable larp data folder sample claude.app chatgpt.app desktop app"
         case .mcp: return "servers matrix catalog"
         case .skills: return "matrix catalog"
-        case .aliases: return "commands launcher name"
-        case .desktop: return "claude.app chatgpt.app version open"
         case .about: return "version privacy"
         }
     }
@@ -50,7 +42,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 enum Selection: Hashable {
     case page(SettingsPage), profile(String)
 
-    /// `--page=general|mcp|skills|aliases|desktop|about|profile-<id>` for fixture screenshots.
+    /// `--page=general|mcp|skills|about|profile-<id>` for fixture screenshots.
     static var launchValue: Selection? {
         guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--page=") }) else { return nil }
         let value = String(arg.dropFirst("--page=".count))
@@ -263,12 +255,8 @@ struct SettingsView: View {
             case .page(.about): AboutPage(store: store)
             case let .page(page):
                 if let snapshot = store.snapshot {
-                    switch page {
-                    case .mcp: CatalogPage(store: store, snapshot: snapshot, kind: .mcp)
-                    case .skills: CatalogPage(store: store, snapshot: snapshot, kind: .skill)
-                    case .aliases: AliasesPage(store: store, snapshot: snapshot)
-                    default: DesktopAppsPage(store: store, snapshot: snapshot)
-                    }
+                    // Terminal commands and desktop apps live on each profile's page (D68).
+                    CatalogPage(store: store, snapshot: snapshot, kind: page == .mcp ? .mcp : .skill)
                 } else { metadataUnavailable }
             case let .profile(id):
                 if let snapshot = store.snapshot {

@@ -30,7 +30,7 @@ swift build --product LarpCC \
   -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$(xcrun --show-sdk-version)" || exit 1
 bin="$(swift build --show-bin-path)/LarpCC"
 
-pages=(general mcp skills aliases desktop about)
+pages=(general mcp skills about)
 onboarding_steps=(welcome providers imports desktop profile done)
 # Every profile in the sample data, so new sample profiles are picked up automatically.
 if ! profile_ids="$(perl -e 'alarm shift; exec @ARGV' 30 "$bin" --sample-profile-ids)" || [[ -z "$profile_ids" ]]; then

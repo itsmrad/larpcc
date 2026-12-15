@@ -8,8 +8,8 @@ enum UsagePreferences {
     static let consentKey = "usageLiveConsent"
     static let intervalKey = "usageLiveIntervalMinutes"
     static let intervals = [0, 5, 15, 30, 60]
-    // The build has no qualified LIVE usage rows.
-    static let liveQualified = false
+    /// LIVE is offered under the unverified opt-in (D66/D68), after the stage 11 consent.
+    static let liveQualified = true
 
     static func effectiveSource(stored: String, consented: Bool) -> UsageSource {
         liveQualified && stored == UsageSource.live.rawValue && consented ? .live : .local
@@ -26,8 +26,8 @@ enum UsagePreferences {
     static var intervalMinutes: Int { supportedInterval(UserDefaults.standard.integer(forKey: intervalKey)) }
 
     static func liveUnavailable(isFixture: Bool) -> String {
-        isFixture ? "Live usage isn't available in this build yet; sample data is shown."
-                  : "Live usage isn't available in this build yet."
+        isFixture ? "Live asks each signed-in profile's official app for its limits. Sample data is shown."
+                  : "Live asks each signed-in profile's official app for its 5-hour and weekly limits."
     }
 }
 
@@ -39,6 +39,7 @@ struct UsageSettingsSection: View {
     @AppStorage(UsagePreferences.consentKey) private var consented = false
     @AppStorage(UsagePreferences.intervalKey) private var interval = 0
     @State private var confirmingLive = false
+    @State private var gate: UnverifiedGateRequest?
 
     private var effectiveSource: UsageSource {
         UsagePreferences.effectiveSource(stored: source, consented: consented)
@@ -50,7 +51,13 @@ struct UsageSettingsSection: View {
                 get: { effectiveSource },
                 set: { choice in
                     guard choice != .live || UsagePreferences.liveQualified else { return }
-                    if choice == .live && !consented { confirmingLive = true } else { select(choice) }
+                    if choice == .live && !consented {
+                        // The one-time "not verified yet" sheet first, then the usage consent.
+                        store.gated($gate) { confirmingLive = true }
+                    } else {
+                        select(choice)
+                        if !store.isFixture, store.snapshot != nil { store.perform(.setUsageMode(choice)) }
+                    }
                 }
             )) {
                 Text(UsageSource.local.title).tag(UsageSource.local)
@@ -100,11 +107,15 @@ struct UsageSettingsSection: View {
             Text("Usage")
         }
         .onChange(of: interval) { _, _ in store.scheduleLiveRefresh() }
+        .unverifiedGate($gate, store: store)
         .sheet(isPresented: $confirmingLive) {
             LiveUsageConsentSheet(isFixture: store.isFixture) {
                 guard UsagePreferences.liveQualified else { return }
-                consented = true
-                select(.live)
+                store.enableLiveUsage { ok in
+                    guard ok else { return }
+                    consented = true
+                    select(.live)
+                }
             }
         }
     }
@@ -131,7 +142,7 @@ struct LiveUsageConsentSheet: View {
                 Text("Turn on live usage?")
                     .font(.headline)
             }
-            Text("LIVE usage asks the profile's qualified official client for limits using its stored sign-in. Provider restrictions are possible. LIVE remains unverified against real accounts.")
+            Text("Live usage asks each profile's official app for its limits, using that profile's own sign-in. The provider may restrict accounts that are checked this way. Live usage isn't verified against real accounts yet.")
                 .fixedSize(horizontal: false, vertical: true)
             Text(UsagePreferences.liveUnavailable(isFixture: isFixture))
                 .font(.callout)
@@ -161,6 +172,11 @@ struct UsageSection: View {
         Section {
             if let label = report?.planLabel {
                 LabeledContent("Plan", value: label)
+                    .foregroundStyle(SettingsTypography.supportingInk)
+            }
+            if report?.unverified == true {
+                Label("Live usage · read before isolation is verified", systemImage: "exclamationmark.shield")
+                    .font(SettingsTypography.supporting)
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
             if let window = report?.fiveHour { UsageWindowRow(title: "5-hour window", window: window) }

@@ -9,6 +9,7 @@ struct GeneralPage: View {
     @AppStorage(ThemeChoice.key) private var theme = ThemeChoice.automatic.rawValue
     @State private var binding: BindTarget?
     @State private var confirmation: Confirmation?
+    @State private var gate: UnverifiedGateRequest?
 
     private var appearanceOverrideReason: String? {
         AppearanceMode.launchOverride == nil ? nil
@@ -114,8 +115,35 @@ struct GeneralPage: View {
                             .foregroundStyle(SettingsTypography.supportingInk)
                     }
                 }
+                ForEach(Provider.allCases, id: \.self) { provider in
+                    let app = store.snapshot?.desktopBindings[provider]
+                    LabeledContent {
+                        Button("Choose…") {
+                            let choose = { binding = BindTarget(provider: provider, kind: .app) }
+                            if SetupBinding.desktopBindingClosed(provider: provider, isFixture: store.isFixture,
+                                                                 unverified: store.unverifiedLaunch) {
+                                store.gated($gate, choose)
+                            } else {
+                                choose()
+                            }
+                        }
+                        .accessibilityLabel("Choose \(provider.desktopApp)")
+                        .disabledReason(store.snapshot == nil ? "Local metadata must load before you can choose apps." : nil)
+                    } label: {
+                        Text(provider.desktopApp)
+                        Text(app?.state == .ok
+                             ? "App: \(app?.displayPath ?? provider.desktopApp). Each profile opens it with its own data folder."
+                             : "Not chosen yet. Each profile opens it with its own data folder.")
+                            .foregroundStyle(SettingsTypography.supportingInk)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                }
             } header: {
                 Text("Provider Tools")
+            } footer: {
+                Text("Used by every profile of that provider. Profiles keep their own sign-ins and data.")
+                    .foregroundStyle(SettingsTypography.supportingInk)
             }
 
             Section {
@@ -138,6 +166,7 @@ struct GeneralPage: View {
         .themedFormStyle()
         .bindSheet($binding, store: store)
         .confirming($confirmation, store: store)
+        .unverifiedGate($gate, store: store)
     }
 
     /// After a failed load: copy fixed diagnostics. Debug builds launched with `--developer-larp`

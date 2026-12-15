@@ -307,15 +307,16 @@ public actor ProcessLarpClient: LarpClient {
     }
 
     public func usage(source: UsageSource) async throws -> [String: UsageReport] {
-        guard source == .local else { throw ClientError.commandUnavailable }
-        let output = try await transport.run(["cc", "usage", "--local", "--json"], mutation: false)
+        // LIVE asks each profile's official client, so it gets the longer bridge deadline.
+        let output = try await transport.run(["cc", "usage", source == .live ? "--live" : "--local", "--json"],
+                                             mutation: source == .live)
         try Task.checkCancellation()
         let envelope = try CLIContract.decode(output.stdout, exit: output.status)
         if envelope.command == "parse", !envelope.ok { throw ClientError.commandUnavailable }
         guard envelope.command == "usage" else { throw ClientError.invalidResponse }
         guard envelope.ok else { throw Self.refusal(code: envelope.error?.code) }
         guard case let .usage(usage) = envelope.data else { throw ClientError.invalidResponse }
-        return try usage.localReports()
+        return try source == .live ? usage.liveReports() : usage.localReports()
     }
     /// Display-only: `<root>/profiles/<id>/cli` yields `<root>`. Never used as a path.
     static func dataFolder(cliPath: String, id: String) -> String? {
@@ -387,6 +388,10 @@ public actor ProcessLarpClient: LarpClient {
             return ["settings", "unverified-launch"] + (on ? ["on", "--yes"] : ["off"])
         case .shellSetup:
             return ["shell-setup", "zsh", "--apply", "--yes"]
+        case .enableLiveUsage:
+            return ["settings", "usage", "live", "on", "--acknowledge-risk"]
+        case let .setUsageMode(source):
+            return ["settings", "usage", "mode", source == .live ? "live" : "local"]
         case let .addAlias(alias, id, desktop, shadow):
             guard LarpNames.isValidAlias(alias, shadow: shadow) else { throw ClientError.invalidName }
             return ["alias", "add", alias, try name(id)] + (desktop ? ["--desktop"] : []) + (shadow ? ["--shadow"] : [])

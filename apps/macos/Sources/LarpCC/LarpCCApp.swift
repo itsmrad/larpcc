@@ -240,6 +240,30 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Open … app: turns the profile's desktop surface on when needed, then opens the app with
+    /// the profile's own data folder (D68). There is no separate toggle to find first.
+    func openDesktop(_ profile: Profile) {
+        guard profile.desktopEnabled else {
+            perform(.setSurface(profileID: profile.id, surface: .desktop, enabled: true)) { [weak self] failure in
+                guard failure == nil else { return }
+                Task { @MainActor [weak self] in self?.perform(.open(profileID: profile.id, surface: .desktop)) }
+            }
+            return
+        }
+        perform(.open(profileID: profile.id, surface: .desktop))
+    }
+
+    /// Picking Live: the stage 11 consent (`settings usage live on --acknowledge-risk`), then
+    /// `settings usage mode live`. The caller then refreshes usage.
+    func enableLiveUsage(completion: @escaping (Bool) -> Void) {
+        perform(.enableLiveUsage) { [weak self] failure in
+            guard failure == nil else { completion(false); return }
+            Task { @MainActor [weak self] in
+                self?.perform(.setUsageMode(.live)) { completion($0 == nil) }
+            }
+        }
+    }
+
     // MARK: Terminal commands for new profiles (D67)
 
     private static let terminalSetupOfferedKey = "terminalSetupOffered"
@@ -254,19 +278,52 @@ final class AppStore: ObservableObject {
             guard let self, let id = self.snapshot?.profiles.first(where: { $0.name == name })?.id,
                   LarpNames.isValidAlias(name) else { return }
             if self.snapshot?.profiles.contains(where: { $0.aliases.contains(name) }) == true { return }
-            self.perform(.addAlias(name: name, profileID: id)) { [weak self] failure in
-                guard let self else { return }
-                if let failure {
-                    self.message = "Profile created, but its terminal command “\(name)” couldn't be added. \(failure)"
-                    return
-                }
-                if !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
-                    UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
-                    self.terminalSetupOffer = name
-                } else {
-                    self.message = "In a new terminal window, type \(name) to open \(self.snapshot?.profiles.first { $0.id == id }?.provider.toolName ?? "the tool") in this profile."
-                }
+            self.addTerminalCommand(name, profileID: id)
+        }
+    }
+
+    /// A same-name command that already exists on this Mac, waiting for the user's choice.
+    struct ShadowOffer: Identifiable { let name: String; let profileID: String; var id: String { name } }
+    @Published var shadowOffer: ShadowOffer?
+
+    /// Adds a terminal command for a profile (never the desktop app). An existing command with
+    /// that name is shadowed only after asking.
+    func addTerminalCommand(_ name: String, profileID: String, shadow: Bool = false) {
+        perform(.addAlias(name: name, profileID: profileID, shadow: shadow)) { [weak self] failure in
+            guard let self else { return }
+            if failure != nil, !shadow, self.lastError == .blocked(command: "alias.add") {
+                self.message = nil
+                self.shadowOffer = ShadowOffer(name: name, profileID: profileID)
+                return
             }
+            if let failure {
+                self.message = "The terminal command “\(name)” couldn't be added. \(failure)"
+                return
+            }
+            if !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
+                UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
+                self.terminalSetupOffer = name
+            } else {
+                let tool = self.snapshot?.profiles.first { $0.id == profileID }?.provider.toolName ?? "the command-line tool"
+                self.message = "In a new terminal window, type \(name) to open \(tool) in this profile."
+            }
+        }
+    }
+
+    /// The profile page's "Terminal command" field: replaces the profile's command, or removes
+    /// it when the field is empty.
+    func setTerminalCommand(_ name: String, for profile: Profile) {
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = profile.aliases.first
+        guard new != old ?? "", !busy else { return }
+        guard new.isEmpty || LarpNames.isValidAlias(new) else {
+            message = "Use a lowercase name: letters, digits, - or _, up to 32 characters (not claude or codex)."
+            return
+        }
+        guard let old else { addTerminalCommand(new, profileID: profile.id); return }
+        perform(.removeAlias(name: old)) { [weak self] failure in
+            guard failure == nil, !new.isEmpty else { return }
+            Task { @MainActor [weak self] in self?.addTerminalCommand(new, profileID: profile.id) }
         }
     }
 
@@ -274,8 +331,18 @@ final class AppStore: ObservableObject {
     func applyShellSetup(for name: String) {
         terminalSetupOffer = nil
         perform(.shellSetup) { [weak self] failure in
-            self?.message = failure.map { "LarpCC couldn't update your terminal settings. \($0)" }
-                ?? "Open a new terminal window, then type \(name)."
+            guard let self else { return }
+            guard failure != nil else { self.message = "Open a new terminal window, then type \(name)."; return }
+            switch self.lastError {
+            case .refused(code: "unsafe_path")?:
+                self.message = "LarpCC can't safely change ~/.zshrc: it's a link or belongs to another user. Nothing was changed."
+            case .conflict?, .blocked?:
+                self.message = "~/.zshrc already has a different LarpCC block. Remove the lines between “# >>> larpcc >>>” and “# <<< larpcc <<<”, then try again."
+            case .unsupportedCommand?:
+                self.message = "This version of LarpCC can't change your terminal settings yet."
+            default:
+                self.message = "LarpCC couldn't update your terminal settings. \(failure ?? "")"
+            }
         }
     }
 
@@ -512,6 +579,8 @@ final class AppStore: ObservableObject {
         operation = Task { await refresh() }
     }
     #endif
+    /// How the last change failed, for flows that react to a specific refusal; nil after a success.
+    private(set) var lastError: ClientError?
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
@@ -616,6 +685,7 @@ final class AppStore: ObservableObject {
                 })
             } catch {
                 guard generation == token else { return }
+                lastError = error as? ClientError
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
                 // Every failed action can be copied as fixed diagnostics (command words only).
                 let recorded = await client.lastFailure()
@@ -631,6 +701,7 @@ final class AppStore: ObservableObject {
             guard generation == token, !Task.isCancelled else { return }
             mutating = false
             diagnostics = nil
+            lastError = nil
             // The change succeeded; a failed follow-up read is reported on its own.
             do {
                 let value = try await client.snapshot()

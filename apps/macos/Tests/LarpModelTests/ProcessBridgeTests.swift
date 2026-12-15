@@ -11,7 +11,7 @@ final class ProcessBridgeTests: XCTestCase {
     }
     func testEveryFrozenExampleAndErrorVariant() throws {
         let prospectiveCommands: Set<String> = ["host.list", "host.show", "host.check", "host.catalog.list",
-                                                 "settings.usage", "settings.usage.live", "settings.usage.interval",
+                                                 "settings.usage",
                                                  "provider.evidence", "profile.show.extras", "profile.display-name", "profile.launch-args",
                                                  "provider.uninstall"]
         var checkedProspective: Set<String> = []

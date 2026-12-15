@@ -12,6 +12,9 @@ struct ProfilePage: View {
     @State private var gate: UnverifiedGateRequest?
     @State private var signIn: SignInState?
     @State private var confirmingLogout = false
+    /// The "Terminal command" field; starts as the profile's command (its first alias).
+    @State private var commandName = ""
+    @FocusState private var commandFocused: Bool
 
     var body: some View {
         Form {
@@ -49,13 +52,24 @@ struct ProfilePage: View {
 
             Section("Configuration") {
                 Toggle("Command line", isOn: surfaceBinding(.cli))
-                Toggle(isOn: surfaceBinding(.desktop)) {
-                    Text("Desktop app")
-                    Text("Keeps a separate \(profile.provider.desktopApp) data folder for this profile.")
+                LabeledContent {
+                    TextField("Terminal command", text: $commandName, prompt: Text("No command"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(SettingsTypography.body.monospaced())
+                        .frame(width: 180)
+                        .focused($commandFocused)
+                        .onSubmit { store.setTerminalCommand(commandName, for: profile) }
+                        .disabled(store.busy || profile.recoverable)
+                } label: {
+                    Text("Terminal command")
+                    Text(commandName.isEmpty
+                         ? "Empty means no command. Type a name and press Return to add one."
+                         : "Type \(commandName) in a terminal to open \(profile.provider.toolName) in this profile. Press Return to save a change.")
                         .foregroundStyle(SettingsTypography.supportingInk)
                 }
                 LabeledContent {
-                    Button("Choose…") {
+                    Button("Change…") {
                         if bindingNeedsOptIn {
                             store.gated($gate) { binding = BindTarget(provider: profile.provider, kind: .app) }
                         } else {
@@ -70,7 +84,7 @@ struct ProfilePage: View {
                             Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
                                 .accessibilityLabel("Needs attention")
                         }
-                        Text("\(profile.provider.desktopApp)")
+                        Text("Desktop app")
                     }
                     Text(bindingDetail)
                         .truncationMode(.middle)
@@ -124,6 +138,12 @@ struct ProfilePage: View {
         }
         // Sign-in state is read when the page opens, after a change, and when LarpCC comes back to the front.
         .task(id: "\(profile.id)-\(snapshot.revision ?? "")-\(store.unverifiedLaunch)") { await loadSignIn() }
+        .onAppear { commandName = profile.aliases.first ?? "" }
+        .onChange(of: profile.aliases) { _, aliases in if !commandFocused { commandName = aliases.first ?? "" } }
+        .onChange(of: commandFocused) { _, focused in
+            // Leaving the field saves it, like Return.
+            if !focused { store.setTerminalCommand(commandName, for: profile) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await loadSignIn() }
         }
@@ -184,7 +204,7 @@ struct ProfilePage: View {
                     .help("Copy the command that opens \(profile.provider.toolName) in this profile")
                     .disabledReason(terminalReason)
                 Button {
-                    store.gated($gate) { store.perform(.open(profileID: profile.id, surface: .desktop)) }
+                    store.gated($gate) { store.openDesktop(profile) }
                 } label: {
                     Label("Open \(profile.provider.desktopApp)", systemImage: "macwindow")
                 }
@@ -203,7 +223,7 @@ struct ProfilePage: View {
         var parts: [String] = []
         if let reason = terminalUnavailableReason { parts.append(reason) }
         else if !profile.aliases.isEmpty { parts.append("In a terminal, type \(profile.aliases[0]) to open \(profile.provider.toolName) in this profile.") }
-        if let reason = desktopLaunchReason, profile.desktopEnabled { parts.append(reason) }
+        if let reason = desktopLaunchReason { parts.append(reason) }
         if !store.unverifiedLaunch { parts.append("The first launch asks you to confirm once that isolation isn't verified yet.") }
         return parts.joined(separator: " ")
     }
@@ -276,8 +296,7 @@ struct ProfilePage: View {
     private var desktopLaunchReason: String? {
         if store.isFixture { return "Launching is unavailable in sample mode." }
         if profile.recoverable { return "Finish the interrupted delete first." }
-        if !profile.desktopEnabled { return "Turn on Desktop app to open it." }
-        if profile.desktopBinding?.state != .ok { return "Choose \(profile.provider.desktopApp) in Configuration first." }
+        if profile.desktopBinding?.state != .ok { return "Choose \(profile.provider.desktopApp) under Desktop app first." }
         if store.busy { return "Wait for the current operation to finish." }
         return nil
     }
@@ -290,7 +309,7 @@ struct ProfilePage: View {
     private var bindingDetail: String {
         switch profile.desktopBinding?.state {
         case .ok:
-            return [profile.desktopBinding?.displayPath, profile.desktopBinding.map(\.versionTitle)]
+            return "App: " + [profile.desktopBinding?.displayPath, profile.desktopBinding.map(\.versionTitle)]
                 .compactMap { $0 }.joined(separator: " · ")
         case .invalid:
             return "The app needs attention. Choose it again."

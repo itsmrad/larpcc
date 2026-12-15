@@ -11,7 +11,20 @@ struct WireUsage: Decodable {
         guard requested_mode == .local else { throw ClientError.invalidResponse }
         var reports: [String: UsageReport] = [:]
         for row in profiles {
-            guard row.mode == .local, row.source != .liveEndpoint,
+            guard row.mode == .local, row.source != .liveEndpoint, row.unverified == nil,
+                  reports.updateValue(row.report, forKey: row.profile_id) == nil else {
+                throw ClientError.invalidResponse
+            }
+        }
+        return reports
+    }
+
+    /// `usage --live`: one LIVE row per profile; a signed-out or failed profile carries reasons.
+    func liveReports() throws -> [String: UsageReport] {
+        guard requested_mode == .live else { throw ClientError.invalidResponse }
+        var reports: [String: UsageReport] = [:]
+        for row in profiles {
+            guard row.mode == .live, row.source == nil || row.source == .liveEndpoint,
                   reports.updateValue(row.report, forKey: row.profile_id) == nil else {
                 throw ClientError.invalidResponse
             }
@@ -41,6 +54,8 @@ struct WireUsage: Decodable {
         let plan: Plan?
         let windows: Windows
         let reset_credits: Credits
+        /// Stage 29: LIVE rows read before isolation is verified. Absent from older larp builds.
+        let unverified: Bool?
 
         var report: UsageReport {
             let label = plan.flatMap { plan in
@@ -50,7 +65,7 @@ struct WireUsage: Decodable {
                                weekly: windows.weekly.window, resetCredits: reset_credits.value, captureSource: source,
                                planLabel: label, extra: (windows.extra ?? []).map {
                 UsageReport.ExtraWindow(label: $0.label, window: $0.value.window)
-            })
+            }, unverified: unverified == true)
         }
     }
 
