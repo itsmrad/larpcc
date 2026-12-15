@@ -372,6 +372,7 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                 | ProfileAction::LaunchArgs(_)
                 | ProfileAction::Show { extras: true, .. }
                 | ProfileAction::PlanLabel(_)
+                | ProfileAction::Adopt { .. }
                 | ProfileAction::Delete { .. } => {
                     return Err(UNSUPPORTED.into());
                 }

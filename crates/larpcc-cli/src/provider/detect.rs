@@ -11,7 +11,12 @@ pub(crate) const UNSUPPORTED_MESSAGE: &str = "Provider detection is supported on
 
 pub(crate) fn collect(registry: &Registry, provider: Option<Provider>) -> Result<Value, Error> {
     #[cfg(unix)]
-    return unix::collect(registry, provider);
+    {
+        let mut data = unix::collect(registry, provider)?;
+        let externals = registry.externals()?;
+        data["default_homes"] = super::default_home::rows(&externals, provider);
+        Ok(data)
+    }
     #[cfg(not(unix))]
     {
         let _ = (registry, provider);
@@ -63,6 +68,7 @@ pub(crate) fn human(data: &Value) -> String {
     if output.is_empty() {
         output.push_str("No provider installations found.\n");
     }
+    output.push_str(&super::default_home::human(&data["default_homes"]));
     if data["limited"] == true {
         output.push_str("Scan limit reached. Results may be incomplete.\n");
     }

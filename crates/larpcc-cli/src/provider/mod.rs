@@ -1,5 +1,6 @@
 use crate::registry::{Error, Provider};
 use std::path::{Component, Path};
+pub(crate) mod default_home;
 pub(crate) mod detect;
 pub(crate) mod evidence;
 pub(crate) mod version;

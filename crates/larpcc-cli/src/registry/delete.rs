@@ -218,6 +218,8 @@ fn deletion_id(
     name: &ProfileName,
     recover: bool,
 ) -> Result<ProfileId, Error> {
+    // External homes are never deletion targets, whatever a journal says.
+    store::refuse_external(data, name)?;
     match journal {
         Some(Journal::Delete {
             transaction: tx, ..

@@ -94,6 +94,13 @@ pub enum McpAction {
     Sync,
 }
 impl McpCommand {
+    /// The single profile a switch targets, for the external-profile guard.
+    pub(crate) fn target_profile(&self) -> Option<&ProfileName> {
+        match self {
+            Self::Enable { profile, .. } | Self::Disable { profile, .. } => profile.as_ref(),
+            _ => None,
+        }
+    }
     pub fn command(&self) -> &'static str {
         match self {
             Self::Add { .. } => "mcp.add",

@@ -26,7 +26,7 @@ pub use model::{
     BindOutcome, Binding, BindingState, DirStatus, Profile, ProfileEntry, ProfileId, ProfileName,
     Provider,
 };
-pub use model::{LaunchTarget, ProfileState, Surface};
+pub use model::{ExternalProfile, LaunchTarget, ProfileState, Surface};
 use std::path::{Path, PathBuf};
 
 fn open_remote_metadata(path: &Path) -> Result<Option<crate::platform::CheckedObject>, Error> {
@@ -45,6 +45,9 @@ fn open_remote_metadata(path: &Path) -> Result<Option<crate::platform::CheckedOb
         Ok(Some(object))
     })
 }
+
+/// Adopted records and the (provider, reason) rows that were skipped.
+pub(crate) type Adoption = (Vec<ExternalProfile>, Vec<(Provider, &'static str)>);
 
 pub struct Registry {
     root: PathBuf,
@@ -290,6 +293,53 @@ impl Registry {
             self.observed.set(Some(revision));
             entry
         })
+    }
+    /// Adopted default-home records from the revision-checked snapshot.
+    pub(crate) fn externals(&self) -> Result<Vec<ExternalProfile>, Error> {
+        let _ancestors = crate::platform::anchor(self.root())?.ancestors;
+        let _fixed = store::fixed(self.root())?;
+        let (data, _lock) = store::snapshot(self.root(), self.expected)?;
+        self.observed.set(Some(data.revision));
+        Ok(data.external_profiles)
+    }
+    /// Fixed refusal before any command that could touch a profile home.
+    pub(crate) fn refuse_external(&self, name: &ProfileName) -> Result<(), Error> {
+        if self.externals()?.iter().any(|e| &e.name == name) {
+            return Err(Error::ExternalProfile { name: name.clone() });
+        }
+        Ok(())
+    }
+    /// Record default homes as external profiles; returns adopted and skipped rows.
+    pub(crate) fn adopt(
+        &self,
+        requests: Vec<(Provider, ProfileName)>,
+        strict: bool,
+    ) -> Result<Adoption, Error> {
+        let outcome = store::external(
+            self.root(),
+            store::External::Adopt(requests, strict),
+            self.expected,
+        )?
+        .ok_or(Error::Conflict)?;
+        self.observed.set(Some(outcome.revision));
+        Ok((outcome.profiles, outcome.skipped))
+    }
+    /// Rename or forget an external record; `None` when `name` is not external.
+    pub(crate) fn change_external(
+        &self,
+        name: &ProfileName,
+        rename_to: Option<ProfileName>,
+    ) -> Result<Option<ExternalProfile>, Error> {
+        let op = match rename_to {
+            Some(to) => store::External::Rename(name.clone(), to),
+            None => store::External::Forget(name.clone()),
+        };
+        Ok(
+            store::external(self.root(), op, self.expected)?.and_then(|outcome| {
+                self.observed.set(Some(outcome.revision));
+                outcome.profiles.into_iter().next()
+            }),
+        )
     }
     pub fn forget(&self, name: &ProfileName) -> Result<ProfileEntry, Error> {
         store::mutate_checked(

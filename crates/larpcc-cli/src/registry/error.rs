@@ -103,6 +103,12 @@ pub enum Error {
     NotFound {
         name: ProfileName,
     },
+    ExternalProfile {
+        name: ProfileName,
+    },
+    DefaultHomeMissing {
+        provider: Provider,
+    },
     NameTaken {
         name: ProfileName,
     },
@@ -248,10 +254,17 @@ impl fmt::Display for Error {
             }
             Self::NewerSchema { path, found } => write!(
                 f,
-                "registry {} uses schema version {found}; this Larp CC supports version 4",
+                "registry {} uses schema version {found}; this Larp CC supports version 5",
                 crate::registry::display::path(path)
             ),
             Self::NotFound { name } => write!(f, "no profile named {name}"),
+            Self::DefaultHomeMissing { provider } => {
+                write!(f, "no existing {provider} default home was found")
+            }
+            Self::ExternalProfile { name } => write!(
+                f,
+                "profile {name} is an adopted external profile; Larp CC never modifies its home"
+            ),
             Self::NameTaken { name } => write!(f, "a profile named {name} already exists"),
             Self::Busy { path } => write!(
                 f,
@@ -324,6 +337,9 @@ impl Error {
             ),
             Self::NewerSchema { .. } => "upgrade Larp CC; the file was not modified".into(),
             Self::NotFound { .. } => "run 'larp cc profile list'".into(),
+            Self::ExternalProfile { name } => format!(
+                "use the provider directly, or 'larp cc profile forget {name} --yes' to drop only the record"
+            ),
             Self::AliasNotFound => "run 'larp cc alias list'".into(),
             Self::AliasInvalid => "run standard larp; restore the original alias files before retrying. For pending recovery or files you cannot restore, see Manual alias recovery in the Stage 05 guide".into(),
             Self::Busy { .. } => "retry when the other command finishes".into(),
