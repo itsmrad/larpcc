@@ -10,6 +10,10 @@ public struct ImportScan: Decodable, Sendable {
         /// `ok`, `absent` or `refused`.
         public let state: String
         public let reason: String?
+
+        public init(id: String, provider: Provider?, path: String, state: String, reason: String? = nil) {
+            self.id = id; self.provider = provider; self.path = path; self.state = state; self.reason = reason
+        }
     }
 
     public struct Item: Decodable, Sendable, Identifiable, Equatable {
@@ -51,12 +55,6 @@ public struct ImportScan: Decodable, Sendable {
 
     /// The items ticked by default: every new one.
     public var defaultSelection: Set<String> { Set(items.filter(\.importable).map(\.id)) }
-}
-
-extension ImportScan.Source {
-    public init(id: String, provider: Provider?, path: String, state: String, reason: String? = nil) {
-        self.id = id; self.provider = provider; self.path = path; self.state = state; self.reason = reason
-    }
 }
 
 /// Plain wording for import scans, in fixed text only.

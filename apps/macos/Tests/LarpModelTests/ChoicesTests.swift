@@ -3,7 +3,7 @@ import XCTest
 
 /// Choice lists from detection, managed installs with progress, and imports (D63/D64).
 final class ChoicesTests: XCTestCase {
-    private func exe(_ provider: Provider = .claude, _ path: String, kind: String = "homebrew", bindable: Bool = true,
+    private func exe(_ provider: Provider, _ path: String, kind: String = "homebrew", bindable: Bool = true,
                      reason: String? = nil, qualified: Bool = false, bound: Bool = false, version: String? = "1.2.3",
                      ino: String? = nil) -> ProviderDetection.Executable {
         .init(provider: provider, path: path, resolved_path: path, identity: .init(kind: "unix", dev: "1", ino: ino ?? path),
@@ -22,11 +22,11 @@ final class ChoicesTests: XCTestCase {
 
     func testRankingRecommendsTheBestUsableCopyAndKeepsTheRestVisible() {
         let scan = detection([
-            exe("/usr/local/bin/claude", kind: "npm"),
-            exe("/fixture/shared/claude", kind: "unknown", bindable: false, reason: "is writable by group or other users"),
-            exe("/opt/homebrew/bin/claude", qualified: true),
-            exe("/opt/homebrew/Cellar/claude/1/bin/claude", qualified: true, bound: true, ino: "/opt/homebrew/bin/claude"),
-            exe("/Users/me/.local/bin/claude", kind: "native", version: nil),
+            exe(.claude, "/usr/local/bin/claude", kind: "npm"),
+            exe(.claude, "/fixture/shared/claude", kind: "unknown", bindable: false, reason: "is writable by group or other users"),
+            exe(.claude, "/opt/homebrew/bin/claude", qualified: true),
+            exe(.claude, "/opt/homebrew/Cellar/claude/1/bin/claude", qualified: true, bound: true, ino: "/opt/homebrew/bin/claude"),
+            exe(.claude, "/Users/me/.local/bin/claude", kind: "native", version: nil),
             exe(.codex, "/usr/local/bin/codex", kind: "npm")
         ])
         let tools = InstallChoices.tools(scan, provider: .claude)
@@ -42,7 +42,7 @@ final class ChoicesTests: XCTestCase {
         XCTAssertNil(tools[0].unavailableReason)
         XCTAssertEqual(InstallChoices.plainReason("something new"), "LarpCC can't confirm this copy is safe to use.")
 
-        let unusable = InstallChoices.tools(detection([exe("/x/claude", bindable: false, reason: "does not exist")]), provider: .claude)
+        let unusable = InstallChoices.tools(detection([exe(.claude, "/x/claude", bindable: false, reason: "does not exist")]), provider: .claude)
         XCTAssertFalse(unusable.contains(where: \.recommended), "Nothing unusable is ever recommended")
 
         let apps = InstallChoices.apps(scan, provider: .codex)

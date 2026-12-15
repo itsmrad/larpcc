@@ -72,7 +72,7 @@ struct InstallProgressStream {
         switch event {
         case "phase":
             guard Set(object.keys) == ["event", "phase"], let phase = object["phase"] as? String,
-                  phases.contains(phase) else { throw ClientError.invalidResponse }
+                  InstallProgress.phases.contains(phase) else { throw ClientError.invalidResponse }
             return .phase(phase)
         case "download":
             guard Set(object.keys) == ["event", "received", "total"], let received = object["received"] as? String,
