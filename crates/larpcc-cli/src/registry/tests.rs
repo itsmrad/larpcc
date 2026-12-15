@@ -234,11 +234,11 @@ fn r04_invalid_unchanged() {
 fn r05_newer() {
     let (_t, r) = fixture();
     initialize(&r);
-    write(&r, r#"{"version":5,"future":true}"#);
+    write(&r, r#"{"version":6,"future":true}"#);
     let before = bytes(&r);
     assert!(matches!(
         r.add(name("x"), Provider::Codex),
-        Err(Error::NewerSchema { found: 5, .. })
+        Err(Error::NewerSchema { found: 6, .. })
     ));
     assert_eq!(before, bytes(&r));
 }
@@ -649,7 +649,7 @@ fn r20_errors() {
                 path: p.clone(),
                 found: 3,
             },
-            "registry /root/registry.json uses schema version 3; this Larp CC supports version 4",
+            "registry /root/registry.json uses schema version 3; this Larp CC supports version 5",
             Some("upgrade Larp CC; the file was not modified"),
         ),
         (
