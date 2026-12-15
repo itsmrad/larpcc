@@ -72,7 +72,7 @@ struct GeneralPage: View {
             UsageSettingsSection(store: store)
             MenuBarSettingsSection(store: store)
 
-            Section("Command-line tool") {
+            Section("LarpCC Setup") {
                 LabeledContent("Setup") {
                     Button("Run setup again") { store.sheet = .onboarding }
                 }

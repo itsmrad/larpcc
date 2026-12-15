@@ -92,7 +92,10 @@ struct ProfilePage: View {
             Text("LarpCC opens Terminal and runs the official sign-out for this profile only. Your other profiles stay signed in.")
         }
         // Sign-in state is read when the page opens, after a change, and when LarpCC comes back to the front.
-        .task(id: "\(profile.id)-\(snapshot.revision ?? "")-\(store.unverifiedLaunch)") { await loadSignIn() }
+        .task(id: "\(profile.id)-\(snapshot.revision ?? "")-\(store.unverifiedLaunch)") {
+            await loadSignIn()
+            store.refreshLiveUsageIfDue()
+        }
         .onAppear { commandName = profile.terminalCommand ?? "" }
         .onChange(of: profile.aliases) { _, _ in if !commandFocused { commandName = profile.terminalCommand ?? "" } }
         // After any change (or a failed one), the field shows the command larp really has.
@@ -102,7 +105,11 @@ struct ProfilePage: View {
             if !focused { store.setTerminalCommand(commandName, for: profile) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await loadSignIn() }
+            // Back from Terminal (e.g. after Log In): check sign-in, then usage (throttled).
+            Task {
+                await loadSignIn()
+                store.refreshLiveUsageIfDue()
+            }
         }
         .confirmationDialog("Delete “\(profile.name)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button(store.isFixture ? "Delete Sample Profile" : "Delete Profile Folder", role: .destructive) {
@@ -314,8 +321,11 @@ struct ProfilePage: View {
         do {
             let state = try await store.signInState(profileID: profile.id, revision: snapshot.revision)
             guard !Task.isCancelled else { return }
+            let justSignedIn = state == .signedIn && signIn != nil && signIn != .signedIn
             signIn = state
             signInError = nil
+            // A completed Log In shows its usage right away.
+            if justSignedIn { store.refreshLiveUsageIfDue(force: true) }
         } catch ClientError.staleSelection {
             // The snapshot moved; the next refresh reads again.
         } catch {

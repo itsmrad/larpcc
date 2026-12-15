@@ -37,7 +37,8 @@ struct UnverifiedLaunchSheet: View {
                  + "If your normal login gets signed out, just sign in again.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("This applies to signing in, opening profiles in Terminal, their terminal commands and their desktop apps. "
-                 + "You're asked once; you can turn it off again later.")
+                 + "It also turns on live usage: LarpCC asks each signed-in profile's official app for its 5-hour and weekly limits. "
+                 + "You're asked once; you can turn either off again later.")
                 .font(SettingsTypography.supporting)
                 .foregroundStyle(SettingsTypography.supportingInk)
                 .fixedSize(horizontal: false, vertical: true)

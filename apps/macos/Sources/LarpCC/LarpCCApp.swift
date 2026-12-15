@@ -204,11 +204,51 @@ final class AppStore: ObservableObject {
     @Published private var unverifiedThisSession = false
 
     /// Continue on the one-time sheet: turns the opt-in on, then reports the outcome.
+    /// Continue on the one-time sheet (D73): unlocks sign-in and launching, then live usage
+    /// (consent and mode). A failure turning on live usage doesn't undo the unlock.
     func acknowledgeUnverified(completion: @escaping (String?) -> Void) {
         perform(.setUnverifiedLaunch(true)) { [weak self] failure in
-            if failure == nil { self?.unverifiedThisSession = true }
-            completion(failure)
+            guard let self, failure == nil else { completion(failure); return }
+            self.unverifiedThisSession = true
+            Task { @MainActor [weak self] in
+                guard let self else { completion(nil); return }
+                self.turnOnLiveUsage { _ in completion(nil) }
+            }
         }
+    }
+
+    /// Live usage is on in LarpCC (consent given here and the source set to Live).
+    var liveUsageOn: Bool { UsagePreferences.source == .live }
+
+    /// Live consent and mode in larp, then the app's own setting, then a first live read.
+    func turnOnLiveUsage(completion: ((String?) -> Void)? = nil) {
+        enableLiveUsage { [weak self] ok in
+            guard let self else { return }
+            if ok {
+                if !self.isFixture {
+                    UserDefaults.standard.set(true, forKey: UsagePreferences.consentKey)
+                    UserDefaults.standard.set(UsageSource.live.rawValue, forKey: UsagePreferences.sourceKey)
+                }
+                self.objectWillChange.send()
+                self.lastLiveRead = nil
+                self.scheduleLiveRefresh()
+                Task { @MainActor [weak self] in self?.refreshLiveUsageIfDue() }
+            }
+            completion?(ok ? nil : "Live usage couldn't be turned on. \(self.message ?? "")")
+        }
+    }
+
+    /// When the last live read started; reads on page open and window focus are throttled.
+    private var lastLiveRead: Date?
+    private static let liveReadSpacing: TimeInterval = 60
+
+    /// Live usage for every signed-in profile, at most once a minute unless `force` (after a
+    /// sign-in). Local usage already follows every refresh.
+    func refreshLiveUsageIfDue(force: Bool = false) {
+        guard liveUsageOn, !usageLoading, snapshot != nil else { return }
+        if !force, let last = lastLiveRead, Date().timeIntervalSince(last) < Self.liveReadSpacing { return }
+        lastLiveRead = Date()
+        refreshUsage()
     }
 
     /// The command line for a profile's terminal command, for "Copy Command". Nil in sample mode.

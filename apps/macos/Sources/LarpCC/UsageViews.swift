@@ -166,6 +166,7 @@ struct UsageSection: View {
     @ObservedObject var store: AppStore
     let profile: Profile
     @State private var extrasExpanded = false
+    @State private var gate: UnverifiedGateRequest?
 
     var body: some View {
         let report = store.usage[profile.id]
@@ -191,6 +192,19 @@ struct UsageSection: View {
                     extrasExpanded.toggle()
                 }
                 .buttonStyle(.borderless)
+            }
+            if !store.isFixture && !store.liveUsageOn {
+                // One click to live 5-hour and weekly numbers (the one-time sheet first, if needed).
+                LabeledContent {
+                    Button("Show Live Usage") {
+                        if store.unverifiedLaunch { store.turnOnLiveUsage() } else { store.gated($gate) {} }
+                    }
+                    .disabled(store.busy || store.snapshot == nil)
+                } label: {
+                    Text("Live usage is off")
+                    Text("Shows this profile's 5-hour and weekly limits and when they reset, straight from its official app.")
+                        .foregroundStyle(SettingsTypography.supportingInk)
+                }
             }
             if report == nil {
                 if store.usageLoading {
@@ -228,6 +242,7 @@ struct UsageSection: View {
                     .font(SettingsTypography.supporting)
             }
         }
+        .unverifiedGate($gate, store: store)
     }
 }
 
