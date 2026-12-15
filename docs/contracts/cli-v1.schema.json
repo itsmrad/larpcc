@@ -1890,6 +1890,7 @@
                 "not_owned",
                 "drifted",
                 "unsafe_path",
+                "writable_by_others",
                 "too_many",
                 "too_large",
                 "invalid"
@@ -1948,6 +1949,7 @@
                 "not_owned",
                 "drifted",
                 "unsafe_path",
+                "writable_by_others",
                 "too_many",
                 "too_large",
                 "invalid"

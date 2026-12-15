@@ -559,3 +559,66 @@ fn stage26_adopted_home_drift_and_unreadable_configs() {
     );
     assert_eq!(common::envelope(&remote)["error"]["code"], "unsupported");
 }
+
+#[test]
+fn stage26_duplicates_limits_permissions_and_urls() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = prepared();
+    // Same name, different content in two sources: picking both is refused.
+    skill(&claude(&f).join("skills/notes"), "claude notes\n");
+    skill(&agents(&f).join("notes"), "agents notes\n");
+    let dup = larp(&f, &["cc", "skills", "import", "claude:notes", "agents:notes"], 1);
+    assert_eq!(dup["error"]["code"], "import_duplicate");
+    assert_eq!(
+        larp(&f, &["cc", "skills", "list"], 0)["data"]["skills"],
+        serde_json::json!([])
+    );
+
+    // More than 256 entries refuses the whole source.
+    for n in 0..257 {
+        mkdirs(&codex(&f).join(format!("skills/s{n:03}")));
+    }
+    let many = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(many["data"]["sources"][1]["state"], "refused");
+    assert_eq!(many["data"]["sources"][1]["reason"], "too_many");
+    assert!(
+        !many["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["source"] == "codex")
+    );
+
+    // A group-writable config is refused with a permissions reason and a fix.
+    let config = codex(&f).join("config.toml");
+    fs::write(&config, b"[mcp_servers.x]\nurl = \"https://x.example.invalid/mcp\"\n").unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o620)).unwrap();
+    let writable = larp(&f, &["cc", "mcp", "import", "--scan"], 0);
+    assert_eq!(writable["data"]["sources"][1]["reason"], "writable_by_others");
+    let human = common::exec(
+        f.command_for(&f.install_larp(), &["cc", "mcp", "import", "--scan"]),
+        0,
+    );
+    assert!(common::stdout(&human).contains(&format!("chmod go-w {}", config.display())));
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A wrong URL path is `url`; `/w/app/` and `/w/app` are one project.
+    let project = f.temp.path().join("app-project");
+    create_directory(&project);
+    let servers = serde_json::json!({"mcpServers": {
+        "versioned": {"type": "http", "url": "https://host.example.invalid/v1/mcp"}}});
+    create_file(&project.join(".mcp.json"), servers.to_string().as_bytes());
+    let plain = project.to_str().unwrap().to_owned();
+    let slashed = format!("{plain}/");
+    let a = larp(&f, &["cc", "mcp", "import", "--scan", "--project", &plain], 0);
+    let b = larp(&f, &["cc", "mcp", "import", "--scan", "--project", &slashed], 0);
+    assert_eq!(a["data"]["sources"][2]["id"], b["data"]["sources"][2]["id"]);
+    let id = format!("{}:versioned", a["data"]["sources"][2]["id"].as_str().unwrap());
+    assert_eq!(by_id(&a, &id)["reason"], "url");
+    let twice = larp(
+        &f,
+        &["cc", "mcp", "import", "--scan", "--project", &plain, "--project", &slashed],
+        2,
+    );
+    assert_eq!(twice["error"]["code"], "usage");
+}

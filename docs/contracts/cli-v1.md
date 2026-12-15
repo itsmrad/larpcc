@@ -351,7 +351,9 @@ revision after the last item commits.
   `claude_user`, `codex_config` or `claude_project`.
 - Source `state` is `ok`, `absent` or `refused`. `reason` is null unless
   refused: `relative_env`, `data_root_overlap`, `home_dir`, `shared_home`,
-  `not_owned`, `drifted`, `unsafe_path`, `too_many`, `too_large` or `invalid`.
+  `not_owned`, `drifted`, `unsafe_path`, `writable_by_others` (the file, or a
+  folder on the path, is group- or world-writable; the fix is `chmod go-w`),
+  `too_many`, `too_large` or `invalid`.
   `path` is display data (the directory or file that is, or would be, read).
 - `SkillItem` is `{id,source,name,state,reason,sha256,files,bytes}`.
 - `McpItem` is `{id,source,name,transport,state,reason,needs_setup,env_refs,header_refs,setup}`.

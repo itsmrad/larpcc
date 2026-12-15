@@ -140,6 +140,7 @@ pub(crate) fn source_directory(path: &Path) -> Result<(CheckedObject, platform::
 
 impl Package {
     /// File count and total bytes, for import scans.
+    #[cfg(unix)]
     pub(crate) fn stats(&self) -> (usize, u64) {
         (
             self.files.len(),
@@ -170,15 +171,25 @@ impl Package {
     }
 
     pub fn read(source: &Path) -> Result<Self> {
-        Self::read_with(source, false, None)
+        Self::read_with(source, false, None, MAX_BYTES)
     }
     pub fn source(source: &Path, expected: &FileIdentity) -> Result<Self> {
-        Self::read_with(source, true, Some(expected))
+        Self::read_with(source, true, Some(expected), MAX_BYTES)
+    }
+    /// Like `source`, but reads at most `limit` bytes in all (`TooLarge` beyond).
+    #[cfg(unix)]
+    pub(crate) fn source_within(
+        source: &Path,
+        expected: &FileIdentity,
+        limit: u64,
+    ) -> Result<Self> {
+        Self::read_with(source, true, Some(expected), limit.min(MAX_BYTES))
     }
     fn read_with(
         source: &Path,
         trusted_source: bool,
         expected: Option<&FileIdentity>,
+        limit: u64,
     ) -> Result<Self> {
         let _ancestors = ancestry(source)?;
         let source: PathBuf = source.components().collect();
@@ -197,7 +208,7 @@ impl Package {
             sha256: String::new(),
         };
         let mut total = 0;
-        package.walk(&source, "", 0, &mut total, trusted_source)?;
+        package.walk(&source, "", 0, &mut total, trusted_source, limit)?;
         if !package.files.iter().any(|f| f.path == "SKILL.md") {
             return Err(Error::Unsafe);
         }
@@ -221,6 +232,7 @@ impl Package {
         depth: usize,
         total: &mut u64,
         trusted_source: bool,
+        limit: u64,
     ) -> Result<()> {
         let path = if relative.is_empty() {
             root.to_path_buf()
@@ -253,7 +265,7 @@ impl Package {
                     return Err(Error::TooLarge);
                 }
                 self.directories.push(relative.clone());
-                self.walk(root, &relative, depth + 1, total, trusted_source)?;
+                self.walk(root, &relative, depth + 1, total, trusted_source, limit)?;
             } else {
                 if self.files.len() >= MAX_FILES {
                     return Err(Error::TooLarge);
@@ -262,12 +274,12 @@ impl Package {
                     .map_err(safety_error)?;
                 single_link(&object.file)?;
                 let len = object.file.metadata().map_err(io_error)?.len();
-                if len > MAX_BYTES - *total {
+                if len > limit - *total {
                     return Err(Error::TooLarge);
                 }
                 let mut bytes = Vec::new();
                 (&object.file)
-                    .take(MAX_BYTES - *total + 1)
+                    .take(limit - *total + 1)
                     .read_to_end(&mut bytes)
                     .map_err(io_error)?;
                 if bytes.len() as u64 != len {

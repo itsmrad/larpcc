@@ -35,7 +35,7 @@ has the recorded identity makes that provider's sources `refused`/`drifted`.
 | --- | --- | --- |
 | `claude` (skills) | `<claude home>/skills/<name>/` | [Claude Code skills](https://code.claude.com/docs/en/skills): personal skills at `~/.claude/skills/<name>/SKILL.md`; [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) relocates the config directory. |
 | `codex` (skills) | `<codex home>/skills/<name>/` | [Codex skills](https://learn.chatgpt.com/docs/build-skills); `$CODEX_HOME/skills` is the deprecated user location Codex still loads ([host_roots.rs](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)). |
-| `agents` (skills) | `$HOME/.agents/skills/<name>/` | Codex user skills (`$HOME/.agents/skills`, same references), and the canonical global directory of the skills.sh installer ([vercel-labs/skills](https://github.com/vercel-labs/skills), `src/agents/definitions.ts`, `getCanonicalSkillsDir`). Its Claude Code global directory is `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`, already the `claude` source. Its Codex global directory is `~/.agents/skills`. |
+| `agents` (skills) | `$HOME/.agents/skills/<name>/` | Codex user skills (`$HOME/.agents/skills`, same references), and the canonical global directory of the skills.sh installer ([skills.sh](https://skills.sh)). Its Claude Code global directory is `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`, already the `claude` source. Its Codex global directory is `~/.agents/skills`. |
 | `claude` (MCP) | top-level `mcpServers` of `.claude.json`: `$HOME/.claude.json` when the home is `$HOME/.claude`, else `<home>/.claude.json` (a `CLAUDE_CONFIG_DIR` home) | [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp): user scope lives in `~/.claude.json`; [`.claude/` directory](https://code.claude.com/docs/en/claude-directory): `CLAUDE_CONFIG_DIR` moves `.claude.json`. Per-project (`projects.*.mcpServers`, local scope) entries are never read. |
 | `codex` (MCP) | `[mcp_servers.<name>]` of `<codex home>/config.toml` | [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), `RawMcpServerConfig` in [mcp_types.rs](https://github.com/openai/codex/blob/main/codex-rs/config/src/mcp_types.rs). |
 | `project-<12 hex>` (MCP) | top-level `mcpServers` of `<DIR>/.mcp.json` for each `--project DIR` | Claude Code project scope, same reference. The ID is the first 12 hex digits of SHA-256 over the absolute `DIR` as given. |
@@ -57,12 +57,16 @@ with `too_many`.
 - `.claude.json`, `.mcp.json` and `config.toml` are opened no-follow, must be
   regular files owned by the user and at most 16 MiB, and are parsed in memory.
   Everything except the `mcpServers` / `mcp_servers` value is discarded during
-  parsing; it is never stored, logged or printed. Parse failures report only
-  `invalid`.
+  parsing; it is not stored, logged or printed. Parse failures report only
+  `invalid`. A config file that is group- or world-writable is refused as
+  `writable_by_others`, and so is a skills folder with such a folder on its
+  path; the fix is `chmod go-w <path>` (Linux's default umask 002 causes it).
 - Skills are read through the `skills add` package reader: no-follow,
   regular files only, no symlinks or hardlinks, no dot or credential names,
   1,000 files / 16 MiB / 16 levels, portable names; one scan holds at most 256 MiB of
-  package bytes in all, and later skills are `too_large`. The bytes are hashed and
+  package bytes in all. Folders are read in name order and reading stops once
+  the budget is spent, so later skills are `too_large`. `import ID...` reads only
+  the selected packages. The bytes are hashed and
   **copied** into the managed store; the source is never linked.
 - MCP: only the command path, arguments, environment variable **names** and
   `env_http_headers` / `${VAR}` header references are kept. Environment
@@ -118,3 +122,10 @@ matrix, enable/disable, remove and host catalog sharing treat them as any other.
 Credential files and a session file are FIFO sentinels, so any open would hang.
 `.claude.json` carries fake account fields and literal env values that must
 never appear in output or in the data root.
+
+## Follow-ups (deferred)
+
+- Bind what a scan showed to what an import copies: an `--expected-sha256
+  ID=HEX` option, or a content digest inside skill and MCP IDs, so that an
+  import refuses when a source changed after the user reviewed the scan.
+  Today the import re-scans and copies the current content.
