@@ -309,7 +309,7 @@ public enum AdoptionText {
         if !adopted.isEmpty {
             parts.append("Added existing account\(adopted.count == 1 ? "" : "s"): \(adopted.joined(separator: ", ")).")
         }
-        parts += nameTaken.map(nameTaken)
+        parts += nameTaken.map { AdoptionText.nameTaken($0) }
         parts += missing.map { "The \($0.title) default folder is no longer there." }
         parts += notOwned.map { "The \($0.title) default folder is owned by another user, so it can't be added." }
         return parts.isEmpty ? "No existing accounts to add." : parts.joined(separator: " ")
