@@ -93,11 +93,14 @@ final class LaunchTests: XCTestCase {
         func wire(cli: String, aliases: [(String, String)]) throws -> WireProfile {
             let object: [String: Any] = [
                 "id": "2", "name": "codex1", "provider": "codex", "state": "active",
-                "surfaces": ["cli": ["enabled": true, "path": "/r/profiles/2/cli", "state": cli],
-                             "desktop": ["enabled": false, "path": "/r/profiles/2/desktop", "state": "ok"]],
-                "aliases": aliases.map { ["name": $0.0, "profile_id": "2", "surface": "cli", "path": "/r/bin/\($0.0)", "state": $0.1] },
+                "surfaces": ["cli": ["enabled": true, "path": "/r/profiles/2/cli", "state": cli] as [String: Any],
+                             "desktop": ["enabled": false, "path": "/r/profiles/2/desktop", "state": "ok"] as [String: Any]]
+                    as [String: Any],
+                "aliases": aliases.map { alias -> [String: Any] in
+                    ["name": alias.0, "profile_id": "2", "surface": "cli", "path": "/r/bin/\(alias.0)", "state": alias.1]
+                },
                 "desktop_binding": ["path": NSNull(), "recorded_version": NSNull(), "detected_version": NSNull(),
-                                    "state": "unbound", "qualified": false]
+                                    "state": "unbound", "qualified": false] as [String: Any]
             ]
             return try JSONDecoder().decode(WireProfile.self, from: JSONSerialization.data(withJSONObject: object))
         }
