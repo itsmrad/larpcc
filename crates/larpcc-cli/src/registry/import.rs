@@ -183,7 +183,14 @@ pub(crate) fn human(data: &Value) -> String {
             let _ = writeln!(out, "{line}");
             if i.get("files").is_some() {
                 let path = path_of(&i["source"], &i["name"]);
-                if let Some(hint) = i["reason"].as_str().and_then(|r| reason_hint(r, &path)) {
+                let hint = match (i["reason"].as_str(), i["hidden_entry"].as_str()) {
+                    (Some("hidden_entry"), Some(name)) => Some(format!(
+                        "It contains a hidden file or folder ({name}), which Larp CC doesn't import. Remove it, or import the skill by hand."
+                    )),
+                    (Some(reason), _) => reason_hint(reason, &path),
+                    _ => None,
+                };
+                if let Some(hint) = hint {
                     let _ = writeln!(out, "  {hint}");
                 }
             }
@@ -266,6 +273,8 @@ mod unix {
     enum Payload {
         None,
         Skill(Package),
+        /// A skill refused as `hidden_entry`, with the entry's relative path.
+        Hidden(String),
         Mcp {
             class: Option<&'static str>,
             transport: Option<Transport>,
@@ -363,25 +372,30 @@ mod unix {
         }
     }
 
-    fn package_reason(error: pkg::Error, dir: &Path) -> &'static str {
+    /// The item reason for a package the reader refused, and the hidden
+    /// entry's relative path for `hidden_entry`.
+    fn package_reason(error: pkg::Error, dir: &Path) -> (&'static str, Option<String>) {
         match error {
-            pkg::Error::TooLarge | pkg::Error::FileLimit => "too_large",
-            pkg::Error::Io | pkg::Error::Drift => "unreadable",
+            pkg::Error::TooLarge | pkg::Error::FileLimit => ("too_large", None),
+            pkg::Error::Io | pkg::Error::Drift => ("unreadable", None),
             pkg::Error::Unsafe => package_cause(dir),
-            pkg::Error::Collision => "unsafe_path",
+            pkg::Error::Collision => ("unsafe_path", None),
         }
     }
 
     /// Names why the package reader refused `dir`, so the user can fix it:
-    /// `symlink`, then `not_owned`, then `writable_by_others`, then `acl`;
-    /// `unsafe_path` when none applies. Metadata only and no-follow; dot and
-    /// credential-shaped entries are not touched.
-    fn package_cause(dir: &Path) -> &'static str {
+    /// `symlink`, then `not_owned`, then `writable_by_others`, then
+    /// `hidden_entry` (with the first such path in byte order), then `acl`;
+    /// `unsafe_path` when none applies. Listings and no-follow metadata only;
+    /// dot and credential-shaped entries are never opened or entered, and the
+    /// import's skipped `.DS_Store` and `.git` entries are ignored.
+    fn package_cause(dir: &Path) -> (&'static str, Option<String>) {
         // SAFETY: geteuid takes no arguments and has no memory safety preconditions.
         let me = unsafe { libc::geteuid() };
         let mut paths = Vec::new();
         let mut stack = vec![(dir.to_path_buf(), 0)];
         let mut cause = None;
+        let mut hidden: Option<String> = None;
         while let Some((path, depth)) = stack.pop() {
             if paths.len() > 2 * pkg::MAX_FILES {
                 break;
@@ -403,20 +417,37 @@ mod unix {
             }
             if meta.is_dir() && !meta.file_type().is_symlink() && depth < pkg::MAX_DEPTH {
                 for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
-                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                    if !name.starts_with('.') && !credential_name(&name) {
+                    let raw = entry.file_name().to_string_lossy().into_owned();
+                    let lower = raw.to_ascii_lowercase();
+                    if entry.metadata().is_ok_and(|m| pkg::import_noise(&raw, &m))
+                        || credential_name(&lower)
+                    {
+                        continue;
+                    }
+                    if !raw.starts_with('.') {
                         stack.push((entry.path(), depth + 1));
+                        continue;
+                    }
+                    // Shown to the user, so only plain printable names.
+                    let relative = entry.path();
+                    let relative = relative.strip_prefix(dir).ok().and_then(Path::to_str);
+                    if let Some(relative) = relative.filter(|r| {
+                        r.len() <= 1024 && r.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+                    }) && hidden.as_deref().is_none_or(|h| relative < h)
+                    {
+                        hidden = Some(relative.to_owned());
                     }
                 }
             }
             paths.push(path);
         }
-        match cause {
-            Some(0) => "symlink",
-            Some(1) => "not_owned",
-            Some(_) => "writable_by_others",
-            None if paths.iter().any(|p| crate::platform::acl_refused(p)) => "acl",
-            None => "unsafe_path",
+        match (cause, hidden) {
+            (Some(0), _) => ("symlink", None),
+            (Some(1), _) => ("not_owned", None),
+            (Some(_), _) => ("writable_by_others", None),
+            (None, Some(name)) => ("hidden_entry", Some(name)),
+            (None, None) if paths.iter().any(|p| crate::platform::acl_refused(p)) => ("acl", None),
+            (None, None) => ("unsafe_path", None),
         }
     }
 
@@ -521,7 +552,10 @@ mod unix {
                             *budget = budget.saturating_sub(package.stats().1);
                             (None, Payload::Skill(package))
                         }
-                        Err(error) => (Some(package_reason(error, &path)), Payload::None),
+                        Err(error) => match package_reason(error, &path) {
+                            (reason, Some(name)) => (Some(reason), Payload::Hidden(name)),
+                            (reason, None) => (Some(reason), Payload::None),
+                        },
                     }
                 }
             };
@@ -1167,15 +1201,22 @@ mod unix {
                 let mut v = base;
                 match &i.payload {
                     Payload::Skill(p) => {
-                        let (files, bytes) = p.stats();
+                        let (files, bytes, skipped) = p.stats();
                         v["sha256"] = json!(p.sha256);
                         v["files"] = json!(files);
                         v["bytes"] = json!(bytes);
+                        v["skipped_entries"] = json!(skipped);
+                        v["hidden_entry"] = Value::Null;
                     }
-                    Payload::None => {
+                    Payload::None | Payload::Hidden(_) => {
                         v["sha256"] = Value::Null;
                         v["files"] = Value::Null;
                         v["bytes"] = Value::Null;
+                        v["skipped_entries"] = Value::Null;
+                        v["hidden_entry"] = match &i.payload {
+                            Payload::Hidden(name) => json!(name),
+                            _ => Value::Null,
+                        };
                     }
                     Payload::Mcp { class, env_refs, header_refs, setup, .. } => {
                         v["transport"] = json!(class);

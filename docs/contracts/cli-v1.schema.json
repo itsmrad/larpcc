@@ -2352,6 +2352,7 @@
                 "writable_by_others",
                 "not_owned",
                 "acl",
+                "hidden_entry",
                 "unsafe_path",
                 "too_large",
                 "unreadable"
@@ -2396,6 +2397,30 @@
               "type": "null"
             }
           ]
+        },
+        "skipped_entries": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16777216
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hidden_entry": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -2406,7 +2431,9 @@
         "reason",
         "sha256",
         "files",
-        "bytes"
+        "bytes",
+        "skipped_entries",
+        "hidden_entry"
       ],
       "additionalProperties": false
     },

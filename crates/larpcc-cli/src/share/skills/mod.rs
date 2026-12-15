@@ -41,6 +41,25 @@ pub struct Package {
     files: Vec<Entry>,
     directories: Vec<String>,
     pub sha256: String,
+    /// `.DS_Store` files and `.git` entries an import skipped; never stored.
+    #[serde(skip)]
+    skipped: usize,
+}
+
+/// How a package is read: `skills add`, a trusted source, or a stage 26 import.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Add,
+    Source,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Import,
+}
+
+/// What an import skips inside a skill, without reading or following it:
+/// Finder's `.DS_Store` files and `.git` folders or links (`lstat` only).
+pub(crate) fn import_noise(name: &str, meta: &fs::Metadata) -> bool {
+    (name == ".DS_Store" && meta.is_file())
+        || (name == ".git" && (meta.is_dir() || meta.file_type().is_symlink()))
 }
 
 fn io_error(error: std::io::Error) -> Error {
@@ -141,10 +160,11 @@ pub(crate) fn source_directory(path: &Path) -> Result<(CheckedObject, platform::
 impl Package {
     /// File count and total bytes, for import scans.
     #[cfg(unix)]
-    pub(crate) fn stats(&self) -> (usize, u64) {
+    pub(crate) fn stats(&self) -> (usize, u64, usize) {
         (
             self.files.len(),
             self.files.iter().map(|f| f.bytes.len() as u64).sum(),
+            self.skipped,
         )
     }
     pub(crate) fn catalog_files(&self) -> impl Iterator<Item = (&str, &[u8])> + Clone {
@@ -167,14 +187,15 @@ impl Package {
                 .collect(),
             directories,
             sha256: sha256.into(),
+            skipped: 0,
         }
     }
 
     pub fn read(source: &Path) -> Result<Self> {
-        Self::read_with(source, false, None, MAX_BYTES)
+        Self::read_with(source, Mode::Add, None, MAX_BYTES)
     }
     pub fn source(source: &Path, expected: &FileIdentity) -> Result<Self> {
-        Self::read_with(source, true, Some(expected), MAX_BYTES)
+        Self::read_with(source, Mode::Source, Some(expected), MAX_BYTES)
     }
     /// Like `source`, but reads at most `limit` bytes in all (`TooLarge` beyond).
     #[cfg(unix)]
@@ -183,14 +204,15 @@ impl Package {
         expected: &FileIdentity,
         limit: u64,
     ) -> Result<Self> {
-        Self::read_with(source, true, Some(expected), limit.min(MAX_BYTES))
+        Self::read_with(source, Mode::Import, Some(expected), limit.min(MAX_BYTES))
     }
     fn read_with(
         source: &Path,
-        trusted_source: bool,
+        mode: Mode,
         expected: Option<&FileIdentity>,
         limit: u64,
     ) -> Result<Self> {
+        let trusted_source = mode != Mode::Add;
         let _ancestors = ancestry(source)?;
         let source: PathBuf = source.components().collect();
         let _root = platform::read_skill_object(&source, ObjectKind::Directory, trusted_source)
@@ -206,9 +228,10 @@ impl Package {
             files: Vec::new(),
             directories: Vec::new(),
             sha256: String::new(),
+            skipped: 0,
         };
         let mut total = 0;
-        package.walk(&source, "", 0, &mut total, trusted_source, limit)?;
+        package.walk(&source, "", 0, &mut total, mode, limit)?;
         if !package.files.iter().any(|f| f.path == "SKILL.md") {
             return Err(Error::Unsafe);
         }
@@ -231,9 +254,10 @@ impl Package {
         relative: &str,
         depth: usize,
         total: &mut u64,
-        trusted_source: bool,
+        mode: Mode,
         limit: u64,
     ) -> Result<()> {
+        let trusted_source = mode != Mode::Add;
         let path = if relative.is_empty() {
             root.to_path_buf()
         } else {
@@ -245,6 +269,11 @@ impl Package {
         for entry in fs::read_dir(&path).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             let name = entry.file_name().into_string().map_err(|_| Error::Unsafe)?;
+            // `DirEntry::metadata` does not follow symlinks.
+            if mode == Mode::Import && import_noise(&name, &entry.metadata().map_err(io_error)?) {
+                self.skipped += 1;
+                continue;
+            }
             component(&name)?;
             if !names.insert(name.to_ascii_lowercase()) {
                 return Err(Error::Collision);
@@ -265,7 +294,7 @@ impl Package {
                     return Err(Error::TooLarge);
                 }
                 self.directories.push(relative.clone());
-                self.walk(root, &relative, depth + 1, total, trusted_source, limit)?;
+                self.walk(root, &relative, depth + 1, total, mode, limit)?;
             } else {
                 if self.files.len() >= MAX_FILES {
                     return Err(Error::TooLarge);

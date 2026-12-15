@@ -2114,7 +2114,9 @@
           "reason": "symlink",
           "sha256": null,
           "files": null,
-          "bytes": null
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": null
         },
         {
           "id": "claude:review",
@@ -2124,7 +2126,9 @@
           "reason": null,
           "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "files": 1,
-          "bytes": 812
+          "bytes": 812,
+          "skipped_entries": 0,
+          "hidden_entry": null
         },
         {
           "id": "claude:~0a1b2c3d4e5f",
@@ -2134,7 +2138,9 @@
           "reason": "name",
           "sha256": null,
           "files": null,
-          "bytes": null
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": null
         },
         {
           "id": "agents:frontend-design",
@@ -2144,7 +2150,9 @@
           "reason": null,
           "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "files": 3,
-          "bytes": 5120
+          "bytes": 5120,
+          "skipped_entries": 2,
+          "hidden_entry": null
         },
         {
           "id": "agents:notes",
@@ -2154,7 +2162,9 @@
           "reason": "writable_by_others",
           "sha256": null,
           "files": null,
-          "bytes": null
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": null
         },
         {
           "id": "agents:pdf",
@@ -2164,7 +2174,21 @@
           "reason": null,
           "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "files": 2,
-          "bytes": 2048
+          "bytes": 2048,
+          "skipped_entries": 0,
+          "hidden_entry": null
+        },
+        {
+          "id": "agents:with-env",
+          "source": "agents",
+          "name": "with-env",
+          "state": "unsupported",
+          "reason": "hidden_entry",
+          "sha256": null,
+          "files": null,
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": "conf/.env"
         }
       ]
     }

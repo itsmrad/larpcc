@@ -64,9 +64,20 @@ with `too_many`.
 - When the package reader refuses one skill, its item names the cause found in
   the skill folder (metadata only, no-follow, dot and credential names
   untouched): `symlink`, then `not_owned`, then `writable_by_others` (fix:
-  `chmod -R go-w <path>`), then `acl` on macOS (fix: `chmod -R -N <path>`), and
-  `unsafe_path` only when none applies. Human output prints the fix under the
-  item.
+  `chmod -R go-w <path>`), then `hidden_entry`, then `acl` on macOS (fix:
+  `chmod -R -N <path>`), and `unsafe_path` only when none applies. Human output
+  prints the fix under the item.
+- Import only (plain `skills add` is unchanged): inside a skill, exactly
+  `.DS_Store` regular files and `.git` folders or symlinks are skipped. They
+  are identified by no-follow metadata, never opened, read, entered or
+  followed, not copied and not counted toward the file, byte or depth limits;
+  `skipped_entries` counts them. Finder writes `.DS_Store` into folders it
+  shows and git installs carry `.git`; neither is part of a skill. Any other
+  dot entry refuses the skill as `hidden_entry`, with its skill-relative path
+  in `hidden_entry` and the hint "It contains a hidden file or folder
+  ({name}), which Larp CC doesn't import. Remove it, or import the skill by
+  hand." (names that are not plain printable ASCII fall back to
+  `unsafe_path`).
 - Skills are read through the `skills add` package reader: no-follow,
   regular files only, no symlinks or hardlinks, no dot or credential names,
   1,000 files / 16 MiB / 16 levels, portable names; one scan holds at most 256 MiB of

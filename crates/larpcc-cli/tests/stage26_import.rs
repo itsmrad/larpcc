@@ -685,7 +685,7 @@ fn stage26_skill_items_name_the_permission_problem() {
     skill(&linked, "linked\n");
     std::os::unix::fs::symlink(f.temp.path().join("elsewhere"), linked.join("ref")).unwrap();
     mode(&linked.join("SKILL.md"), 0o664);
-    // A dot entry is refused by the package reader without a fixable cause.
+    // A dot entry other than `.DS_Store` or `.git` is named.
     let dotted = agents(&f).join("dotted");
     skill(&dotted, "dotted\n");
     create_file(&dotted.join(".hidden"), b"x\n");
@@ -696,7 +696,7 @@ fn stage26_skill_items_name_the_permission_problem() {
         ("agents:loose", "writable_by_others"),
         ("agents:deep", "writable_by_others"),
         ("agents:linked", "symlink"),
-        ("agents:dotted", "unsafe_path"),
+        ("agents:dotted", "hidden_entry"),
     ] {
         assert_eq!(by_id(&scan, id)["state"], "unsupported", "{id}");
         assert_eq!(by_id(&scan, id)["reason"], reason, "{id}");
@@ -726,4 +726,93 @@ fn stage26_skill_items_name_the_permission_problem() {
     let rescan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
     assert_eq!(by_id(&rescan, "agents:loose")["state"], "new");
     assert_eq!(by_id(&rescan, "agents:loose")["reason"], Value::Null);
+}
+
+#[test]
+fn stage26_import_skips_ds_store_and_git() {
+    let f = prepared();
+    // `.DS_Store` files and a `.git` folder are skipped, at the top and nested.
+    // FIFOs inside `.git` would refuse the package if it were entered.
+    let repo = agents(&f).join("repo");
+    skill(&repo, "repo\n");
+    create_file(&repo.join(".DS_Store"), b"DSSTORE-SENTINEL");
+    mkdirs(&repo.join(".git/objects"));
+    create_file(&repo.join(".git/config"), b"GIT-SENTINEL");
+    fifo(&repo.join(".git/HEAD"));
+    fifo(&repo.join(".git/objects/pack"));
+    mkdirs(&repo.join("docs"));
+    create_file(&repo.join("docs/guide.md"), b"guide\n");
+    create_file(&repo.join("docs/.DS_Store"), b"DSSTORE-SENTINEL");
+    // A `.git` symlink is skipped, never followed (its target is a FIFO).
+    let outside = f.temp.path().join("outside-git");
+    fifo(&outside);
+    let linked = agents(&f).join("linked-git");
+    skill(&linked, "linked\n");
+    std::os::unix::fs::symlink(&outside, linked.join(".git")).unwrap();
+    // Any other dot entry is `hidden_entry`, named in JSON and human output.
+    let env = agents(&f).join("with-env");
+    skill(&env, "env\n");
+    mkdirs(&env.join("conf"));
+    create_file(&env.join("conf/.env"), b"ENV-SENTINEL=1");
+
+    let scan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    let repo_item = by_id(&scan, "agents:repo");
+    assert_eq!(repo_item["state"], "new", "{scan}");
+    assert_eq!(repo_item["files"], 2);
+    assert_eq!(repo_item["skipped_entries"], 3);
+    assert_eq!(repo_item["hidden_entry"], Value::Null);
+    let linked_item = by_id(&scan, "agents:linked-git");
+    assert_eq!(linked_item["state"], "new", "{scan}");
+    assert_eq!(linked_item["skipped_entries"], 1);
+    let env_item = by_id(&scan, "agents:with-env");
+    assert_eq!(env_item["state"], "unsupported");
+    assert_eq!(env_item["reason"], "hidden_entry");
+    assert_eq!(env_item["hidden_entry"], "conf/.env");
+    assert_eq!(env_item["skipped_entries"], Value::Null);
+    let human = common::stdout(&common::exec(
+        f.command_for(&f.install_larp(), &["cc", "skills", "import", "--scan"]),
+        0,
+    ));
+    assert!(
+        human.contains("It contains a hidden file or folder (conf/.env), which Larp CC doesn't import. Remove it, or import the skill by hand."),
+        "{human}"
+    );
+
+    let imported = larp(
+        &f,
+        &[
+            "cc",
+            "skills",
+            "import",
+            "agents:repo",
+            "agents:linked-git",
+            "--expected-revision",
+            "0",
+        ],
+        0,
+    );
+    assert_eq!(imported["data"]["imported"].as_array().unwrap().len(), 2);
+    let stored = root_bytes(&f);
+    assert!(contains(&stored, "guide\n"));
+    for sentinel in ["DSSTORE-SENTINEL", "GIT-SENTINEL", "ENV-SENTINEL"] {
+        assert!(!contains(&stored, sentinel), "{sentinel} copied");
+    }
+    let rescan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(by_id(&rescan, "agents:repo")["state"], "imported");
+    assert_eq!(by_id(&rescan, "agents:linked-git")["state"], "imported");
+
+    // Plain `skills add` keeps refusing every dot entry.
+    let add = larp(
+        &f,
+        &[
+            "cc",
+            "skills",
+            "add",
+            repo.to_str().unwrap(),
+            "--name",
+            "repo-added",
+        ],
+        1,
+    );
+    assert_eq!(add["ok"], false, "{add}");
 }
