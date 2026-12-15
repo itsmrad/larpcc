@@ -11,6 +11,7 @@ struct LarpCCApp: App {
             do { try ProcessLarpClient.validateBundledContract(); exit(0) }
             catch { exit(1) }
         }
+        if CommandLine.arguments.contains("--check-larp") { exit(LarpSelfCheck.run()) }
         #if DEBUG
         MenuBarSnapshot.runIfRequested()
         SettingsSnapshot.runIfRequested()
@@ -148,9 +149,16 @@ final class AppStore: ObservableObject {
     func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard let snapshot, snapshot.revision == revision else { throw ClientError.staleSelection }
         let token = generation
-        let detection = try await client.detectProviders(revision: revision)
-        guard generation == token else { throw ClientError.conflict }
-        return detection
+        do {
+            let detection = try await client.detectProviders(revision: revision)
+            guard generation == token else { throw ClientError.conflict }
+            return detection
+        } catch {
+            let failure = await client.lastFailure()
+                ?? LarpFailure(command: "cc provider detect", status: nil, code: nil, error: LarpFailure.errorClass(error))
+            diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+            throw error
+        }
     }
     @Published var snapshot: Snapshot?
     @Published var busy = false
@@ -163,6 +171,10 @@ final class AppStore: ObservableObject {
     @Published private(set) var larpProblem: String?
     /// The version of the larp built into LarpCC, once it passed its checks.
     @Published private(set) var larpVersion: String?
+    /// Why local metadata didn't load, in fixed text per error class; nil after a good read.
+    @Published private(set) var loadError: String?
+    /// Fixed text for "Copy Diagnostics" after a failure.
+    @Published private(set) var diagnostics: String?
     /// Usage limits keyed by profile ID, from the last usage read.
     @Published private(set) var usage: [String: UsageReport] = [:]
     @Published private(set) var usageError: String?
@@ -233,9 +245,11 @@ final class AppStore: ObservableObject {
             } catch {
                 guard generation == token else { return }
                 busy = false
-                larpProblem = error as? ClientError == .embeddedLarpInvalid
-                    ? ClientError.embeddedLarpInvalid.errorDescription
-                    : "LarpCC couldn't start its built-in larp. Try again."
+                larpProblem = (error as? ClientError)?.errorDescription
+                    ?? "LarpCC couldn't start its built-in larp. Try again."
+                diagnostics = Self.diagnosticsText(LarpFailure(command: "built-in larp check", status: nil, code: nil,
+                                                           error: LarpFailure.errorClass(error)),
+                                               larpVersion: nil)
             }
         }
     }
@@ -384,6 +398,7 @@ final class AppStore: ObservableObject {
             let value = try await client.snapshot()
             guard generation == token, !Task.isCancelled else { return }
             snapshot = value
+            loadError = nil; diagnostics = nil
             offerSetup()
             if let path { selectedPath = path }
             // Start the opt-in interval after the first successful read, even after a failed one.
@@ -394,8 +409,32 @@ final class AppStore: ObservableObject {
         } catch {
             guard generation == token else { return }
             snapshot = nil
-            message = (error as? ClientError)?.errorDescription ?? "Could not refresh local metadata."
+            let text = (error as? ClientError)?.errorDescription ?? "Could not refresh local metadata."
+            message = text
+            loadError = text
+            let failure = await client.lastFailure()
+                ?? LarpFailure(command: "snapshot", status: nil, code: nil, error: LarpFailure.errorClass(error))
+            diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
         }
+    }
+
+    /// Fixed diagnostics for "Copy Diagnostics": versions and how the last larp call failed.
+    /// No raw output, OS error text or paths.
+    nonisolated static func diagnosticsText(_ failure: LarpFailure, larpVersion: String?) -> String {
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return [
+            "LarpCC \(app)", "larp \(larpVersion ?? "unknown")",
+            "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+            "command: \(failure.command)", "exit status: \(failure.status.map(String.init) ?? "none")",
+            "error code: \(failure.code ?? "none")", "error: \(failure.error)",
+        ].joined(separator: "\n")
+    }
+
+    func copyDiagnostics() {
+        guard let diagnostics else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(diagnostics, forType: .string)
     }
     /// Runs one user intent. `completion` gets nil on success or the safe error text;
     /// when given, the caller shows the error inline instead of the message bar.
@@ -443,4 +482,45 @@ private struct UnavailableLarpClient: LarpClient {
     func snapshot() async throws -> Snapshot { throw ClientError.commandUnavailable }
     func perform(_ action: LarpAction) async throws -> String { throw ClientError.commandUnavailable }
     func usage(source: UsageSource) async throws -> [String: UsageReport] { throw ClientError.commandUnavailable }
+}
+
+/// `LarpCC --check-larp`: runs the built-in larp the way the app does (checks, version, local
+/// metadata, discovery), prints fixed diagnostics and exits 0 when everything loads. Read only.
+enum LarpSelfCheck {
+    static func run() -> Int32 {
+        let done = DispatchSemaphore(value: 0)
+        let result = Box()
+        Task.detached {
+            result.set(await check())
+            done.signal()
+        }
+        done.wait()
+        let (status, text) = result.value
+        print(text)
+        return status
+    }
+
+    private static func check() async -> (Int32, String) {
+        var version: String?
+        var client: (any LarpClient)?
+        do {
+            let loaded = try await AppStore.loadBundledLarp()
+            version = loaded.version; client = loaded.client
+            let snapshot = try await loaded.client.snapshot()
+            let detection = try await loaded.client.detectProviders(revision: snapshot.revision)
+            return (0, "ok: larp \(loaded.version), \(snapshot.profiles.count) profiles, "
+                + "\(detection.externalProfiles.count) existing accounts, \(detection.default_homes.count) default homes")
+        } catch {
+            let failure = await client?.lastFailure()
+                ?? LarpFailure(command: "built-in larp check", status: nil, code: nil, error: LarpFailure.errorClass(error))
+            return (1, "failed:\n" + AppStore.diagnosticsText(failure, larpVersion: version))
+        }
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: (Int32, String) = (1, "failed: no result")
+        var value: (Int32, String) { lock.lock(); defer { lock.unlock() }; return stored }
+        func set(_ value: (Int32, String)) { lock.lock(); stored = value; lock.unlock() }
+    }
 }

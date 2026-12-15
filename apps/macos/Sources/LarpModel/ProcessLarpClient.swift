@@ -9,6 +9,19 @@ public actor ProcessLarpClient: LarpClient {
     /// again only when the revision changes; a failed scan keeps the last existing accounts.
     private var detection: (revision: String, result: ProviderDetection)?
     private var rescan = false
+    private var failure: LarpFailure?
+    private var lastStatus: Int32?
+    private var lastCode: String?
+    public func lastFailure() -> LarpFailure? { failure }
+
+    /// Runs `body` for one larp call and records how it failed, in fixed terms.
+    private func recording<T>(_ command: String, _ body: () async throws -> T) async throws -> T {
+        lastStatus = nil; lastCode = nil
+        do { return try await body() } catch {
+            failure = LarpFailure(command: command, status: lastStatus, code: lastCode, error: LarpFailure.errorClass(error))
+            throw error
+        }
+    }
     public func rescanOnNextSnapshot() { rescan = true }
     // Packaging smoke check, without CLI execution or provider access.
     public static func validateBundledContract() throws {
@@ -17,23 +30,40 @@ public actor ProcessLarpClient: LarpClient {
     }
     public init(selected: SelectedLarp) { transport = ProcessTransport(selected: selected) }
 
+    /// The top-level help must be larp's, with its `cc` command. The first line is a description,
+    /// so the usage line is matched wherever it is.
+    static func identifiesLarp(help text: String) -> Bool {
+        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.contains { $0.hasPrefix("Usage: larp") }
+            && (text.hasPrefix("Usage: larp cc") || lines.contains { $0 == "cc" || $0.hasPrefix("cc ") })
+    }
+
     /// The handshake for the larp built into the app: it must speak this contract and report
     /// exactly the version the bundle recorded when it was built.
     public func verifyVersion(_ expected: String) async throws {
-        let output: ProcessOutput
-        do {
-            output = try await transport.run(["--version", "--json"], mutation: false)
-        } catch let error as ClientError where [.invalidExecutable, .invalidResponse, .outputLimit].contains(error) {
-            // The file changed or misbehaves. A timeout or cancellation stays retryable.
-            throw ClientError.embeddedLarpInvalid
+        try await recording("--version") {
+            let output: ProcessOutput
+            do {
+                output = try await transport.run(["--version", "--json"], mutation: false)
+            } catch let error as ClientError where [.invalidExecutable, .invalidResponse, .outputLimit].contains(error) {
+                // The file changed or misbehaves. A timeout, a stop or a cancellation stays as it is.
+                throw ClientError.embeddedLarpInvalid
+            }
+            lastStatus = output.status
+            guard let envelope = try? CLIContract.decode(output.stdout, exit: output.status), envelope.ok,
+                  envelope.command == "version", case let .version(version) = envelope.data,
+                  version == expected else { throw ClientError.embeddedLarpInvalid }
         }
-        guard let envelope = try? CLIContract.decode(output.stdout, exit: output.status), envelope.ok,
-              envelope.command == "version", case let .version(version) = envelope.data,
-              version == expected else { throw ClientError.embeddedLarpInvalid }
     }
     init(transport: any CLITransport) { self.transport = transport }
 
     private func request(_ path: [String], revision: String? = nil, mutation: Bool = false) async throws -> CLIEnvelope {
+        try await recording((["cc"] + path.prefix(2)).joined(separator: " ")) {
+            try await send(path, revision: revision, mutation: mutation)
+        }
+    }
+
+    private func send(_ path: [String], revision: String?, mutation: Bool) async throws -> CLIEnvelope {
         var argv = ["cc"] + path + ["--json"]
         if let revision { argv += ["--expected-revision", revision] }
         let result: ProcessOutput
@@ -44,7 +74,9 @@ public actor ProcessLarpClient: LarpClient {
             // The CLI may have committed part of the change before it stopped.
             throw ClientError.outcomeUnknown
         }
+        lastStatus = result.status
         let e = try CLIContract.decode(result.stdout, exit: result.status)
+        lastCode = e.error?.code
         let expected = path.prefix(2).joined(separator: ".")
         if !e.ok, e.command == "parse" {
             // Unknown command, or arguments this build rejects? Its own help tells them apart.
@@ -98,10 +130,13 @@ public actor ProcessLarpClient: LarpClient {
         let token = generation
         displayed = nil
         if !verified {
-            let helpOutput = try await transport.run(["--help", "--json"], mutation: false)
-            let help = try CLIContract.decode(helpOutput.stdout, exit: helpOutput.status)
-            guard help.command == "help", help.ok, case let .text(text) = help.data,
-                  text.hasPrefix("Usage: larp cc") else { throw ClientError.invalidExecutable }
+            try await recording("--help") {
+                let output = try await transport.run(["--help", "--json"], mutation: false)
+                lastStatus = output.status
+                let help = try CLIContract.decode(output.stdout, exit: output.status)
+                guard help.command == "help", help.ok, case let .text(text) = help.data,
+                      Self.identifiesLarp(help: text) else { throw ClientError.invalidResponse }
+            }
             verified = true
         }
         let p = try await request(["profile", "list"])

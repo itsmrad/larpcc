@@ -180,7 +180,7 @@ struct OnboardingView: View {
                     await store.refresh()
                     retry += 1
                 }
-            })
+            }, copyDiagnostics: store.diagnostics == nil ? nil : store.copyDiagnostics)
             .frame(height: 170)
             if step == .providers, store.snapshot != nil {
                 ForEach(Provider.allCases, id: \.self) { provider in
@@ -421,7 +421,7 @@ struct OnboardingView: View {
         guard !key.busy else { return }
         guard key.ready else {
             loadedKey = key
-            scanError = "Refresh local metadata to try again."
+            scanError = store.loadError ?? store.larpProblem ?? "Refresh local metadata to try again."
             return
         }
         do {

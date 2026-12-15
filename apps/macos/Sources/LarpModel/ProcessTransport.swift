@@ -148,6 +148,8 @@ enum ProcessRunner {
         }
         child.waitUntilExit() // Only on this background queue, after draining both pipes.
         if let failure { throw failure }
+        // Killed by the system (e.g. code signing) rather than exiting with a status.
+        if child.terminationReason == .uncaughtSignal { throw ClientError.stopped }
         guard counts[1] == 0 else { throw ClientError.invalidResponse }
         return ProcessOutput(stdout: output, status: child.terminationStatus)
     }

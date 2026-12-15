@@ -183,6 +183,8 @@ public enum LarpAction: Sendable {
 public enum ClientError: Error, LocalizedError, Sendable, Equatable {
     case staleSelection, commandUnavailable, qualificationPending, invalidResponse, invalidExecutable, timedOut, outputLimit, conflict, operationRefused, invalidName
     case invalidInput, unsupportedCommand, alreadyBound, skillInUse, outcomeUnknown, embeddedLarpInvalid
+    /// The system stopped larp with a signal before it answered (e.g. a blocked or damaged file).
+    case stopped
     /// A `conflict` with an unchanged revision: the registry state blocks the command.
     case blocked(command: String)
     /// A CLI error envelope, described by its stable code (the message is never shown).
@@ -224,14 +226,15 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             }
         case .invalidName: return "Use a new lowercase name: letters, digits, - or _, up to 32 characters."
         case .invalidResponse: return "Larp returned an unsupported or invalid response."
-        case .invalidExecutable: return "Select a local executable named larp. The selected file must remain unchanged."
+        case .invalidExecutable: return "The larp file changed or isn't a usable larp build."
         case .embeddedLarpInvalid: return "LarpCC's built-in larp is missing or was changed. Reinstall LarpCC to fix it."
-        case .timedOut: return "Larp timed out. Refresh before trying again."
+        case .stopped: return "macOS stopped larp before it answered. Reinstall LarpCC; if this keeps happening, copy the diagnostics."
+        case .timedOut: return "larp took too long to answer. Refresh to try again."
         case .outputLimit: return "Larp exceeded the safe output limit."
         case .conflict: return "Registry changed. Review the refreshed snapshot and choose the action again."
         case .operationRefused: return "Larp refused the operation. Check local metadata and recovery state."
         case .staleSelection: return "This selection is no longer available. Refresh and try again."
-        case .commandUnavailable: return "The Larp command is unavailable. Sample mode remains available."
+        case .commandUnavailable: return "This larp command is unavailable."
         case .qualificationPending: return "Native launch qualification is pending. No app was opened."
         }
     }
@@ -355,10 +358,27 @@ public protocol LarpClient: Sendable {
     func usage(source: UsageSource) async throws -> [String: UsageReport]
     /// Makes the next snapshot scan again instead of reusing cached discovery (an explicit Refresh).
     func rescanOnNextSnapshot() async
+    /// The last larp call that failed, for "Copy Diagnostics".
+    func lastFailure() async -> LarpFailure?
 }
 
 public extension LarpClient {
     func rescanOnNextSnapshot() async {}
+    func lastFailure() async -> LarpFailure? { nil }
+}
+
+/// What a failed larp call reported, in fixed terms only: the command words (never arguments
+/// or paths), the exit status, the stable error code and the error class. No raw output.
+public struct LarpFailure: Sendable, Equatable {
+    public let command: String
+    public let status: Int32?
+    public let code: String?
+    public let error: String
+
+    public static func errorClass(_ error: Error) -> String {
+        if let error = error as? ClientError { return String(describing: error) }
+        return error is CancellationError ? "cancelled" : "other"
+    }
 }
 
 #if DEBUG

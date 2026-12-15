@@ -137,8 +137,12 @@ struct GeneralPage: View {
         .confirming($confirmation, store: store)
     }
 
-    /// Debug builds launched with `--developer-larp` can switch to sample data or another larp.
+    /// After a failed load: copy fixed diagnostics. Debug builds launched with `--developer-larp`
+    /// can also switch to sample data or another larp.
     @ViewBuilder private var developerControls: some View {
+        if store.diagnostics != nil, store.snapshot == nil {
+            Button("Copy Diagnostics") { store.copyDiagnostics() }
+        }
         #if DEBUG
         if CommandLine.arguments.contains("--developer-larp") {
             HStack(spacing: SettingsSpacing.inline) {

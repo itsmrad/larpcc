@@ -36,6 +36,10 @@ chmod 0755 "$app" "$app/Contents" "$app/Contents/MacOS" "$app/Contents/Helpers"
 rm -f "$app/Contents/MacOS/LarpCC" "$app/Contents/Helpers/larp"
 cp "$bin_dir/LarpCC" "$app/Contents/MacOS/LarpCC"
 install -m 0755 "$larp" "$app/Contents/Helpers/larp"
+# Apple silicon only runs signed code: give the copied helper a fresh ad-hoc signature, then
+# verify it, so macOS never stops larp on launch.
+codesign --force --sign - "$app/Contents/Helpers/larp"
+codesign --verify --strict "$app/Contents/Helpers/larp"
 # SwiftPM Bundle.module resolves its bundle from Bundle.main.bundleURL.
 find "$bin_dir" -maxdepth 1 -name '*.bundle' -exec cp -R {} "$app/" \;
 cat > "$app/Contents/Info.plist" <<'PLIST'

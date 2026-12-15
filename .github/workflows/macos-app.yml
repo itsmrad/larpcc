@@ -55,6 +55,27 @@ jobs:
           test "$(stat -f '%Lp' dist/LarpCC.app/Contents/Helpers/larp)" = 755
           dist/LarpCC.app/Contents/Helpers/larp --version --json
           plutil -extract LarpCCLarpVersion raw dist/LarpCC.app/Contents/Info.plist
+      - name: Run the built-in larp the way the app does
+        # Same environment as the app (PATH, HOME, LANG only) on this fresh runner, so the data
+        # folder does not exist yet. Every read must succeed with empty stderr.
+        run: |
+          larp=dist/LarpCC.app/Contents/Helpers/larp
+          codesign --verify --strict --verbose=2 "$larp"
+          run() {
+            status=0
+            env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=en_US.UTF-8 "$larp" "$@" > out.json 2> err.txt || status=$?
+            echo "larp $* -> exit $status"; head -c 600 out.json; echo
+            test "$status" -eq 0 && test ! -s err.txt && grep -q '"ok":true' out.json
+          }
+          run --version --json
+          run --help --json
+          run cc profile list --json
+          revision="$(sed -n 's/.*"revision":"\([0-9]*\)".*/\1/p' out.json)"
+          test -n "$revision"
+          run cc provider list --json --expected-revision "$revision"
+          run cc provider detect --json --expected-revision "$revision"
+          # The app's own client, end to end: checks, version handshake, metadata and discovery.
+          dist/LarpCC.app/Contents/MacOS/LarpCC --check-larp
       - name: Zip unsigned app
         id: zip
         env:

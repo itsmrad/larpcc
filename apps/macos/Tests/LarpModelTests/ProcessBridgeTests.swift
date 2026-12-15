@@ -434,6 +434,27 @@ final class ProcessBridgeTests: XCTestCase {
         scans = await transport.detects
         XCTAssertEqual(scans, 2)
     }
+    func testRealHelpTextIdentifiesLarp() {
+        // larp's top-level help starts with a description; the usage line comes after it.
+        let real = "Named Claude Code and Codex account profiles\n\nUsage: larp [OPTIONS] <COMMAND>\n\n"
+            + "Commands:\n  cc  Manage Claude Code and Codex profiles\n\nOptions:\n      --json  Emit one envelope\n"
+        XCTAssertTrue(ProcessLarpClient.identifiesLarp(help: real))
+        XCTAssertTrue(ProcessLarpClient.identifiesLarp(help: "Usage: larp cc ..."))
+        XCTAssertFalse(ProcessLarpClient.identifiesLarp(help: "Usage: other [OPTIONS]\n\nCommands:\n  cc  x\n"))
+        XCTAssertFalse(ProcessLarpClient.identifiesLarp(help: "Usage: larp [OPTIONS] <COMMAND>\n\nCommands:\n  host  x\n"))
+    }
+    func testFailedCallIsRecordedInFixedTerms() async throws {
+        let transport = try RecordingTransport(mode: "list-refused")
+        let client = ProcessLarpClient(transport: transport)
+        do { _ = try await client.snapshot(); XCTFail() } catch ClientError.refused(code: "unsafe_path") {}
+        let failure = await client.lastFailure()
+        XCTAssertEqual(failure, LarpFailure(command: "cc profile list", status: 1, code: "unsafe_path",
+                                            error: String(describing: ClientError.refused(code: "unsafe_path"))))
+    }
+    func testASignalledChildIsReportedAsStopped() async throws {
+        let url = try script("kill -9 $$\n")
+        do { _ = try await ProcessRunner.run(url: url, arguments: []); XCTFail() } catch ClientError.stopped {}
+    }
     func testProductionSelectionRejectsScriptsDirectoriesAndWrongNames() throws {
         let url = try script("exit 0\n")
         XCTAssertThrowsError(try SelectedLarp(url: url))
@@ -500,6 +521,11 @@ private actor RecordingTransport: CLITransport {
             let ok: [String: Any] = ["schema": 1, "command": command, "ok": true, "revision": String(current + 1),
                                      "data": ["adopted": [row], "skipped": []] as [String: Any]]
             return ProcessOutput(stdout: try ProcessBridgeTests.bytes(ok), status: 0)
+        }
+        if mode == "list-refused", command == "profile.list" {
+            let error: [String: Any] = ["schema": 1, "command": command, "ok": false,
+                                        "error": ["code": "unsafe_path", "message": "never shown"]]
+            return ProcessOutput(stdout: try ProcessBridgeTests.bytes(error), status: 1)
         }
         if mode == "mixed", command == "mcp.matrix" { e["revision"] = "8" }
         if mode == "mixed-bindings", command == "provider.list" { e["revision"] = "8" }
