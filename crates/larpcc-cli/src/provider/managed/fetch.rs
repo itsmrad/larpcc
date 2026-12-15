@@ -64,13 +64,75 @@ pub(super) fn host(url: &str) -> String {
         .to_owned()
 }
 
+/// Runs a helper (curl or tar) in its own process group so a terminal's SIGINT
+/// reaches only larp, and on Linux has it killed if larp itself dies first.
+#[cfg(unix)]
+pub(super) fn isolate(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: getpid has no preconditions.
+        let parent = unsafe { libc::getpid() };
+        // SAFETY: the closure runs in the forked child before exec and calls only
+        // async-signal-safe functions (prctl, getppid).
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                    || libc::getppid() != parent
+                {
+                    return Err(std::io::Error::other("parent exited before exec"));
+                }
+                Ok(())
+            });
+        }
+    }
+}
+#[cfg(not(unix))]
+pub(super) fn isolate(_command: &mut Command) {}
+
+/// Kills the helper's whole process group and reaps it.
+pub(super) fn kill(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: signals only the group this child leads (process_group(0)).
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// True once SIGINT, SIGTERM or SIGHUP arrived while the install guard was held.
+pub(super) fn cancelled() -> bool {
+    crate::remote::cancel::requested()
+}
+
+enum Sink<'a> {
+    File(&'a Path),
+    Memory,
+}
+
 /// Downloads `url` into the new file `out`, calling `progress(received)` while it runs.
 pub(super) fn download(
     url: &str,
     out: &Path,
     limits: &Limits,
-    mut progress: impl FnMut(u64),
+    progress: impl FnMut(u64),
 ) -> Result<u64, InstallError> {
+    transfer(url, Sink::File(out), limits, progress).map(|(n, _)| n)
+}
+
+/// Fetches a small metadata document straight into memory; no file is written.
+pub(super) fn metadata(url: &str) -> Result<Vec<u8>, InstallError> {
+    transfer(url, Sink::Memory, &METADATA, |_| {}).map(|(_, body)| body)
+}
+
+fn transfer(
+    url: &str,
+    sink: Sink<'_>,
+    limits: &Limits,
+    mut progress: impl FnMut(u64),
+) -> Result<(u64, Vec<u8>), InstallError> {
     let proto = if synthetic_origin().is_some() {
         "=http,https"
     } else {
@@ -82,7 +144,7 @@ pub(super) fn download(
         .arg("-q")
         .args(["--proto", proto, "--proto-redir", proto])
         .args(["--tlsv1.2", "--location", "--max-redirs", "5"])
-        .args(["--silent", "--show-error", "--globoff"])
+        .args(["--silent", "--globoff"])
         .args(["--user-agent", "larpcc"])
         .args(["--connect-timeout", "20"])
         .args(["--speed-limit", "1024", "--speed-time", "60"])
@@ -90,101 +152,103 @@ pub(super) fn download(
         .arg(limits.max_time.as_secs().to_string())
         .arg("--max-filesize")
         .arg(limits.cap.to_string())
-        .args(["--write-out", "%{http_code}"])
-        .arg("--output")
-        .arg(out)
-        .arg("--")
-        .arg(url)
+        // The status goes to stderr so stdout can carry a metadata body.
+        .args(["--write-out", "%{stderr}%{http_code}"])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
+    match sink {
+        Sink::File(out) => {
+            command.arg("--output").arg(out).stdout(Stdio::null());
+        }
+        Sink::Memory => {
+            command.stdout(Stdio::piped());
+        }
+    }
+    command.arg("--").arg(url);
     for key in KEPT_ENV {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
+    isolate(&mut command);
     let host = host(url);
     let mut child = command.spawn().map_err(|_| InstallError::Tool("curl"))?;
+    let cap = limits.cap;
+    let reader = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut body = Vec::new();
+            let _ = stdout.take(cap + 1).read_to_end(&mut body);
+            body
+        })
+    });
     let deadline = Instant::now() + limits.max_time + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|_| InstallError::Tool("curl"))? {
             break status;
         }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(InstallError::Network {
-                host,
+        let received = match sink {
+            Sink::File(out) => std::fs::metadata(out).map_or(0, |m| m.len()),
+            Sink::Memory => 0,
+        };
+        let failure = if cancelled() {
+            Some(InstallError::Cancelled)
+        } else if received > cap {
+            Some(InstallError::TooLarge)
+        } else if Instant::now() > deadline {
+            Some(InstallError::Network {
+                host: host.clone(),
                 reason: "timed out",
-            });
+            })
+        } else {
+            None
+        };
+        if let Some(failure) = failure {
+            kill(&mut child);
+            if let Some(reader) = reader {
+                let _ = reader.join();
+            }
+            return Err(failure);
         }
-        if let Ok(meta) = std::fs::metadata(out) {
-            progress(meta.len());
-        }
-        std::thread::sleep(Duration::from_millis(200));
+        progress(received);
+        std::thread::sleep(Duration::from_millis(100));
     };
+    let body = reader
+        .map(|r| r.join().unwrap_or_default())
+        .unwrap_or_default();
     let mut code = String::new();
-    if let Some(stdout) = child.stdout.take() {
+    if let Some(stderr) = child.stderr.take() {
         use std::io::Read;
-        let _ = stdout.take(16).read_to_string(&mut code);
+        let _ = stderr.take(16).read_to_string(&mut code);
+    }
+    if cancelled() {
+        return Err(InstallError::Cancelled);
     }
     let http: u16 = code.trim().parse().unwrap_or(0);
-    let received = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
-    match status.code() {
-        Some(0) if (200..300).contains(&http) => (),
-        Some(0) if http == 404 => return Err(InstallError::NotPublished),
-        Some(0) => {
-            return Err(InstallError::Network {
-                host,
-                reason: "the server refused the request",
-            });
-        }
-        Some(5..=7) => return Err(InstallError::Offline { host }),
-        Some(28) => {
-            return Err(InstallError::Network {
-                host,
-                reason: "timed out",
-            });
-        }
-        Some(63) => return Err(InstallError::TooLarge),
-        Some(18) => {
-            return Err(InstallError::Network {
-                host,
-                reason: "the download ended early",
-            });
-        }
-        Some(35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 80 | 83 | 90 | 91) => {
-            return Err(InstallError::Network {
-                host,
-                reason: "the TLS connection could not be verified",
-            });
-        }
-        Some(1) => {
-            return Err(InstallError::Network {
-                host,
-                reason: "the server redirected to a non-HTTPS address",
-            });
-        }
-        _ => {
-            return Err(InstallError::Network {
-                host,
-                reason: "the download failed",
-            });
-        }
-    }
-    if received > limits.cap {
+    let received = match sink {
+        Sink::File(out) => std::fs::metadata(out).map_or(0, |m| m.len()),
+        Sink::Memory => body.len() as u64,
+    };
+    if received > cap {
         return Err(InstallError::TooLarge);
     }
+    let reason = match status.code() {
+        Some(0) if (200..300).contains(&http) => None,
+        Some(0) if http == 404 => return Err(InstallError::NotPublished),
+        Some(0) => Some("the server refused the request"),
+        Some(5..=7) => return Err(InstallError::Offline { host }),
+        Some(63) => return Err(InstallError::TooLarge),
+        Some(28) => Some("timed out"),
+        Some(18) => Some("the download ended early"),
+        Some(35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 80 | 83 | 90 | 91) => {
+            Some("the TLS connection could not be verified")
+        }
+        Some(1) => Some("the server redirected to a non-HTTPS address"),
+        _ => Some("the download failed"),
+    };
+    if let Some(reason) = reason {
+        return Err(InstallError::Network { host, reason });
+    }
     progress(received);
-    Ok(received)
-}
-
-/// Fetches a small metadata document into memory through a private temporary file.
-pub(super) fn metadata(url: &str, dir: &Path) -> Result<Vec<u8>, InstallError> {
-    let path = dir.join(format!("metadata-{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let result = download(url, &path, &METADATA, |_| {})
-        .and_then(|_| std::fs::read(&path).map_err(|_| InstallError::Io("read metadata")));
-    let _ = std::fs::remove_file(&path);
-    result
+    Ok((received, body))
 }

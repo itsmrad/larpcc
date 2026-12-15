@@ -468,8 +468,10 @@ Warnings are `not_qualified` (the version has no reviewed row) and
 `prerelease`. `changed` is false only when the copy was reused and the binding
 was unchanged.
 
-A different existing binding without `--replace` is `conflict` (exit 2). The
-verified copy is kept, so a later `--replace` binds it without downloading.
+A different existing binding without `--replace` is `conflict` (exit 2). It is
+returned before anything is downloaded. A release without a published digest
+is `unsupported` (exit 1). A run cancelled by SIGINT, SIGTERM or SIGHUP prints
+no envelope: it cleans up and exits by the signal.
 
 With `--progress`, stderr carries NDJSON events:
 
@@ -489,7 +491,9 @@ Stdout stays exactly one envelope.
   `installed`. `path` is null unless the version is installed.
 
 Without `--yes`, nothing is contacted. The rows then come only from
-qualification data and installed copies.
+qualification data and installed copies. Listing writes nothing and takes no
+install lock, so it never returns `busy`. Installed copies are matched by size
+and modification time against their receipt.
 
 **`provider uninstall PROVIDER (--version V | --all) --yes --json`** returns
 `provider.uninstall`. The data is the mutation receipt plus `removed`
