@@ -739,6 +739,25 @@ fn cancelled_staging_is_swept_and_progress_stays_on_stderr() {
     assert_eq!(last["total"], body.len().to_string());
 }
 
+/// Starts larp with SIGINT, SIGTERM and SIGHUP at their defaults, so a test runner that
+/// ignores one (a background shell ignores SIGINT) cannot change what larp does with it.
+/// With `ignore_hup`, SIGHUP is ignored instead, as nohup does.
+fn signal_defaults(command: &mut std::process::Command, ignore_hup: bool) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: runs in the forked child before exec and only calls signal.
+    unsafe {
+        command.pre_exec(move || {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            if ignore_hup {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            }
+            Ok(())
+        });
+    }
+}
+
 fn spawn_install(fixture: &Fixture, server: &Server, args: &[&str]) -> std::process::Child {
     let mut command = fixture.command(args);
     command
@@ -746,6 +765,7 @@ fn spawn_install(fixture: &Fixture, server: &Server, args: &[&str]) -> std::proc
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    signal_defaults(&mut command, false);
     command.spawn().unwrap()
 }
 
@@ -1312,6 +1332,7 @@ fn sigterm_during_extract_kills_tar_and_leaves_no_staging() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    signal_defaults(&mut command, false);
     let mut child = command.spawn().unwrap();
     let mut events = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
@@ -1323,6 +1344,19 @@ fn sigterm_during_extract_kills_tar_and_leaves_no_staging() {
         );
         if line.contains(r#""phase":"extract""#) {
             break;
+        }
+    }
+    // tar's command line names the archive inside the data root: wait until it runs.
+    #[cfg(target_os = "linux")]
+    {
+        let root = fixture.root.to_string_lossy().into_owned();
+        let started = std::time::Instant::now();
+        while helpers_for(&root) == 0 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "tar never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
     // SAFETY: signals the larp child this test spawned.
@@ -1364,14 +1398,7 @@ fn an_ignored_sighup_stays_ignored() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     // As nohup does: SIGHUP is ignored before larp starts.
-    // SAFETY: runs in the forked child before exec and only calls signal.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        command.pre_exec(|| {
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            Ok(())
-        });
-    }
+    signal_defaults(&mut command, true);
     let mut child = command.spawn().unwrap();
     wait_for_staging(&fixture);
     // SAFETY: signals the larp child this test spawned.
@@ -1421,6 +1448,7 @@ fn slow_download_progress_is_bounded() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    signal_defaults(&mut command, false);
     let mut child = command.spawn().unwrap();
     let mut events = child.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {

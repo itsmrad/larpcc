@@ -483,7 +483,8 @@ With `--progress`, stderr carries NDJSON events:
 
 The stream is bounded. A phase event is sent once per phase change. While a
 download runs, a download event is sent at most once per second, and only when
-`received` changed. One final download event always follows the transfer.
+`received` changed. One final download event follows a successful transfer. A
+failed or cancelled transfer sends no final event.
 Stdout stays exactly one envelope.
 
 **`provider install PROVIDER --list-versions [--yes] --json`** returns
@@ -519,6 +520,9 @@ New error codes:
 
 These existing codes also apply: `usage` (an invalid version),
 `not_found` (a version or platform the vendor has not published),
-`too_large`, `busy` (another install of that provider is running) and `io`.
+`too_large`, `busy` (another install of that provider is running), `io`, and
+`unsupported`. For install, `unsupported` covers a release without a published
+digest, a release with no usable executable (for example a link member in the
+archive) and a missing system tool (`curl` or `tar`).
 For all three commands, `revision` is the registry revision that was observed,
 or null before a registry exists.

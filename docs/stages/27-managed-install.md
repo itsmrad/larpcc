@@ -116,7 +116,10 @@ This has three consequences:
 - nothing else in the archive is ever written;
 - a symlink or hardlink member cannot place a link. GNU tar streams no bytes
   for it, and an empty result is refused as `unsupported`;
-- the 512 MiB cap and cancel apply while streaming.
+- the 512 MiB cap and cancel apply while streaming. A cancel during extract is
+  seen at the next 64 KiB chunk, or when tar's output ends. Reads restart after
+  a signal, so the delay is bounded by how long tar takes to stream the next
+  chunk of an archive that is already verified and size-capped.
 
 If the archive held that name more than once, or as a directory, tar would
 stream the contents of every matching regular file one after another. The

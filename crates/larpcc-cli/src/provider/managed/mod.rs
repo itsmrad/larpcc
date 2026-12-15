@@ -45,7 +45,8 @@ pub enum InstallError {
     Io(&'static str),
     /// The release publishes no digest, so its bytes cannot be verified.
     NoDigest,
-    /// The verified archive holds no regular file under the expected member name.
+    /// The verified release yielded no regular executable file: for an archive, no
+    /// regular member under the expected name.
     BadArchive,
     /// SIGINT, SIGTERM or SIGHUP arrived; the process re-raises it after cleanup.
     Cancelled,
@@ -70,7 +71,7 @@ impl fmt::Display for InstallError {
             Self::Tool(tool) => write!(f, "the system {tool} tool is unavailable"),
             Self::Io(action) => write!(f, "could not {action} in the managed install folder"),
             Self::NoDigest => f.write_str("this release publishes no SHA-256 digest, so LarpCC cannot verify it"),
-            Self::BadArchive => f.write_str("the release archive holds no regular executable under the expected name; nothing was installed"),
+            Self::BadArchive => f.write_str("the release did not yield a regular executable file; nothing was installed"),
             // Cancel is checked only before the bind, so the binding never changed. A copy
             // already moved into place stays installed and is reused by the next install.
             Self::Cancelled => f.write_str("the operation was cancelled before the binding changed"),
@@ -127,7 +128,7 @@ impl InstallError {
             ),
             Self::BadArchive => (
                 "unsupported",
-                "The release archive has no usable executable; nothing was installed.",
+                "The release has no usable executable; nothing was installed.",
                 1,
             ),
         }
@@ -585,8 +586,11 @@ fn stage(
         }
         let meta = fs::symlink_metadata(&exe)
             .map_err(|_| install_err(InstallError::Io("inspect the executable")))?;
-        if !meta.is_file() || meta.len() > fetch::artifact_cap() {
+        if !meta.is_file() {
             return Err(install_err(InstallError::BadArchive));
+        }
+        if meta.len() > fetch::artifact_cap() {
+            return Err(install_err(InstallError::TooLarge));
         }
         let (exe_sha, exe_size) = sha256_file(&exe).map_err(install_err)?;
         if pinned.is_some_and(|p| p != exe_sha) {
