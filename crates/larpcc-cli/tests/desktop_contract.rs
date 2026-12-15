@@ -95,8 +95,9 @@ impl Fixture {
         for path in [&app, &app.join("Contents"), &app.join("Contents/MacOS")] {
             common::create_directory(path);
         }
+        let executable = app_identity(provider).executable;
         common::create_file(
-            &app.join("Contents/MacOS/ChatGPT"),
+            &app.join("Contents/MacOS").join(executable),
             b"invented executable metadata fixture",
         );
         common::create_file(
@@ -113,7 +114,10 @@ impl Fixture {
             cli: fixture_directory(&cli).unwrap(),
             desktop: fixture_directory(&desktop).unwrap(),
         };
-        let target = ValidatedDesktopTarget::from_checked(snapshot, fixture_app(app).unwrap())?;
+        let target = ValidatedDesktopTarget::from_checked(
+            snapshot,
+            fixture_app_named(app, executable).unwrap(),
+        )?;
         Ok(Self { base, target })
     }
     fn process(&self) -> Process {
@@ -121,9 +125,12 @@ impl Fixture {
         Process {
             pid: 424242,
             birth: 17,
-            executable: fixture_app(self.base.temp.path().join("Invented App.app"))
-                .unwrap()
-                .executable_identity(),
+            executable: fixture_app_named(
+                self.base.temp.path().join("Invented App.app"),
+                app_identity(self.target.snapshot().provider).executable,
+            )
+            .unwrap()
+            .executable_identity(),
             argv: vec![
                 "invented-app".into(),
                 format!(
@@ -206,6 +213,8 @@ fn desktop_synthetic_launch_focus_receipt_and_environment_names() {
             (r.surface, r.outcome, r.native_auth),
             ("desktop", "launched", "not_observed")
         );
+        // Claude.app is stage 29b unverified; ChatGPT.app stays reviewed (D34).
+        assert_eq!(r.unverified, provider == registry::Provider::Claude);
         let env: Vec<OsString> = [
             "CLAUDE_CONFIG_DIR",
             "CLAUDE_EXTRA",
@@ -282,15 +291,23 @@ fn desktop_stale_coherent_snapshot_refuses_before_effects() {
 #[cfg(unix)]
 #[test]
 fn desktop_retained_directory_and_app_replacement_refuse() {
-    for path in [
-        "LARPCC_HOME/profiles/1/desktop",
-        "LARPCC_HOME/profiles/1/cli",
-        "Invented App.app/Contents/MacOS/ChatGPT",
+    for (provider, path) in [
+        (registry::Provider::Codex, "LARPCC_HOME/profiles/1/desktop"),
+        (registry::Provider::Codex, "LARPCC_HOME/profiles/1/cli"),
+        (
+            registry::Provider::Codex,
+            "Invented App.app/Contents/MacOS/ChatGPT",
+        ),
+        (registry::Provider::Claude, "LARPCC_HOME/profiles/1/desktop"),
+        (
+            registry::Provider::Claude,
+            "Invented App.app/Contents/MacOS/Claude",
+        ),
     ] {
-        let f = Fixture::new(registry::Provider::Codex);
+        let f = Fixture::new(provider);
         let old = f.base.temp.path().join(path);
         std::fs::rename(&old, old.with_extension("retained")).unwrap();
-        if path.ends_with("ChatGPT") {
+        if path.contains("MacOS") {
             common::create_file(&old, b"replacement");
         } else {
             common::create_directory(&old);
@@ -497,16 +514,68 @@ fn desktop_native_entry_never_executes_invented_targets_or_closed_claude() {
 }
 
 #[test]
-fn desktop_claude_binding_is_qualification_pending() {
-    assert!(matches!(
-        validate_binding(
-            registry::Provider::Claude,
-            std::path::Path::new("/Applications/Claude.app"),
-            None,
-            true
+fn desktop_claude_identity_is_fixed_and_path_checked() {
+    let claude = app_identity(registry::Provider::Claude);
+    assert_eq!(
+        (
+            claude.bundle,
+            claude.executable,
+            claude.identifier,
+            claude.verified
         ),
-        Err(registry::Error::QualificationPending)
-    ));
+        (
+            "/Applications/Claude.app",
+            "Claude",
+            "com.anthropic.claudefordesktop",
+            false
+        )
+    );
+    assert_eq!(
+        claude.requirement,
+        r#"identifier "com.anthropic.claudefordesktop" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
+    );
+    let chatgpt = app_identity(registry::Provider::Codex);
+    assert_eq!(
+        (
+            chatgpt.bundle,
+            chatgpt.executable,
+            chatgpt.identifier,
+            chatgpt.verified
+        ),
+        (
+            "/Applications/ChatGPT.app",
+            "ChatGPT",
+            "com.openai.codex",
+            true
+        )
+    );
+    assert!(
+        chatgpt
+            .requirement
+            .ends_with(r#"leaf[subject.OU] = "2DC432GLL2""#)
+    );
+    // The registry owns the opt-in gate; this layer checks spelling, then (macOS) the signature.
+    for (provider, path) in [
+        (registry::Provider::Claude, "/Applications/ChatGPT.app"),
+        (registry::Provider::Codex, "/Applications/Claude.app"),
+        (registry::Provider::Claude, "/Applications/Claude.app/"),
+    ] {
+        assert!(matches!(
+            validate_binding(provider, std::path::Path::new(path), None, true),
+            Err(registry::Error::ArtifactInvalid)
+        ));
+    }
+    if !cfg!(target_os = "macos") {
+        assert!(matches!(
+            validate_binding(
+                registry::Provider::Claude,
+                std::path::Path::new("/Applications/Claude.app"),
+                None,
+                true
+            ),
+            Err(registry::Error::ArtifactInvalid)
+        ));
+    }
 }
 #[test]
 fn desktop_open_env_version_gate_refuses_unknown_and_old_os() {

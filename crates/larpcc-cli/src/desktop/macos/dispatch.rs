@@ -121,7 +121,7 @@ fn stamp(pid: i32, expected: &Path) -> Result<Stamp, InspectionCode> {
         serial,
     })
 }
-fn dynamic_code(pid: i32) -> Result<Owned, InspectionCode> {
+fn dynamic_code(identity: &AppIdentity, pid: i32) -> Result<Owned, InspectionCode> {
     // SAFETY: CFNumber copies the i32; dictionary borrows objects kept alive for the call.
     unsafe {
         let number = Owned::new(CFNumberCreate(
@@ -145,12 +145,12 @@ fn dynamic_code(pid: i32) -> Result<Owned, InspectionCode> {
             return Err(InspectionCode::Denied);
         }
         let code = Owned::new(code).map_err(|_| InspectionCode::Unavailable)?;
-        check_code(&code)?;
+        check_code(identity, &code)?;
         Ok(code)
     }
 }
-fn check_code(code: &Owned) -> Result<(), InspectionCode> {
-    let req = requirement().map_err(|_| InspectionCode::Unavailable)?;
+fn check_code(identity: &AppIdentity, code: &Owned) -> Result<(), InspectionCode> {
+    let req = requirement(identity).map_err(|_| InspectionCode::Unavailable)?;
     // SAFETY: both references are live owned Security objects of the required types.
     if unsafe { SecCodeCheckValidity(code.0, 0, req.0) } != 0 {
         return Err(InspectionCode::IdentityChanged);
@@ -162,7 +162,8 @@ fn before_lock(stamp: &Stamp, lock: &singleton::Lock) -> bool {
     birth <= lock.created && birth <= lock.modified
 }
 fn inspect(target: &ValidatedDesktopTarget) -> Result<Option<Process>, InspectionCode> {
-    if target.app.path != Path::new("/Applications/ChatGPT.app") {
+    let identity = app_identity(target.snapshot.provider);
+    if target.app.path != Path::new(identity.bundle) {
         return Err(InspectionCode::IdentityChanged);
     }
     target
@@ -182,8 +183,7 @@ fn inspect(target: &ValidatedDesktopTarget) -> Result<Option<Process>, Inspectio
         }
         Err(code) => return Err(code),
     };
-    let exe = target.app.path.join("Contents/MacOS/ChatGPT");
-    let initial = match stamp(lock.pid, &exe) {
+    let initial = match stamp(lock.pid, &target.app.executable_path) {
         Ok(stamp) => stamp,
         Err(InspectionCode::Stale) => {
             if singleton::read(&target.snapshot.desktop, &hostname)? != lock {
@@ -203,7 +203,7 @@ fn inspect(target: &ValidatedDesktopTarget) -> Result<Option<Process>, Inspectio
     if !before_lock(&initial, &lock) {
         return Err(InspectionCode::IdentityChanged);
     }
-    let code = dynamic_code(lock.pid)?;
+    let code = dynamic_code(identity, lock.pid)?;
     let process = Process {
         stamp: initial,
         code,
@@ -216,11 +216,8 @@ fn recheck(target: &ValidatedDesktopTarget, process: &Process) -> Result<(), Ins
     target
         .recheck()
         .map_err(|_| InspectionCode::IdentityChanged)?;
-    check_code(&process.code)?;
-    let now = stamp(
-        process.stamp.pid,
-        &target.app.path.join("Contents/MacOS/ChatGPT"),
-    )?;
+    check_code(app_identity(target.snapshot.provider), &process.code)?;
+    let now = stamp(process.stamp.pid, &target.app.executable_path)?;
     if now != process.stamp
         || !before_lock(&now, &process.lock)
         || singleton::read(&target.snapshot.desktop, &singleton::hostname()?)? != process.lock
@@ -230,9 +227,6 @@ fn recheck(target: &ValidatedDesktopTarget, process: &Process) -> Result<(), Ins
     Ok(())
 }
 pub(in crate::desktop) fn activity(target: &ValidatedDesktopTarget) -> Activity {
-    if target.snapshot.provider != Provider::Codex {
-        return Activity::Unknown(InspectionCode::Unavailable);
-    }
     let start = Instant::now();
     let result = inspect(target);
     if start.elapsed() > Duration::from_secs(2) {
@@ -249,10 +243,8 @@ pub(in crate::desktop) fn open(
     mut revalidate: impl FnMut() -> Result<(), Error>,
     mut notice: impl FnMut(&'static str),
 ) -> Result<DesktopReceipt, Error> {
-    if target.snapshot.provider != Provider::Codex {
-        return Err(Error::QualificationPending);
-    }
-    if target.app.path != Path::new("/Applications/ChatGPT.app") {
+    let identity = app_identity(target.snapshot.provider);
+    if target.app.path != Path::new(identity.bundle) {
         return Err(Error::ArtifactInvalid);
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -262,7 +254,7 @@ pub(in crate::desktop) fn open(
     if Instant::now() >= deadline {
         return Err(Error::AdmissionChanged);
     }
-    if !super::tested_version(&target.app.path) {
+    if !super::tested_version(identity, &target.app.path) {
         notice(
             "desktop version has not been tested; native authentication and isolation are unverified",
         );
@@ -286,6 +278,7 @@ pub(in crate::desktop) fn open(
         surface: "desktop",
         outcome,
         native_auth: "not_observed",
+        unverified: !identity.verified,
     })
 }
 

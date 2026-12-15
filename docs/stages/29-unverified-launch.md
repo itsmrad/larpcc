@@ -207,16 +207,63 @@ Windows gives `unsupported`. Only zsh is supported for now.
 
 ## Desktop (D66b)
 
-The opt-in does not change desktop admission. Opening ChatGPT.app is unchanged;
-it is already enabled by D34. Under this stage,
+Opening ChatGPT.app is unchanged; it is already enabled by D34.
 `profile surface NAME desktop on` is a plain registry switch that the app calls
 before `app open`.
 
-Claude.app stays closed (`qualification_pending`) in this change. Its signing
-requirement, executable name and `--user-data-dir` behaviour have not been
-confirmed against the official app. The macOS-only desktop code also cannot be
-compiled on the AWS builder without installing a macOS Rust target. Claude.app
-desktop needs a Mac-side follow-up.
+### Claude.app (stage 29b)
+
+With the opt-in on, `app bind claude /Applications/Claude.app` and
+`app open NAME` for a Claude profile use the stage 09 open path unchanged. With
+the opt-in off, both stay `qualification_pending`, refused before the auth guard,
+validation or any registry write. Turning the opt-in off changes the revision, so
+an open in flight refuses with `AdmissionChanged`.
+
+The stock identity was read statically from a notarized install (macOS 27,
+arm64; no launch). It is fixed in `desktop::app_identity`:
+
+| Field | Claude.app | ChatGPT.app (stage 09) |
+|---|---|---|
+| Path | `/Applications/Claude.app` | `/Applications/ChatGPT.app` |
+| Executable | `Contents/MacOS/Claude` | `Contents/MacOS/ChatGPT` |
+| `CFBundleIdentifier` | `com.anthropic.claudefordesktop` | `com.openai.codex` |
+| Team | `Q6L2SF6YDW` | `2DC432GLL2` |
+| Reviewed | no (unverified) | yes (D34) |
+
+The requirement has the same shape as ChatGPT's (Developer ID, anchor apple
+generic), with the identifier and team above:
+`identifier "com.anthropic.claudefordesktop" and anchor apple generic and
+certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate
+leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] =
+"Q6L2SF6YDW"`. It is used for the static check (strict, all architectures,
+nested code) and for the running process. The observed bundle was version
+18.35363.2, Electron 45.6.1, arm64 only. Nothing detects Electron by framework
+name (ChatGPT.app ships a differently named framework).
+
+Everything else is stage 09 as it stands:
+
+- the cached signature verdict and its exact key, and a full check on bind;
+- the retained executable and `Info.plist` identity and stamps, with rechecks
+  before and after each step;
+- `/usr/bin/open -n -a /Applications/Claude.app --env CLAUDE_CONFIG_DIR=<profile cli dir>
+  --args --user-data-dir=<profile desktop dir>`, with every inherited
+  `CLAUDE*`, `ANTHROPIC_*`, `CODEX_*` and `OPENAI_*` variable removed;
+- focus or launch from the profile's `SingletonLock` exactly as for ChatGPT.
+  The lock's PID must run `Contents/MacOS/Claude`, satisfy the requirement
+  dynamically and predate the lock. Electron's single-instance lock is per
+  user-data folder, so two profiles give two instances.
+
+No Claude.app version is tested, so every open prints the stage 09 untested-
+version warning and the unverified notice. The `app.open` receipt gains
+`unverified: true`. Whether Claude.app honours `--user-data-dir` and
+`CLAUDE_CONFIG_DIR` is not verified; the Mac builder runs a signed-out launch
+check. If it ignored `--user-data-dir`, no lock would appear in the profile
+folder, and later opens would ask the running default instance instead of
+focusing a profile instance.
+
+The macOS-only code is not compiled on the Linux builder. Fixture tests cover
+the identity table, the path and executable checks, the opt-in gate, receipts
+and the SingletonLock association with invented targets.
 
 ## Tests
 
@@ -248,6 +295,15 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   argument once it is on.
 - **LIVE usage:** LIVE consent and mode follow the opt-in, and a LIVE read
   through the unverified plan reports `unverified: true`.
+- **Claude.app desktop (29b, `desktop_contract` and registry unit tests):**
+  - the identity table and requirement text;
+  - the opt-in gate for open and bind, with no registry write while off;
+  - the in-flight revision change after the opt-in is turned off;
+  - the receipt's `unverified` flag;
+  - replacing the Claude executable or the desktop folder refuses before
+    effects;
+  - the synthetic launch and focus vector, with `CLAUDE_CONFIG_DIR` and the
+    exact `--user-data-dir`.
 - **Admission (unit):** turning the opt-in off mid-admission gives
   `AdmissionChanged`; a reviewed row with a digest mismatch stays
   `ArtifactInvalid` with the opt-in on.

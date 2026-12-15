@@ -713,7 +713,8 @@
       "provider": "codex",
       "surface": "desktop",
       "outcome": "launched",
-      "native_auth": "not_observed"
+      "native_auth": "not_observed",
+      "unverified": false
     }
   },
   {
@@ -2440,6 +2441,20 @@
           "unverified": true
         }
       ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "app.open",
+    "ok": true,
+    "revision": "9",
+    "data": {
+      "profile_id": "1",
+      "provider": "claude",
+      "surface": "desktop",
+      "outcome": "launched",
+      "native_auth": "not_observed",
+      "unverified": true
     }
   }
 ]

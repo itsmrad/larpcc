@@ -175,15 +175,20 @@ pub(crate) fn dispatch(
         surface: "desktop",
         outcome,
         native_auth: "not_observed",
+        unverified: !app_identity(s.provider).verified,
     })
 }
 
 pub(crate) fn fixture_app(path: PathBuf) -> Result<CheckedApp, Error> {
-    let exe = path.join("Contents/MacOS/ChatGPT");
+    fixture_app_named(path, "ChatGPT")
+}
+pub(crate) fn fixture_app_named(path: PathBuf, executable: &str) -> Result<CheckedApp, Error> {
+    let exe = path.join("Contents/MacOS").join(executable);
     let executable = app_file(&exe)?;
     let info = app_file(&path.join("Contents/Info.plist"))?;
     Ok(CheckedApp {
         ancestry: app_anchor(&exe)?,
+        executable_path: exe,
         path,
         executable_stamp: AppFileStamp::of(&executable)?,
         info_stamp: AppFileStamp::of(&info)?,

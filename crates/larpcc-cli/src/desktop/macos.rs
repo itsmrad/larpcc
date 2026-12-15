@@ -58,9 +58,9 @@ impl Drop for Owned {
         }
     }
 }
-fn requirement() -> Result<Owned, Error> {
-    // Reviewed current ChatGPT identity; no Claude identity or launch row is inferred.
-    let requirement = br#"identifier "com.openai.codex" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2DC432GLL2""#;
+fn requirement(identity: &AppIdentity) -> Result<Owned, Error> {
+    // Fixed designated requirement of the provider's stock app (see app_identity).
+    let requirement = identity.requirement.as_bytes();
     // SAFETY: fixed byte slice is live and its exact length is supplied.
     unsafe {
         let text = Owned::new(CFStringCreateWithBytes(
@@ -77,9 +77,9 @@ fn requirement() -> Result<Owned, Error> {
         Owned::new(req)
     }
 }
-pub(super) fn verify_signature(path: &Path) -> Result<(), Error> {
+pub(super) fn verify_signature(identity: &AppIdentity, path: &Path) -> Result<(), Error> {
     let bytes = path.as_os_str().as_bytes();
-    let req = requirement()?;
+    let req = requirement(identity)?;
     // SAFETY: checked path bytes live across the call; initialized outputs follow Create ownership.
     unsafe {
         let url = Owned::new(CFURLCreateFromFileSystemRepresentation(
@@ -97,9 +97,9 @@ pub(super) fn verify_signature(path: &Path) -> Result<(), Error> {
             return Err(Error::ArtifactInvalid);
         }
     }
-    spelling(path)
+    spelling(identity, path)
 }
-fn spelling(path: &Path) -> Result<(), Error> {
+fn spelling(identity: &AppIdentity, path: &Path) -> Result<(), Error> {
     for directory in [
         path.to_path_buf(),
         path.join("Contents"),
@@ -113,7 +113,7 @@ fn spelling(path: &Path) -> Result<(), Error> {
             return Err(Error::ArtifactInvalid);
         }
     }
-    let exe = path.join("Contents/MacOS/ChatGPT");
+    let exe = path.join("Contents/MacOS").join(identity.executable);
     if !std::fs::symlink_metadata(&exe)
         .map_err(|_| Error::ArtifactInvalid)?
         .file_type()
@@ -186,12 +186,13 @@ fn cache_key(
     })
 }
 pub(super) fn validate(
+    identity: &AppIdentity,
     path: &Path,
     cached: Option<&SignatureCache>,
     bind: bool,
 ) -> Result<(CheckedApp, Option<SignatureCache>), Error> {
-    spelling(path)?;
-    let exe = path.join("Contents/MacOS/ChatGPT");
+    spelling(identity, path)?;
+    let exe = path.join("Contents/MacOS").join(identity.executable);
     let ancestry = app_anchor(&exe)?;
     let executable = app_file(&exe)?;
     let info = app_file(&path.join("Contents/Info.plist"))?;
@@ -199,13 +200,14 @@ pub(super) fn validate(
     let info_stamp = AppFileStamp::of(&info)?;
     let key = cache_key(path, &executable, &info)?;
     if signature_check_needed(bind, cached, &key) {
-        verify_signature(path)?;
+        verify_signature(identity, path)?;
     }
-    if !bundle_value_matches(path, b"CFBundleIdentifier", b"com.openai.codex") {
+    if !bundle_value_matches(path, b"CFBundleIdentifier", identity.identifier.as_bytes()) {
         return Err(Error::ArtifactInvalid);
     }
     let app = CheckedApp {
         path: path.into(),
+        executable_path: exe,
         ancestry,
         executable,
         info,
@@ -230,8 +232,9 @@ unsafe extern "C" {
     fn CFGetTypeID(value: Ref) -> usize;
     fn CFStringGetCString(value: Ref, buffer: *mut i8, size: isize, encoding: u32) -> u8;
 }
-fn tested_version(path: &Path) -> bool {
-    bundle_value_matches(path, b"CFBundleShortVersionString", b"26.1111.21308")
+fn tested_version(identity: &AppIdentity, path: &Path) -> bool {
+    // No Claude.app version has been tested (stage 29 unverified).
+    identity.verified && bundle_value_matches(path, b"CFBundleShortVersionString", b"26.1111.21308")
 }
 fn bundle_value_matches(path: &Path, key: &[u8], expected: &[u8]) -> bool {
     let bytes = path.as_os_str().as_bytes();

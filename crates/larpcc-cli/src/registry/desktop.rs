@@ -18,6 +18,9 @@ fn directory(path: PathBuf) -> Result<CheckedDirectory, Error> {
         ancestry,
     })
 }
+fn desktop_admissible(provider: Provider, unverified_launch: bool) -> bool {
+    desktop::app_identity(provider).verified || unverified_launch
+}
 fn binding_changed(
     old: Option<&DesktopBinding>,
     new: &DesktopBinding,
@@ -67,7 +70,9 @@ impl Registry {
                 pin.check(self.root(), &data)
                     .map_err(|_| Error::AdmissionChanged)?;
             }
-            if p.provider != Provider::Codex {
+            // Stage 29 (D66b): Claude.app opens only under the unverified-launch opt-in.
+            // The revision check below refuses if the opt-in changes meanwhile.
+            if !desktop_admissible(p.provider, data.unverified_launch) {
                 return Err(Error::QualificationPending);
             }
             (p.id, data.revision)
@@ -171,6 +176,9 @@ impl Registry {
         {
             return Err(Error::InvalidVersionLabel);
         }
+        if !desktop_admissible(provider, data.unverified_launch) {
+            return Err(Error::QualificationPending);
+        }
         let (checked, cache) = desktop::validate_binding(provider, &path, None, true)?;
         let binding = DesktopBinding {
             provider,
@@ -222,6 +230,11 @@ impl Registry {
                 }
             },
         )
+        .inspect(|receipt| {
+            if receipt.unverified && !json {
+                eprintln!("{}", crate::launch::admission::UNVERIFIED_NOTICE);
+            }
+        })
     }
 }
 

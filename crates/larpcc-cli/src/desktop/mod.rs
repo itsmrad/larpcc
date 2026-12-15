@@ -38,10 +38,50 @@ pub(crate) struct DesktopReceipt {
     pub surface: &'static str,
     pub outcome: &'static str,
     pub native_auth: &'static str,
+    /// Stage 29: Claude.app opens only under the unverified-launch opt-in.
+    pub unverified: bool,
+}
+
+/// Fixed stock identity of each provider's desktop app. Path spelling is checked
+/// first; on macOS the signature must also satisfy `requirement`.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "signature fields are read by the macOS validator only"
+    )
+)]
+pub(crate) struct AppIdentity {
+    pub bundle: &'static str,
+    pub executable: &'static str,
+    pub identifier: &'static str,
+    pub requirement: &'static str,
+    /// Only ChatGPT.app is reviewed (stage 09, D34); Claude.app is stage 29 unverified.
+    pub verified: bool,
+}
+pub(crate) const fn app_identity(provider: Provider) -> &'static AppIdentity {
+    match provider {
+        Provider::Codex => &AppIdentity {
+            bundle: "/Applications/ChatGPT.app",
+            executable: "ChatGPT",
+            identifier: "com.openai.codex",
+            requirement: r#"identifier "com.openai.codex" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2DC432GLL2""#,
+            verified: true,
+        },
+        // Stage 29 (D66b): static metadata read from a stock, notarized install.
+        Provider::Claude => &AppIdentity {
+            bundle: "/Applications/Claude.app",
+            executable: "Claude",
+            identifier: "com.anthropic.claudefordesktop",
+            requirement: r#"identifier "com.anthropic.claudefordesktop" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "Q6L2SF6YDW""#,
+            verified: false,
+        },
+    }
 }
 
 pub(crate) struct CheckedApp {
     path: PathBuf,
+    executable_path: PathBuf,
     ancestry: AnchoredPath,
     executable: CheckedObject,
     info: CheckedObject,
@@ -161,22 +201,18 @@ pub(crate) fn validate_binding(
     cached: Option<&SignatureCache>,
     bind: bool,
 ) -> Result<(CheckedApp, Option<SignatureCache>), Error> {
-    if provider == Provider::Claude {
-        return Err(Error::QualificationPending);
-    }
-    let expected = match provider {
-        Provider::Claude => Path::new("/Applications/Claude.app"),
-        Provider::Codex => Path::new("/Applications/ChatGPT.app"),
-    };
-    if path.as_os_str() != expected.as_os_str() {
+    // The registry refuses Claude with qualification_pending unless unverified launch is on.
+    let identity = app_identity(provider);
+    if path.as_os_str() != Path::new(identity.bundle).as_os_str() {
         return Err(Error::ArtifactInvalid);
     }
     #[cfg(target_os = "macos")]
-    if provider == Provider::Codex {
-        return macos::validate(path, cached, bind);
+    return macos::validate(identity, path, cached, bind);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (cached, bind);
+        Err(Error::ArtifactInvalid)
     }
-    let _ = (cached, bind);
-    Err(Error::ArtifactInvalid)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,8 +339,8 @@ impl CheckedApp {
         &self.path
     }
     pub(crate) fn recheck(&self) -> Result<(), Error> {
-        let exe = self.path.join("Contents/MacOS/ChatGPT");
-        let now = app_anchor(&exe)?;
+        let exe = &self.executable_path;
+        let now = app_anchor(exe)?;
         if now.ancestors.len() != self.ancestry.ancestors.len()
             || now
                 .ancestors
@@ -315,7 +351,7 @@ impl CheckedApp {
             return Err(Error::AdmissionChanged);
         }
         for (path, held, expected) in [
-            (&exe, &self.executable, &self.executable_stamp),
+            (exe, &self.executable, &self.executable_stamp),
             (
                 &self.path.join("Contents/Info.plist"),
                 &self.info,
@@ -348,7 +384,8 @@ pub(crate) fn code_directory_hash(path: &Path) -> Result<Vec<u8>, Error> {
 #[cfg(unix)]
 mod singleton;
 
-/// Initial OS gate before registry or environment access. Claude remains closed at target admission.
+/// Initial OS gate before registry or environment access. Claude stays closed at target
+/// admission unless unverified launch is on.
 pub(crate) fn preflight() -> Result<(), Error> {
     if cfg!(target_os = "macos") {
         Ok(())
@@ -410,9 +447,8 @@ pub(crate) fn open_target(
 
 /// Metadata display checks presence/type only. It does not certify a signature or qualification.
 pub(crate) fn binding_path_present(provider: Provider, path: &Path) -> bool {
-    if provider != Provider::Codex
-        || path.as_os_str() != Path::new("/Applications/ChatGPT.app").as_os_str()
-    {
+    let identity = app_identity(provider);
+    if path.as_os_str() != Path::new(identity.bundle).as_os_str() {
         return false;
     }
     [
@@ -423,7 +459,7 @@ pub(crate) fn binding_path_present(provider: Provider, path: &Path) -> bool {
     .iter()
     .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir()))
         && [
-            path.join("Contents/MacOS/ChatGPT"),
+            path.join("Contents/MacOS").join(identity.executable),
             path.join("Contents/Info.plist"),
         ]
         .iter()

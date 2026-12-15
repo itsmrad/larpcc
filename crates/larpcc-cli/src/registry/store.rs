@@ -31,7 +31,7 @@ pub(super) struct Data {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_profiles: Vec<super::model::ExternalProfile>,
     /// Stage 29 opt-in (Unix): admit run, sign-in, status and LIVE usage without a
-    /// qualification row. Desktop admission is unchanged.
+    /// qualification row, and Claude.app desktop dispatch on macOS (stage 29b).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unverified_launch: bool,
 }

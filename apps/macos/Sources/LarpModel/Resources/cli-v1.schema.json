@@ -672,6 +672,10 @@
         },
         "native_auth": {
           "const": "not_observed"
+        },
+        "unverified": {
+          "type": "boolean",
+          "description": "Stage 29b: true for Claude.app, which opens only under the unverified-launch opt-in. Older producers omit it; treat absent as false."
         }
       },
       "required": [
@@ -2230,7 +2234,7 @@
             },
             "unverified_launch": {
               "type": "boolean",
-              "description": "Stage 29 opt-in (Unix): run, sign-in, status and LIVE usage without a qualification row. Present only while it is on; treat absent as false."
+              "description": "Stage 29 opt-in (Unix): run, sign-in, status, LIVE usage and Claude.app desktop open (macOS) without a qualification row. Present only while it is on; treat absent as false."
             }
           },
           "required": [

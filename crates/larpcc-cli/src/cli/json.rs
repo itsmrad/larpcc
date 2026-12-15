@@ -328,7 +328,7 @@ pub(super) fn execute_json(
         CcAction::Usage(args) => args.execute(&r, read_clock, remote),
         CcAction::Settings { command } => command.execute(&r, remote),
         CcAction::App {command:AppCommand::Bind {provider,path,recorded_version,replace}} => r.bind_desktop(provider,path,recorded_version,replace).map(|changed| json!({"changed":changed,"profile_id":null,"name":null,"warnings":[]})),
-        CcAction::App {command:AppCommand::Open {name}} => r.open_desktop(&name,true).map(|receipt| json!({"profile_id":receipt.profile_id.to_string(),"provider":receipt.provider,"surface":receipt.surface,"outcome":receipt.outcome,"native_auth":receipt.native_auth})),
+        CcAction::App {command:AppCommand::Open {name}} => r.open_desktop(&name,true).map(|receipt| json!({"profile_id":receipt.profile_id.to_string(),"provider":receipt.provider,"surface":receipt.surface,"outcome":receipt.outcome,"native_auth":receipt.native_auth,"unverified":receipt.unverified})),
         CcAction::Skills {command} => r.skills(command.into_action()),
         CcAction::Mcp {command} => r.mcp(command.into_action()),
         CcAction::Alias {command} => command.execute(&r),

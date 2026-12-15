@@ -1,4 +1,4 @@
-Bind or open a verified desktop app (ChatGPT on macOS; Claude closed)
+Bind or open a desktop app on macOS (ChatGPT; Claude under unverified launch)
 
 Usage: larp cc app [OPTIONS] <COMMAND>
 
