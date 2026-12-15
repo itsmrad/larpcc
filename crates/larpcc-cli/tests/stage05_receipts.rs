@@ -179,7 +179,7 @@ fn stage05_collisions_existing_path_and_receipt_never_overwrite() {
     create_directory(&f.root);
     create_directory(&f.root.join("bin"));
     let alias = name("claude-work", false).unwrap();
-    check_collision(&f.root, &alias, None).unwrap();
+    check_collision(&f.root, &alias, None, false).unwrap();
     let directory = f.temp.path().join("commands ü space");
     create_directory(&directory);
     let collision = directory.join(if cfg!(windows) {
@@ -189,13 +189,13 @@ fn stage05_collisions_existing_path_and_receipt_never_overwrite() {
     });
     create_file(&collision, b"unrelated command sentinel");
     let search_path = std::env::join_paths([&directory]).unwrap();
-    assert!(check_collision(&f.root, &alias, Some(&search_path)).is_err());
+    assert!(check_collision(&f.root, &alias, Some(&search_path), false).is_err());
     assert_eq!(fs::read(&collision).unwrap(), b"unrelated command sentinel");
     create_file(
         &receipt_path(&f.root, &alias),
         b"unrelated receipt sentinel",
     );
-    assert!(check_collision(&f.root, &alias, None).is_err());
+    assert!(check_collision(&f.root, &alias, None, false).is_err());
     assert_eq!(
         fs::read(receipt_path(&f.root, &alias)).unwrap(),
         b"unrelated receipt sentinel"
@@ -212,7 +212,7 @@ fn stage05_dispatch_larp_copy_uses_ambient_root_and_ordinary_gate() {
     registry.add(profile.clone(), Provider::Codex).unwrap();
     let alias = ProfileName::parse_new("codex-45").unwrap();
     registry
-        .alias_add_with(alias, &profile, Surface::Cli, None, |root| {
+        .alias_add_with(alias, &profile, Surface::Cli, None, false, |root| {
             Ok(aliases::test_source(&original, root))
         })
         .unwrap();

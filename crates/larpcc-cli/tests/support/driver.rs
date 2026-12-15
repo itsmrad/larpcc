@@ -179,6 +179,7 @@ fn install_alias() -> Result<(), registry::Error> {
         &ProfileName::parse_new("claude-work").unwrap(),
         Surface::Cli,
         None,
+        false,
         |root| aliases::Source::open(source, root),
     )?;
     Ok(())

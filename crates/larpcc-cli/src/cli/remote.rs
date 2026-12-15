@@ -419,8 +419,10 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                     profile,
                     desktop,
                     shadow,
+                    replace,
                 } => {
-                    if *desktop {
+                    // Stage 29c replacement is local only until hosts advertise it.
+                    if *desktop || *replace {
                         return Err(UNSUPPORTED.into());
                     }
                     words.extend(strings(&["add", name.as_str(), profile.as_str()]));
@@ -432,6 +434,9 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                 AliasCommand::Remove { name } => {
                     words.extend(strings(&["remove", name.as_str()]));
                     true
+                }
+                AliasCommand::Rename { .. } | AliasCommand::Refresh => {
+                    return Err(UNSUPPORTED.into());
                 }
             }
         }

@@ -10,6 +10,9 @@ larp cc alias list
 larp cc alias remove NAME
 ```
 
+Stage 29c adds atomic `add --replace`, `rename` and `refresh`
+([stage 29c](29c-alias-atomic.md)).
+
 Use profile-name grammar with reserved device names and `larp` rejected. Any
 valid name maps to either provider and immutable ID, not provider-shaped prefix.
 `claude` and `codex` require `--shadow`; never overwrite an existing command,
@@ -62,8 +65,9 @@ claude-work/codex-45 in temporary LARPCC_HOME, finally delete aliases/receipts/h
 Use the standard `larp` executable with the affected data root. Check the
 launcher and receipt in `<root>/bin` and confirm that the original root and
 `bin` directories are in place. Restore the original files if they were moved
-or changed. An intact alias reported as `incompatible` can be removed and added
-again to copy the current executable.
+or changed. An intact alias reported as `incompatible` after a Larp update is
+re-copied by `larp cc alias refresh` (stage 29c), or replaced with
+`alias add NAME PROFILE --replace`.
 
 For a pending transaction, keep `share-journal.json` in place. Restore the
 original files, then run `larp cc alias list` without an expected revision to

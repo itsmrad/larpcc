@@ -3,9 +3,11 @@ Manage root-bound alias commands (see shell-setup for PATH)
 Usage: larp cc alias [OPTIONS] <COMMAND>
 
 Commands:
-  add     Install a Larp copy in the data directory's bin folder that launches PROFILE
-  list    List aliases
-  remove  Remove an alias after verifying its launcher and receipt
+  add      Install a Larp copy in the data directory's bin folder that launches PROFILE
+  list     List aliases
+  remove   Remove an alias after verifying its launcher and receipt
+  rename   Atomically rename an alias; it keeps its profile and surface
+  refresh  Re-copy aliases left incompatible by a Larp update, one atomic step each
 
 Options:
       --json                                   Emit one local metadata JSON envelope
