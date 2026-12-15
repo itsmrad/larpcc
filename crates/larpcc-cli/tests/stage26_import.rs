@@ -874,3 +874,45 @@ fn stage26_hint_paths_use_the_folder_name_and_are_quoted() {
     assert_eq!(item["reason"], "writable_by_others");
     assert!(item.get("path").is_none());
 }
+
+#[test]
+fn stage26_unprintable_home_paths_are_not_printed() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = prepared();
+    // ESC, BEL and a newline in HOME must never reach the terminal.
+    let home = f.temp.path().join("h\x1b]0;owned\x07\nfake line");
+    mkdirs(&home);
+    let loose = home.join(".agents/skills/loose");
+    skill(&loose, "loose\n");
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o775)).unwrap();
+    let mut command = f.command_for(&f.install_larp(), &["cc", "skills", "import", "--scan"]);
+    command.env("HOME", &home);
+    let output = common::exec(command, 0);
+    let human = common::stdout(&output);
+    assert!(
+        output
+            .stdout
+            .iter()
+            .all(|&b| b == b'\n' || (0x20..=0x7e).contains(&b)),
+        "{human:?}"
+    );
+    assert!(
+        !human.lines().any(|l| l.starts_with("fake line")),
+        "{human}"
+    );
+    assert!(
+        human.contains("Source agents: <path with unprintable characters> [ok]"),
+        "{human}"
+    );
+    assert!(
+        human.contains("agents:loose  unsupported (writable_by_others)"),
+        "{human}"
+    );
+    assert!(
+        human.contains(
+            "Other users can write to it. Fix the permissions, then scan again. Path: <path with unprintable characters>"
+        ),
+        "{human}"
+    );
+    assert!(!human.contains("chmod"), "{human}");
+}
