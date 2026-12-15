@@ -23,7 +23,7 @@ enum Reply {
     Ok(Vec<u8>),
     /// Announces the full length, sends half, then closes.
     Truncated(Vec<u8>),
-    /// Announces a large body and trickles one byte every 100 ms for up to 60 s.
+    /// Announces a large body and trickles 16 KiB every 100 ms for up to 60 s.
     Slow,
     /// Sends this many bytes with no Content-Length, ending at connection close.
     Unsized(usize),
@@ -75,9 +75,9 @@ impl Server {
                             .write_all(head(body.len()).as_bytes())
                             .and_then(|()| stream.write_all(&body[..body.len() / 2])),
                         Some(Reply::Slow) => (|| {
-                            stream.write_all(head(1 << 20).as_bytes())?;
+                            stream.write_all(head(64 << 20).as_bytes())?;
                             for _ in 0..600 {
-                                stream.write_all(b"x")?;
+                                stream.write_all(&[b'x'; 16 << 10])?;
                                 std::thread::sleep(std::time::Duration::from_millis(100));
                             }
                             Ok(())
@@ -1393,4 +1393,91 @@ fn an_ignored_sighup_stays_ignored() {
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
     assert!(leftovers(&managed(&fixture, "claude")).is_empty());
+}
+
+#[test]
+fn slow_download_progress_is_bounded() {
+    let (fixture, server) = setup();
+    let body = artifact();
+    publish_claude(&server, "1.2.3", &body, &hex(&body));
+    // 16 KiB every 100 ms: `received` changes about ten times a second.
+    server.route(
+        &format!("{CLAUDE}/1.2.3/{}/claude", claude_platform()),
+        Reply::Slow,
+    );
+    let mut command = fixture.command(&[
+        "--json",
+        "cc",
+        "provider",
+        "install",
+        "claude",
+        "--version",
+        "1.2.3",
+        "--yes",
+        "--progress",
+    ]);
+    command
+        .env("LARPCC_SYNTHETIC_DOWNLOAD_ORIGIN", &server.origin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut events = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        events.read_to_string(&mut text).unwrap();
+        text
+    });
+    wait_for_staging(&fixture);
+    let watched = std::time::Duration::from_secs(4);
+    std::thread::sleep(watched);
+    // SAFETY: signals the larp child this test spawned.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    child.wait().unwrap();
+    let received: Vec<u64> = reader
+        .join()
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|e| e["event"] == "download")
+        .map(|e| e["received"].as_str().unwrap().parse().unwrap())
+        .collect();
+    // About one per second (plus the first); at 100 ms polling it would be ~40.
+    assert!(
+        (2..=7).contains(&received.len()),
+        "{} download events: {received:?}",
+        received.len()
+    );
+    assert!(received.windows(2).all(|w| w[0] < w[1]), "{received:?}");
+}
+
+#[test]
+fn rebinding_an_installed_version_makes_no_request() {
+    let (fixture, server) = setup();
+    let body = artifact();
+    publish_claude(&server, "1.2.3", &body, &hex(&body));
+    publish_claude(&server, "1.3.0", &body, &hex(&body));
+    let install = |version: &str, replace: bool| {
+        let mut args = vec![
+            "--json",
+            "cc",
+            "provider",
+            "install",
+            "claude",
+            "--version",
+            version,
+            "--yes",
+        ];
+        if replace {
+            args.push("--replace");
+        }
+        json_run(&fixture, &server, &args, 0)
+    };
+    install("1.2.3", false);
+    install("1.3.0", true);
+    let hits = server.hits();
+    let again = install("1.2.3", true);
+    assert_eq!(server.hits(), hits, "the vendor was contacted");
+    assert_eq!(again["data"]["install"]["already_installed"], true);
+    assert_eq!(again["data"]["install"]["binding"], "replaced");
 }

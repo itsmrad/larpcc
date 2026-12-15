@@ -123,6 +123,10 @@ pub(super) fn cancelled() -> bool {
     crate::remote::cancel::requested()
 }
 
+/// The least time between two in-flight progress reports. Bounds the progress stream
+/// (the app caps it) however long a slow download runs.
+pub(super) const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
 /// `%{http_code}` is always exactly three digits.
 const STATUS_LEN: u64 = 3;
 
@@ -131,7 +135,8 @@ enum Sink<'a> {
     Memory,
 }
 
-/// Downloads `url` into the new file `out`, calling `progress(received)` while it runs.
+/// Downloads `url` into the new file `out`, calling `progress(received)` while it runs:
+/// at most once per [`PROGRESS_EVERY`] and only when `received` changed, plus once at the end.
 pub(super) fn download(
     url: &str,
     out: &Path,
@@ -199,6 +204,7 @@ fn transfer(
         })
     });
     let deadline = Instant::now() + limits.max_time + Duration::from_secs(30);
+    let mut reported: Option<(Instant, u64)> = None;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|_| InstallError::Tool("curl"))? {
             break status;
@@ -226,7 +232,10 @@ fn transfer(
             }
             return Err(failure);
         }
-        progress(received);
+        if reported.is_none_or(|(at, n)| n != received && at.elapsed() >= PROGRESS_EVERY) {
+            progress(received);
+            reported = Some((Instant::now(), received));
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
     let mut body = reader

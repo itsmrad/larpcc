@@ -481,6 +481,9 @@ With `--progress`, stderr carries NDJSON events:
 - `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
 - `{"event":"download","received":"<n>","total":"<n>"|null}`
 
+The stream is bounded. A phase event is sent once per phase change. While a
+download runs, a download event is sent at most once per second, and only when
+`received` changed. One final download event always follows the transfer.
 Stdout stays exactly one envelope.
 
 **`provider install PROVIDER --list-versions [--yes] --json`** returns
