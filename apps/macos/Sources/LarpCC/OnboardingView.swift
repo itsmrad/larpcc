@@ -42,6 +42,7 @@ struct OnboardingView: View {
     @State private var desktopBindings: Set<Provider> = []
     /// The homes the open confirmation will add, fixed when it opens.
     @State private var pendingAdoption: [ProviderDetection.DefaultHome] = []
+    @State private var pendingRevision: String?
     @State private var adoptMessage: String?
 
     init(store: AppStore, step: OnboardingStep = .welcome) {
@@ -125,7 +126,8 @@ struct OnboardingView: View {
         .confirmationDialog(adoptTitle, isPresented: Binding(
             get: { !pendingAdoption.isEmpty }, set: { if !$0 { pendingAdoption = [] } }
         ), titleVisibility: .visible) {
-            Button("Add") { adopt() }.disabled(store.busy)
+            // Local metadata changed while the dialog was open: scan again before adding.
+            Button("Add") { adopt() }.disabled(store.busy || store.snapshot?.revision != pendingRevision)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(adoptMessageText)
@@ -226,6 +228,7 @@ struct OnboardingView: View {
                     let adoptable = scan.adoptableHomes(takenNames: takenNames)
                     if !adoptable.isEmpty {
                         Button(adoptable.count == 1 ? "Add Existing Account…" : "Add Existing Accounts…") {
+                            pendingRevision = store.snapshot?.revision
                             pendingAdoption = adoptable
                         }
                         .disabled(store.busy || store.snapshot?.revision != loadedKey?.revision)
@@ -273,6 +276,7 @@ struct OnboardingView: View {
     private func adopt() {
         let providers = pendingAdoption.map(\.provider)
         pendingAdoption = []
+        guard store.snapshot?.revision == pendingRevision else { return }
         adoptMessage = nil
         store.perform(.adopt(providers: providers)) { failure in adoptMessage = failure ?? store.message }
     }

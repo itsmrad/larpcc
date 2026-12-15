@@ -8,6 +8,8 @@ public actor ProcessLarpClient: LarpClient {
     /// The last `provider detect` result and its registry revision. The scan is slow, so it runs
     /// again only when the revision changes; a failed scan keeps the last existing accounts.
     private var detection: (revision: String, result: ProviderDetection)?
+    private var rescan = false
+    public func rescanOnNextSnapshot() { rescan = true }
     // Packaging smoke check, without CLI execution or provider access.
     public static func validateBundledContract() throws {
         let bytes = Data(#"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.0"}}"#.utf8) + Data([10])
@@ -113,15 +115,15 @@ public actor ProcessLarpClient: LarpClient {
         let skills = try await request(["skills", "list"], revision: revision)
         // Adopted default homes are listed only by `provider detect`.
         var externals = detection?.result.externalProfiles ?? []
-        if detection?.revision != revision {
+        if detection?.revision != revision || rescan {
+            rescan = false
             do {
                 let result = try await detect(revision: revision)
                 detection = (revision, result)
                 externals = result.externalProfiles
-            } catch ClientError.conflict {
-                throw ClientError.conflict
-            } catch {
+            } catch ClientError.timedOut, ClientError.commandUnavailable, ClientError.refused(code: "io") {
                 // A slow or failed scan keeps the last list, so existing accounts don't vanish.
+                // Anything else, such as an invalid response or a conflict, fails the snapshot.
             }
         }
         if !Set(externals.map(\.id)).isDisjoint(with: profiles.map(\.id))
@@ -189,16 +191,19 @@ public actor ProcessLarpClient: LarpClient {
     /// `--all-detected`), chaining the revision each change returns.
     private func adopt(_ providers: [Provider], revision: String) async throws -> String {
         var revision = revision, adopted: [String] = [], nameTaken: [Provider] = [], missing: [Provider] = []
-        var notOwned: [Provider] = [], unsafe: [Provider] = []
+        var notOwned: [Provider] = [], unsafe: [Provider] = [], alreadyAdded: [Provider] = []
         for provider in providers {
             do {
                 let result = try await request(["profile", "adopt", provider.rawValue], revision: revision, mutation: true)
-                guard case let .adopt(a) = result.data, let next = result.revision,
-                      a.adopted.allSatisfy({ $0.provider == provider }) else { throw ClientError.invalidResponse }
+                // Strict mode adopts exactly the one provider asked for.
+                guard case let .adopt(a) = result.data, let next = result.revision, a.adopted.count == 1,
+                      a.adopted[0].provider == provider else { throw ClientError.invalidResponse }
                 adopted += a.adopted.map(\.name)
                 revision = next
             } catch ClientError.blocked(command: "profile.adopt") {
-                nameTaken.append(provider) // conflict with the revision unchanged: the name is taken
+                // A conflict with the revision unchanged: already added, or its name is taken.
+                let row = detection?.result.default_homes.first { $0.provider == provider }
+                if row?.profile != nil { alreadyAdded.append(provider) } else { nameTaken.append(provider) }
             } catch ClientError.refused(code: "not_found") {
                 missing.append(provider)
             } catch ClientError.refused(code: "not_owned") {
@@ -208,12 +213,12 @@ public actor ProcessLarpClient: LarpClient {
             } catch {
                 guard !adopted.isEmpty else { throw error }
                 return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned,
-                                            unsafe: unsafe)
+                                            unsafe: unsafe, alreadyAdded: alreadyAdded)
                     + " Refresh before trying again."
             }
         }
         return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned,
-                                    unsafe: unsafe)
+                                    unsafe: unsafe, alreadyAdded: alreadyAdded)
     }
 
     public func usage(source: UsageSource) async throws -> [String: UsageReport] {

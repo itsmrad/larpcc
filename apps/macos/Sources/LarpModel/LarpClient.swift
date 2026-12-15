@@ -326,15 +326,19 @@ public struct ProviderDetection: Decodable, Sendable {
 
 /// The message for a `profile adopt` result. `skipped` reasons: not_present, already_adopted, name_taken.
 public enum AdoptionText {
+    public static func alreadyAdded(_ provider: Provider) -> String {
+        "Your existing \(provider.title) account is already added."
+    }
     public static func nameTaken(_ provider: Provider) -> String {
         "A profile named \(provider.rawValue)-default already exists; rename it to add your existing account."
     }
     public static func message(adopted: [String], nameTaken: [Provider], missing: [Provider] = [],
-                               notOwned: [Provider] = [], unsafe: [Provider] = []) -> String {
+                               notOwned: [Provider] = [], unsafe: [Provider] = [], alreadyAdded: [Provider] = []) -> String {
         var parts: [String] = []
         if !adopted.isEmpty {
             parts.append("Added existing account\(adopted.count == 1 ? "" : "s"): \(adopted.joined(separator: ", ")).")
         }
+        parts += alreadyAdded.map { AdoptionText.alreadyAdded($0) }
         parts += nameTaken.map { AdoptionText.nameTaken($0) }
         parts += missing.map { "The \($0.title) default folder is no longer there." }
         parts += notOwned.map { "The \($0.title) default folder is owned by another user, so it can't be added." }
@@ -349,6 +353,12 @@ public protocol LarpClient: Sendable {
     func perform(_ action: LarpAction) async throws -> String
     /// Usage limits keyed by profile ID; profiles with no data are absent.
     func usage(source: UsageSource) async throws -> [String: UsageReport]
+    /// Makes the next snapshot scan again instead of reusing cached discovery (an explicit Refresh).
+    func rescanOnNextSnapshot() async
+}
+
+public extension LarpClient {
+    func rescanOnNextSnapshot() async {}
 }
 
 #if DEBUG

@@ -291,11 +291,11 @@ struct SettingsView: View {
                     .transition(.opacity)
             } else if let problem = store.larpProblem {
                 UnavailablePane(title: "larp unavailable", symbol: "exclamationmark.triangle", message: problem,
-                                retry: store.startRefresh)
+                                retry: { store.startRefresh(rescan: true) })
                     .transition(.opacity)
             } else {
                 UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",
-                                message: "Refresh to try loading it again.", retry: store.startRefresh)
+                                message: "Refresh to try loading it again.", retry: { store.startRefresh(rescan: true) })
                     .transition(.opacity)
             }
         }
@@ -334,7 +334,7 @@ struct SettingsView: View {
                     .help(selection == .page(.mcp) ? "Add an MCP server" : "Add a skill folder")
                     .disabled(store.snapshot == nil)
                 }
-                Button { store.startRefresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button { store.startRefresh(rescan: true) } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r", modifiers: .command)
                     .help("Reload local metadata")
             }

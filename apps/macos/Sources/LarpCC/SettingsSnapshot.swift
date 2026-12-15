@@ -74,7 +74,7 @@ enum SettingsSnapshot {
             return size.width >= minimum.width && size.width <= visible.width && size.height >= minimum.height
                 && size.height <= visible.height
         }
-        if high - low < 20 { log("resize: screen too small to test height"); return false }
+        if high - low < 20 || targets.isEmpty { log("resize: screen too small to test resizing"); return false }
         var passed = true
         for (name, size) in targets {
             let allowed = window.delegate?.windowWillResize?(window, to: size) ?? size

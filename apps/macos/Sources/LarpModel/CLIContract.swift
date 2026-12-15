@@ -145,7 +145,9 @@ struct CLIEnvelope: Decodable {
             guard a.adopted.allSatisfy({ $0.home == "external" }) else { throw ClientError.invalidResponse }
         case let .providerDetect(d):
             try unique(d.default_homes.map(\.provider.rawValue))
-            guard d.default_homes.allSatisfy({ $0.adopted == ($0.profile != nil) }) else { throw ClientError.invalidResponse }
+            // A record is adopted or drifted (never both), and only a record carries a profile.
+            guard d.default_homes.allSatisfy({ ($0.profile != nil) == ($0.adopted || $0.drifted) && !($0.adopted && $0.drifted) })
+            else { throw ClientError.invalidResponse }
             try unique(d.externalProfiles.map(\.id)); try unique(d.externalProfiles.map(\.name))
         case let .status(s): if let p = s.profile { try profiles([p]) }; try unique(s.detected_versions.map { $0.provider + "." + $0.surface })
         case let .mutation(m):

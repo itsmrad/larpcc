@@ -344,9 +344,14 @@ final class AppStore: ObservableObject {
         mutating = false
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
-    func startRefresh() {
+    /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
+    func startRefresh(rescan: Bool = false) {
         if usesEmbeddedLarp, selectedPath == nil { useEmbeddedLarp(); return }
-        operation = Task { await refresh() }
+        let client = client
+        operation = Task {
+            if rescan { await client.rescanOnNextSnapshot() }
+            await refresh()
+        }
     }
     func refresh(admitting path: String? = nil) async {
         guard !busy, isFixture || selectedPath != nil || path != nil else { return }
