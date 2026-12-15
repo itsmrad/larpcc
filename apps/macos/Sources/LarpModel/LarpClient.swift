@@ -362,10 +362,6 @@ public protocol LarpClient: Sendable {
     func lastFailure() async -> LarpFailure?
 }
 
-public extension LarpClient {
-    func rescanOnNextSnapshot() async {}
-    func lastFailure() async -> LarpFailure? { nil }
-}
 
 /// What a failed larp call reported, in fixed terms only: the command words (never arguments
 /// or paths), the exit status, the stable error code and the error class. No raw output.
@@ -417,6 +413,8 @@ public actor FixtureLarpClient: LarpClient {
            externalProfiles: [ExternalProfile(id: "9", name: "codex-default", provider: .codex)])
     }
     public func snapshot() async throws -> Snapshot { state }
+    public func rescanOnNextSnapshot() async {}
+    public func lastFailure() async -> LarpFailure? { nil }
 
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard revision == state.revision else { throw ClientError.conflict }

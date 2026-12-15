@@ -84,4 +84,6 @@ private actor FlakyClient: LarpClient {
     func detectProviders(revision: String?) async throws -> ProviderDetection { try await sample.detectProviders(revision: revision) }
     func perform(_ action: LarpAction) async throws -> String { try await sample.perform(action) }
     func usage(source: UsageSource) async throws -> [String: UsageReport] { try await sample.usage(source: source) }
+    func rescanOnNextSnapshot() async {}
+    func lastFailure() async -> LarpFailure? { nil }
 }

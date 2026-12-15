@@ -489,6 +489,8 @@ private struct UnavailableLarpClient: LarpClient {
     func snapshot() async throws -> Snapshot { throw ClientError.commandUnavailable }
     func perform(_ action: LarpAction) async throws -> String { throw ClientError.commandUnavailable }
     func usage(source: UsageSource) async throws -> [String: UsageReport] { throw ClientError.commandUnavailable }
+    func rescanOnNextSnapshot() async {}
+    func lastFailure() async -> LarpFailure? { nil }
 }
 
 /// `LarpCC --check-larp`: runs the built-in larp the way the app does (checks, version, local

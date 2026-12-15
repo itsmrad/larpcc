@@ -12,7 +12,7 @@ public actor ProcessLarpClient: LarpClient {
     private var failure: LarpFailure?
     private var lastStatus: Int32?
     private var lastCode: String?
-    public func lastFailure() -> LarpFailure? { failure }
+    public func lastFailure() async -> LarpFailure? { failure }
 
     /// Runs `body` for one larp call and records how it failed, in fixed terms.
     private func recording<T>(_ command: String, _ body: () async throws -> T) async throws -> T {
@@ -22,7 +22,7 @@ public actor ProcessLarpClient: LarpClient {
             throw error
         }
     }
-    public func rescanOnNextSnapshot() { rescan = true }
+    public func rescanOnNextSnapshot() async { rescan = true }
     // Packaging smoke check, without CLI execution or provider access.
     public static func validateBundledContract() throws {
         let bytes = Data(#"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.0"}}"#.utf8) + Data([10])
