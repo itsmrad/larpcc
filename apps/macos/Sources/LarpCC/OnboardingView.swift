@@ -180,7 +180,7 @@ struct OnboardingView: View {
                     await store.refresh()
                     retry += 1
                 }
-            }, copyDiagnostics: store.diagnostics == nil ? nil : store.copyDiagnostics)
+            }, copyDiagnostics: store.copyDiagnosticsAction)
             .frame(height: 170)
             if step == .providers, store.snapshot != nil {
                 ForEach(Provider.allCases, id: \.self) { provider in

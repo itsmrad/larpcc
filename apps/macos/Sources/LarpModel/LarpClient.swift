@@ -375,6 +375,10 @@ public struct LarpFailure: Sendable, Equatable {
     public let code: String?
     public let error: String
 
+    public init(command: String, status: Int32?, code: String?, error: String) {
+        self.command = command; self.status = status; self.code = code; self.error = error
+    }
+
     public static func errorClass(_ error: Error) -> String {
         if let error = error as? ClientError { return String(describing: error) }
         return error is CancellationError ? "cancelled" : "other"

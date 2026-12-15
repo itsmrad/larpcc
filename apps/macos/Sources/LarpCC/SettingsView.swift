@@ -292,13 +292,13 @@ struct SettingsView: View {
             } else if let problem = store.larpProblem {
                 UnavailablePane(title: "larp unavailable", symbol: "exclamationmark.triangle", message: problem,
                                 retry: { store.startRefresh(rescan: true) },
-                                copyDiagnostics: store.diagnostics == nil ? nil : store.copyDiagnostics)
+                                copyDiagnostics: store.copyDiagnosticsAction)
                     .transition(.opacity)
             } else {
                 UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",
                                 message: store.loadError ?? "Refresh to try loading it again.",
                                 retry: { store.startRefresh(rescan: true) },
-                                copyDiagnostics: store.diagnostics == nil ? nil : store.copyDiagnostics)
+                                copyDiagnostics: store.copyDiagnosticsAction)
                     .transition(.opacity)
             }
         }

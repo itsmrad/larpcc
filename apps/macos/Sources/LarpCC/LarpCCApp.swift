@@ -431,6 +431,13 @@ final class AppStore: ObservableObject {
         ].joined(separator: "\n")
     }
 
+    /// The "Copy Diagnostics" action, or nil when there is nothing to copy.
+    var copyDiagnosticsAction: (() -> Void)? {
+        guard diagnostics != nil else { return nil }
+        let action: () -> Void = { [weak self] in self?.copyDiagnostics() }
+        return action
+    }
+
     func copyDiagnostics() {
         guard let diagnostics else { return }
         NSPasteboard.general.clearContents()
