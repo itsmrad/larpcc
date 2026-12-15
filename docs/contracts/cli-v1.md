@@ -441,3 +441,125 @@ The commands are local. The [Stage 14 amendment](../stages/14-account-summary.md
 specifies input validation, Run admission and the installed-helper gate.
 An incompatible or unverified helper returns `recovery_required` before an
 effective v3-to-v4 write.
+
+## Managed installs and imports (stage 25 sketch)
+
+**Sketch for review, not frozen.** The schema and examples are unchanged until
+the implementation PR. Design: [Stage 25](../stages/25-app-first-managed-install.md).
+Schema stays 1; every addition below is a new discriminator or a new error
+code. Windows and `--remote-request` return `unsupported` (exit 2) before any
+IO. All mutations take `--expected-revision`.
+
+### Managed installs
+
+`provider install P [--version recommended|latest|V] [--no-bind] [--replace]
+[--from-file PATH] [--progress-fd N]` returns `provider.install`:
+
+```json
+{"changed":true,"provider":"claude","version":"<version>","os":"macos",
+ "arch":"aarch64","trust":"pinned","sha256":"<hex>","size":"<bytes>",
+ "path":"<display path>","bound":true,"qualified":false,
+ "removed_versions":["<version>"],"warnings":[]}
+```
+
+`trust` is `pinned` or `vendor`. `changed:false` means the exact version was
+already installed and verified (and already bound, unless `--no-bind`).
+`qualified` uses the same rows as `provider detect`.
+
+`provider installs [--provider P]` returns `provider.installs`, a local read:
+
+```json
+{"installs":[{"provider":"codex","version":"<version>","os":"linux",
+  "arch":"x86_64","trust":"vendor","sha256":"<hex>","size":"<bytes>",
+  "path":"<display path>","bound":false,"qualified":false,"revoked":false,
+  "state":"ok"}],"staging_leftovers":"0"}
+```
+
+`state` is `ok`, `drift` (receipt and bytes disagree; never bindable) or
+`incomplete` (no valid receipt). Order: provider, then version descending by
+the provider's version ordering, then path.
+
+`provider releases P` returns `provider.releases`, a network read:
+
+```json
+{"provider":"claude","os":"macos","arch":"aarch64",
+ "recommended":{"version":"<version>","qualified":false},
+ "latest":{"version":"<version>","pinned":false,"verifiable":true},
+ "pinned":[{"version":"<version>","revoked":false,"qualified":false}],
+ "warnings":[]}
+```
+
+`recommended` and `pinned` come from the compiled pin table and need no
+network; `recommended` is null when no pin exists for this OS and
+architecture. If the vendor cannot be reached, `latest` is null and the
+command still succeeds with a `network_unavailable` warning, so the app can
+offer a pinned install offline.
+
+`provider uninstall P --version V --yes` returns the common mutation receipt
+(`changed,profile_id:null,name:"<version>",warnings`) under
+`provider.uninstall`. The bound version refuses `conflict`.
+
+`provider bind` refuses a path inside `<root>/installs/` with `unsafe_path`
+and the hint to use `provider install`. `provider list`, `status` and `doctor`
+bindings gain nullable `managed:{version,trust}`.
+
+### Imports
+
+`import scan [--skills] [--mcp] [--home default|PROFILE]... --yes`
+returns `import.scan`. Without `--yes` (and no terminal to confirm on) it fails
+`confirmation_required`, exit 2, before any lookup inside a provider home. `--home` limits the scan to the
+default homes or to adopted (Stage 24) profiles by name; the default is all.
+Source ids are `<source>@<home>`, for example `claude-skills@default` or
+`codex-mcp@codex-default`.
+
+```json
+{"sources":[{"id":"claude-skills@default","kind":"skills","provider":"claude",
+  "home":"default","path":"<display path>","state":"read","reason":null}],
+ "skills":[{"key":"claude-skills@default/<name>","name":"<name>",
+  "source":"claude-skills@default","digest":"<hex>","files":"3",
+  "bytes":"<n>","status":"new","reason":null}],
+ "mcp":[{"key":"codex-mcp@default/<name>","name":"<name>",
+  "source":"codex-mcp@default","transport":"stdio",
+  "command":"<display path or null>","args":["--stdio"],
+  "env_names":["<NAME>"],"header_names":[],
+  "status":"needs_setup","reason":"secret_value"}],
+ "limited":false}
+```
+
+- Source `state`: `read`, `absent` or `refused` (with a reason such as
+  `unsafe_path`, `too_large`, `not_owned`, `parse`).
+- Skill `status`: `new`, `same` (identical digest already in the catalog),
+  `changed` (same name, different digest), `conflict` (name taken by a
+  different skill from another source) or `refused` (`symlink`,
+  `denied_name`, `too_large`, `missing_skill_md`, `special_file`).
+- MCP `status`: `new`, `same`, `changed`, `needs_setup` (`secret_value`,
+  `command_not_absolute`, `command_untrusted`, `arg_not_allowed`) or
+  `unsupported` (`transport`, `url_shape`, `oauth`, `disabled`, `cwd`,
+  `headers_helper`).
+- `args` is present only when every argument passed the Stage 07 rules as
+  amended in Stage 25 §6.4; otherwise it is `null` and `status` is
+  `needs_setup`. `env_names` and `header_names` are names only; values never
+  appear in any field, warning or error.
+- `limited` is true when a scan budget stopped the scan early.
+
+`import apply --skill KEY... --mcp KEY... --expected-revision R` returns
+`import.apply`:
+
+```json
+{"changed":true,"skills":["<name>"],"mcp":["<name>"],
+ "skipped":[{"key":"<key>","reason":"drift"}],"warnings":[]}
+```
+
+Apply re-reads each selected entry, and a digest or definition that no longer
+matches the scan is skipped with `drift`. Imported entries go through the
+normal `skills add` and `mcp add` validation in one catalog transaction.
+`mcp programs` returns `mcp.programs` with `programs:[{name,path,source}]`
+(`source` is `discovered` or `path`), stat and trust checks only.
+
+### New error codes
+
+`network_unavailable`, `download_failed` (HTTP error, redirect to a host not
+on the list, wrong size), `verification_failed`, `not_verifiable` (the vendor
+publishes no checksum for that version and it is not pinned), `revoked`,
+`disk_space`. All exit 1 and carry fixed messages with no URL, header or
+server text.
