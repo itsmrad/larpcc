@@ -1,0 +1,15 @@
+Remove Larp CC-managed provider versions (never the bound one)
+
+Usage: larp cc provider uninstall [OPTIONS] <PROVIDER>
+
+Arguments:
+  <PROVIDER>  [possible values: claude, codex]
+
+Options:
+      --json                                   Emit one local metadata JSON envelope
+      --version <VERSION>                      Managed version to remove
+      --all                                    Remove every managed version except the bound one
+      --expected-revision <EXPECTED_REVISION>  Refuse if the registry revision has changed
+      --host <NAME>                            Route a supported command to a configured SSH host
+      --yes                                    Confirm the removal
+  -h, --help                                   Print help
