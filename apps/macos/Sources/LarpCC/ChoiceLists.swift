@@ -14,6 +14,17 @@ private struct ChoiceRow<Action: View>: View {
     var unavailable: String?
     @ViewBuilder let action: Action
 
+    /// Title, status, details, path and any reason, in reading order.
+    private var spokenSummary: String {
+        var parts = [title]
+        if inUse { parts.append("in use") }
+        if recommended { parts.append("recommended") }
+        parts += details
+        if let path { parts.append(path) }
+        if let unavailable { parts.append(unavailable) }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: SettingsSpacing.control) {
             VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
@@ -48,8 +59,7 @@ private struct ChoiceRow<Action: View>: View {
         .padding(.vertical, SettingsSpacing.tight)
         // The row's button stays its own element; the row reads as title, status, version and path.
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(([title] + (inUse ? ["in use"] : []) + (recommended ? ["recommended"] : []) + details
-                             + [path, unavailable].compactMap { $0 }).joined(separator: ", "))
+        .accessibilityLabel(spokenSummary)
     }
 }
 
