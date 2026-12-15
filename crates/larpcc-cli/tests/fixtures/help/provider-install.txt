@@ -1,0 +1,26 @@
+Install the provider's official CLI into Larp CC's data folder and bind it
+
+Usage: larp cc provider install [OPTIONS] <PROVIDER>
+
+Arguments:
+  <PROVIDER>  [possible values: claude, codex]
+
+Options:
+      --json
+          Emit one local metadata JSON envelope
+      --version <VERSION>
+          Exact version (default: newest qualified, otherwise the vendor's stable version)
+      --expected-revision <EXPECTED_REVISION>
+          Refuse if the registry revision has changed
+      --list-versions
+          List qualified, installed and (with --yes) published versions instead of installing
+      --host <NAME>
+          Route a supported command to a configured SSH host
+      --replace
+          Replace an existing provider binding
+      --yes
+          Allow the download from the vendor's official servers
+      --progress
+          Report progress on stderr (NDJSON events with --json)
+  -h, --help
+          Print help

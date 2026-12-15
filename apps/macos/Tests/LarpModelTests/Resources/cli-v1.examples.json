@@ -2341,5 +2341,104 @@
       "code": "unsupported",
       "message": "Importing is supported on macOS and Linux."
     }
+  },
+  {
+    "schema": 1,
+    "command": "provider.install",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": null,
+      "name": null,
+      "warnings": [
+        {
+          "code": "not_qualified",
+          "message": "This version has no reviewed qualification row; launch stays disabled for it."
+        }
+      ],
+      "install": {
+        "provider": "claude",
+        "version": "2.1.345",
+        "qualified": false,
+        "platform": "darwin-arm64",
+        "path": "/fixture/root/managed/claude/2.1.345/claude",
+        "sha256": "ae700e8eae700e8eae700e8eae700e8eae700e8eae700e8eae700e8eae700e8e",
+        "size": "303960936",
+        "source_url": "https://downloads.claude.ai/claude-code-releases/2.1.345/darwin-arm64/claude",
+        "already_installed": false,
+        "binding": "bound"
+      }
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.install.versions",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "provider": "claude",
+      "platform": "darwin-arm64",
+      "network": "contacted",
+      "recommended": "2.1.345",
+      "recommended_qualified": false,
+      "versions": [
+        {
+          "version": "2.1.347",
+          "sources": [
+            "latest"
+          ],
+          "qualified": false,
+          "installed": false,
+          "bound": false,
+          "path": null
+        },
+        {
+          "version": "2.1.345",
+          "sources": [
+            "stable",
+            "installed"
+          ],
+          "qualified": false,
+          "installed": true,
+          "bound": true,
+          "path": "/fixture/root/managed/claude/2.1.345/claude"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.uninstall",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "changed": true,
+      "profile_id": null,
+      "name": null,
+      "warnings": [],
+      "removed": [
+        "2.1.300"
+      ],
+      "kept_bound": "2.1.345"
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.install",
+    "ok": false,
+    "error": {
+      "code": "checksum_mismatch",
+      "message": "The download did not match its published checksum; nothing was installed."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "provider.install",
+    "ok": false,
+    "error": {
+      "code": "confirmation_required",
+      "message": "Managed installs download from the vendor and require --yes."
+    }
   }
 ]

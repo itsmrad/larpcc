@@ -37,6 +37,8 @@ fn help_fixtures_and_missing_subcommands() {
         (vec!["cc", "provider", "detect"], "detect"),
         (vec!["cc", "provider", "bind"], "bind"),
         (vec!["cc", "provider", "list"], "providers"),
+        (vec!["cc", "provider", "install"], "provider-install"),
+        (vec!["cc", "provider", "uninstall"], "provider-uninstall"),
         (vec!["cc", "run"], "run"),
         (vec!["cc", "login"], "login"),
         (vec!["cc", "status"], "status"),

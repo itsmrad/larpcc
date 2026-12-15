@@ -153,6 +153,25 @@ never stores them (D26).
 | Larp CC mutating an adopted home | External profiles are a separate registry list that delete, recover, migrate, layout moves, cleanup, usage hooks and skills/MCP sync never iterate; name-keyed commands refuse them with `external_profile` before other IO; `forget` drops only the record. Registry v5 makes older builds refuse instead of ignoring the list. |
 | Adopting the wrong directory | Identity (device and inode) comparisons refuse a home that is, contains or lies inside the Larp CC data root (both directions), is or contains `$HOME`, is shared by both providers, is set by a relative override, or is owned by another user. The record stores path, device and inode; a changed home is reported `drifted` and a future launch refuses it. |
 
+## Managed provider installs
+
+These controls apply to [Stage 27 managed installs](../stages/27-managed-install.md),
+LarpCC's first network download (D63).
+
+| Threat | Required control and discriminating acceptance |
+|---|---|
+| Download without the user's consent | `install` and `--list-versions` contact nothing without `--yes`; the app asks first and names the hosts. Test: zero requests reach the fake server, and nothing is written. |
+| Tampered or substituted artifact | The SHA-256 and size come from vendor metadata on a separate HTTPS source: the Claude manifest on `downloads.claude.ai`, or the GitHub API `digest` on `api.github.com`. They are checked before the file is moved into place or made executable. A qualified version must also match the reviewed row digest. A mismatch (`checksum_mismatch`) leaves no version folder, no staging folder and no binding. Residual: a compromised vendor origin can serve matching metadata. OpenPGP manifest signatures (Claude) and sigstore bundles (Codex, Linux) are not yet verified (follow-up). |
+| Downgrade or silent update | No automatic update. The default is the newest qualified row, otherwise the vendor's stable pointer. Anything else needs an explicit `--version`. The manifest `version` and API `tag_name` must equal the requested version, and every result reports the version it installed. |
+| Redirect or host hijack | Endpoints are fixed. A download URL from metadata must equal the expected vendor path. curl is restricted to HTTPS for every hop (`--proto-redir =https`, at most 5 redirects) and verifies TLS against the system trust store. |
+| Credential leakage | curl runs with `-q` (no curlrc) and a cleared environment that keeps only proxy and CA variables. LarpCC sends no token, cookie, netrc or auth header, and calls the GitHub API anonymously. |
+| Partial download, crash or cancel | The download goes to a per-run staging folder, then is verified and fsynced, and an atomic rename moves it to `<version>/`. Every failure removes the staging folder, and the next run sweeps leftovers under the per-provider lock. Tests cover a truncated body, which gives `network` and no leftovers, and a stale staging folder, which is swept. |
+| Disk exhaustion or oversized response | Metadata is capped at 1 MiB and artifacts at 512 MiB, both through `--max-filesize` and an exact size check afterwards (`too_large`). Timeouts and a minimum-speed abort apply. |
+| Executable inside the data root abused for binding | Only exactly `<root>/managed/<provider>/<version>/<claude\|codex>` is bindable. That is checked lexically and by directory identity, and every existing executable trust rule still applies. A path that is one level off, or that belongs to the other provider, stays `unsafe_path` (test). |
+| Concurrent installs or multi-user data roots | A per-provider `flock` gives `busy`. Folders are 0700 and owned by the user. The ancestry and ownership checks of the data root are unchanged. |
+| Uninstall removes what is in use | Uninstall never removes the bound copy (`conflict`, or kept as `kept_bound`). Only valid version folder names inside `managed/<provider>` are removed. No user path is accepted. |
+| Touching the user's own installs | LarpCC writes only under `<data root>/managed`. It never touches Homebrew, npm, `~/.local/bin`, `/usr/local`, `~/.claude*` or `~/.codex*`, and runs no vendor install script. |
+
 ## Importing existing skills and MCP (stage 26, D64)
 
 | Threat | Required control and discriminating acceptance |

@@ -632,7 +632,10 @@
             "import_not_found",
             "import_unsupported",
             "import_changed",
-            "import_duplicate"
+            "import_duplicate",
+            "offline",
+            "network",
+            "checksum_mismatch"
           ]
         },
         "message": {
@@ -1491,20 +1494,32 @@
           "oneOf": [
             {
               "properties": {
-                "version": { "const": "unapproved" },
-                "version_diagnostic": { "const": "version_unapproved" }
+                "version": {
+                  "const": "unapproved"
+                },
+                "version_diagnostic": {
+                  "const": "version_unapproved"
+                }
               }
             },
             {
               "properties": {
-                "version": { "type": "null" },
-                "version_diagnostic": { "const": "version_probe_unavailable" }
+                "version": {
+                  "type": "null"
+                },
+                "version_diagnostic": {
+                  "const": "version_probe_unavailable"
+                }
               }
             },
             {
               "properties": {
-                "version": { "$ref": "#/$defs/probe_version" },
-                "version_diagnostic": { "const": "version_detected" }
+                "version": {
+                  "$ref": "#/$defs/probe_version"
+                },
+                "version_diagnostic": {
+                  "const": "version_detected"
+                }
               }
             }
           ]
@@ -1846,6 +1861,328 @@
         "adopted",
         "drifted",
         "profile"
+      ],
+      "additionalProperties": false
+    },
+    "adoption": {
+      "type": "object",
+      "properties": {
+        "adopted": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/$defs/provider"
+              },
+              "home": {
+                "const": "external"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "provider",
+              "home"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "$ref": "#/$defs/provider"
+              },
+              "reason": {
+                "enum": [
+                  "not_present",
+                  "already_adopted",
+                  "name_taken",
+                  "relative_env",
+                  "data_root_overlap",
+                  "home_dir",
+                  "shared_home",
+                  "not_owned"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "adopted",
+        "skipped"
+      ],
+      "additionalProperties": false
+    },
+    "managed_version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
+    },
+    "managed_install": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "version": {
+          "$ref": "#/$defs/managed_version"
+        },
+        "qualified": {
+          "type": "boolean"
+        },
+        "platform": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,64}$"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "source_url": {
+          "type": "string",
+          "pattern": "^https?://[!-~]+$"
+        },
+        "already_installed": {
+          "type": "boolean"
+        },
+        "binding": {
+          "enum": [
+            "bound",
+            "replaced",
+            "unchanged"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "version",
+        "qualified",
+        "platform",
+        "path",
+        "sha256",
+        "size",
+        "source_url",
+        "already_installed",
+        "binding"
+      ],
+      "additionalProperties": false
+    },
+    "managed_install_receipt": {
+      "type": "object",
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "install": {
+          "$ref": "#/$defs/managed_install"
+        }
+      },
+      "required": [
+        "changed",
+        "profile_id",
+        "name",
+        "warnings",
+        "install"
+      ],
+      "additionalProperties": false
+    },
+    "managed_uninstall_receipt": {
+      "type": "object",
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/managed_version"
+          }
+        },
+        "kept_bound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/managed_version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "changed",
+        "profile_id",
+        "name",
+        "warnings",
+        "removed",
+        "kept_bound"
+      ],
+      "additionalProperties": false
+    },
+    "managed_versions": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "platform": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,64}$"
+        },
+        "network": {
+          "enum": [
+            "contacted",
+            "not_contacted"
+          ]
+        },
+        "recommended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/managed_version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recommended_qualified": {
+          "type": "boolean"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "$ref": "#/$defs/managed_version"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "qualified",
+                    "stable",
+                    "latest",
+                    "installed"
+                  ]
+                }
+              },
+              "qualified": {
+                "type": "boolean"
+              },
+              "installed": {
+                "type": "boolean"
+              },
+              "bound": {
+                "type": "boolean"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "sources",
+              "qualified",
+              "installed",
+              "bound",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "platform",
+        "network",
+        "recommended",
+        "recommended_qualified",
+        "versions"
       ],
       "additionalProperties": false
     },
@@ -2345,74 +2682,6 @@
       "required": [
         "imported",
         "unchanged"
-      ],
-      "additionalProperties": false
-    },
-    "adoption": {
-      "type": "object",
-      "properties": {
-        "adopted": {
-          "type": "array",
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[1-9][0-9]{0,19}$"
-              },
-              "name": {
-                "type": "string"
-              },
-              "provider": {
-                "$ref": "#/$defs/provider"
-              },
-              "home": {
-                "const": "external"
-              }
-            },
-            "required": [
-              "id",
-              "name",
-              "provider",
-              "home"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "skipped": {
-          "type": "array",
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "properties": {
-              "provider": {
-                "$ref": "#/$defs/provider"
-              },
-              "reason": {
-                "enum": [
-                  "not_present",
-                  "already_adopted",
-                  "name_taken",
-                  "relative_env",
-                  "data_root_overlap",
-                  "home_dir",
-                  "shared_home",
-                  "not_owned"
-                ]
-              }
-            },
-            "required": [
-              "provider",
-              "reason"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "adopted",
-        "skipped"
       ],
       "additionalProperties": false
     }
@@ -4773,6 +5042,114 @@
           "const": 1
         },
         "command": {
+          "const": "provider.install"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/managed_install_receipt"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "provider.install.versions"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/managed_versions"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "provider.uninstall"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/managed_uninstall_receipt"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
           "enum": [
             "profile.list",
             "profile.show",
@@ -4841,7 +5218,10 @@
             "skills.import.scan",
             "skills.import",
             "mcp.import.scan",
-            "mcp.import"
+            "mcp.import",
+            "provider.install",
+            "provider.install.versions",
+            "provider.uninstall"
           ]
         },
         "ok": {

@@ -496,3 +496,74 @@ The commands are local. The [Stage 14 amendment](../stages/14-account-summary.md
 specifies input validation, Run admission and the installed-helper gate.
 An incompatible or unverified helper returns `recovery_required` before an
 effective v3-to-v4 write.
+
+## Managed provider installs (stage 27, additive)
+
+Schema stays 1. These commands run on macOS and Linux only. Windows, and
+routing with `--host`, return `unsupported` (exit 2). See
+[Stage 27](../stages/27-managed-install.md) for channels, layout and network rules.
+
+**`provider install PROVIDER [--version V] [--replace] --yes [--progress] --json`**
+returns `provider.install`. Without `--yes`, it returns
+`confirmation_required` (exit 2) before any network access.
+
+The data is the common mutation receipt (null `profile_id` and `name`) plus
+`install`, which has these fields:
+
+- `provider`, `version` and `qualified`;
+- `platform`, the vendor's platform key;
+- `path`, the managed executable;
+- `sha256` and `size` (decimal string) of the executable;
+- `source_url`;
+- `already_installed`, which is true when a verified copy was reused without
+  downloading;
+- `binding`: `bound`, `replaced` or `unchanged`.
+
+Warnings are `not_qualified` (the version has no reviewed row) and
+`prerelease`. `changed` is false only when the copy was reused and the binding
+was unchanged.
+
+A different existing binding without `--replace` is `conflict` (exit 2). The
+verified copy is kept, so a later `--replace` binds it without downloading.
+
+With `--progress`, stderr carries NDJSON events:
+
+- `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
+- `{"event":"download","received":"<n>","total":"<n>"|null}`
+
+Stdout stays exactly one envelope.
+
+**`provider install PROVIDER --list-versions [--yes] --json`** returns
+`provider.install.versions`. Its data has these fields:
+
+- `provider` and `platform`;
+- `network`: `contacted` or `not_contacted`;
+- `recommended` (nullable) and `recommended_qualified`;
+- `versions`, newest first, as `[{version, sources, qualified, installed,
+  bound, path}]`. Each source is one of `qualified`, `stable`, `latest` or
+  `installed`. `path` is null unless the version is installed.
+
+Without `--yes`, nothing is contacted. The rows then come only from
+qualification data and installed copies.
+
+**`provider uninstall PROVIDER (--version V | --all) --yes --json`** returns
+`provider.uninstall`. The data is the mutation receipt plus `removed`
+(versions, newest first) and `kept_bound`, which is set by `--all` when the
+bound copy was kept. Errors:
+
+- Without `--yes`: `usage` (exit 2).
+- The bound version: `conflict` (exit 1).
+- A version that is not installed: `not_found`.
+
+New error codes:
+
+- `offline`: the vendor host cannot be reached (DNS, connect or proxy).
+- `network`: an HTTP, TLS, timeout, partial-download or metadata failure.
+- `checksum_mismatch`: the download did not match the vendor digest or the
+  qualification row. Nothing was installed.
+
+These existing codes also apply: `usage` (an invalid version),
+`not_found` (a version or platform the vendor has not published),
+`too_large`, `busy` (another install of that provider is running) and `io`.
+For all three commands, `revision` is the registry revision that was observed,
+or null before a registry exists.
