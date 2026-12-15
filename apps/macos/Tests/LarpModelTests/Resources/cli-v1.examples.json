@@ -2239,6 +2239,306 @@
   },
   {
     "schema": 1,
+    "command": "skills.import.scan",
+    "ok": true,
+    "revision": "7",
+    "data": {
+      "sources": [
+        {
+          "id": "claude",
+          "provider": "claude",
+          "path": "/Users/example/.claude/skills",
+          "state": "ok",
+          "reason": null
+        },
+        {
+          "id": "codex",
+          "provider": "codex",
+          "path": "/Users/example/.codex/skills",
+          "state": "absent",
+          "reason": null
+        },
+        {
+          "id": "agents",
+          "provider": null,
+          "path": "/Users/example/.agents/skills",
+          "state": "ok",
+          "reason": null
+        }
+      ],
+      "items": [
+        {
+          "id": "claude:frontend-design",
+          "source": "claude",
+          "name": "frontend-design",
+          "state": "unsupported",
+          "reason": "symlink",
+          "sha256": null,
+          "files": null,
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": null
+        },
+        {
+          "id": "claude:review",
+          "source": "claude",
+          "name": "review",
+          "state": "imported",
+          "reason": null,
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "files": 1,
+          "bytes": 812,
+          "skipped_entries": 0,
+          "hidden_entry": null
+        },
+        {
+          "id": "claude:~0a1b2c3d4e5f",
+          "source": "claude",
+          "name": null,
+          "state": "unsupported",
+          "reason": "name",
+          "sha256": null,
+          "files": null,
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": null
+        },
+        {
+          "id": "agents:frontend-design",
+          "source": "agents",
+          "name": "frontend-design",
+          "state": "new",
+          "reason": null,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "files": 3,
+          "bytes": 5120,
+          "skipped_entries": 2,
+          "hidden_entry": null
+        },
+        {
+          "id": "agents:notes",
+          "source": "agents",
+          "name": "notes",
+          "state": "unsupported",
+          "reason": "writable_by_others",
+          "sha256": null,
+          "files": null,
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": null
+        },
+        {
+          "id": "agents:pdf",
+          "source": "agents",
+          "name": "pdf",
+          "state": "changed",
+          "reason": null,
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "files": 2,
+          "bytes": 2048,
+          "skipped_entries": 0,
+          "hidden_entry": null
+        },
+        {
+          "id": "agents:with-env",
+          "source": "agents",
+          "name": "with-env",
+          "state": "unsupported",
+          "reason": "hidden_entry",
+          "sha256": null,
+          "files": null,
+          "bytes": null,
+          "skipped_entries": null,
+          "hidden_entry": "conf/.env"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "skills.import",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "imported": [
+        {
+          "id": "agents:frontend-design",
+          "name": "frontend-design",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "unchanged": [
+        {
+          "id": "claude:review",
+          "name": "review"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "mcp.import.scan",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "sources": [
+        {
+          "id": "claude",
+          "provider": "claude",
+          "kind": "claude_user",
+          "path": "/Users/example/.claude.json",
+          "state": "ok",
+          "reason": null
+        },
+        {
+          "id": "codex",
+          "provider": "codex",
+          "kind": "codex_config",
+          "path": "/Users/example/.codex/config.toml",
+          "state": "ok",
+          "reason": null
+        },
+        {
+          "id": "project-3f2a9c0d1e7b",
+          "provider": "claude",
+          "kind": "claude_project",
+          "path": "/Users/example/work/app/.mcp.json",
+          "state": "refused",
+          "reason": "invalid"
+        }
+      ],
+      "items": [
+        {
+          "id": "claude:docs",
+          "source": "claude",
+          "name": "docs",
+          "transport": "http",
+          "state": "new",
+          "reason": null,
+          "needs_setup": false,
+          "env_refs": [],
+          "header_refs": [
+            "Authorization"
+          ],
+          "setup": []
+        },
+        {
+          "id": "claude:filesystem",
+          "source": "claude",
+          "name": "filesystem",
+          "transport": "stdio",
+          "state": "unsupported",
+          "reason": "command_path",
+          "needs_setup": false,
+          "env_refs": [],
+          "header_refs": [],
+          "setup": []
+        },
+        {
+          "id": "claude:search",
+          "source": "claude",
+          "name": "search",
+          "transport": "stdio",
+          "state": "new",
+          "reason": null,
+          "needs_setup": true,
+          "env_refs": [
+            "SEARCH_API_KEY",
+            "SEARCH_REGION"
+          ],
+          "header_refs": [],
+          "setup": [
+            "SEARCH_API_KEY"
+          ]
+        },
+        {
+          "id": "codex:local-tools",
+          "source": "codex",
+          "name": "local-tools",
+          "transport": "stdio",
+          "state": "imported",
+          "reason": null,
+          "needs_setup": false,
+          "env_refs": [
+            "TOOLS_HOME"
+          ],
+          "header_refs": [],
+          "setup": []
+        },
+        {
+          "id": "codex:tracker",
+          "source": "codex",
+          "name": "tracker",
+          "transport": "http",
+          "state": "unsupported",
+          "reason": "bearer_token",
+          "needs_setup": false,
+          "env_refs": [],
+          "header_refs": [],
+          "setup": []
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "mcp.import",
+    "ok": true,
+    "revision": "10",
+    "data": {
+      "imported": [
+        {
+          "id": "claude:docs",
+          "name": "docs",
+          "needs_setup": false,
+          "setup": []
+        },
+        {
+          "id": "claude:search",
+          "name": "search",
+          "needs_setup": true,
+          "setup": [
+            "SEARCH_API_KEY"
+          ]
+        }
+      ],
+      "unchanged": [
+        {
+          "id": "codex:local-tools",
+          "name": "local-tools"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "command": "skills.import",
+    "ok": false,
+    "error": {
+      "code": "import_changed",
+      "message": "Larp CC already has a different entry with this name; remove it first."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "mcp.import",
+    "ok": false,
+    "error": {
+      "code": "import_unsupported",
+      "message": "A selected item cannot be imported; scan again to see why."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "mcp.import.scan",
+    "ok": false,
+    "error": {
+      "code": "unsupported",
+      "message": "Importing is supported on macOS and Linux."
+    }
+  },
+  {
+    "schema": 1,
     "command": "provider.install",
     "ok": true,
     "revision": "8",

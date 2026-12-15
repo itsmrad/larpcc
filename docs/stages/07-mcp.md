@@ -1,6 +1,8 @@
 # Stage 07 — MCP catalog, switches and renders
 
-Import/adoption is **OUT OF SCOPE**; fresh profiles only. Definition/rendering
+Import/adoption is **OUT OF SCOPE**; fresh profiles only.
+[Stage 26](26-import-skills-mcp.md) later adds a consented import from a fixed set of
+provider files; this stage's rules still apply to everything it imports. Definition/rendering
 only: no server execution, network or OAuth. Depends on stage 04 owned manifests;
 CORE owns share renderers/catalog, shared registration and tests.
 

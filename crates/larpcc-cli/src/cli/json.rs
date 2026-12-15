@@ -137,6 +137,31 @@ pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) 
             "Cannot verify the loaded Larp image for alias creation.",
             1,
         ),
+        Error::ImportNotFound => (
+            "import_not_found",
+            "A selected ID is not in the current scan; scan again.",
+            1,
+        ),
+        Error::ImportUnsupported => (
+            "import_unsupported",
+            "A selected item cannot be imported; scan again to see why.",
+            1,
+        ),
+        Error::ImportChanged => (
+            "import_changed",
+            "Larp CC already has a different entry with this name; remove it first.",
+            1,
+        ),
+        Error::ImportDuplicate => (
+            "import_duplicate",
+            "Two selected IDs have the same name but different content; pick one.",
+            1,
+        ),
+        Error::ImportPlatform => (
+            "unsupported",
+            "Importing is supported on macOS and Linux.",
+            2,
+        ),
         Error::Conflict | Error::NameTaken { .. } => {
             ("conflict", "Registry revision or references conflict.", 1)
         }
@@ -216,6 +241,12 @@ pub(super) fn command_name(action: &CcAction) -> &'static str {
             command: AppCommand::Bind { .. },
         } => "app.bind",
         CcAction::App { .. } => "app.open",
+        CcAction::Skills {
+            command: SkillsCommand::Import { scan: true, .. },
+        } => "skills.import.scan",
+        CcAction::Skills {
+            command: SkillsCommand::Import { .. },
+        } => "skills.import",
         CcAction::Skills { command } => command.action().command(),
         CcAction::Mcp { command } => command.command(),
         CcAction::Alias { command } => command.command(),

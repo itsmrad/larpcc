@@ -65,6 +65,20 @@ pub enum McpCommand {
     },
     /// Render all profiles or explicitly resume an interrupted transaction
     Sync,
+    /// Scan for, or import, MCP servers from existing Claude Code and Codex configs
+    #[command(
+        after_help = "Reads only the user-scope mcpServers of .claude.json, [mcp_servers] of the Codex config.toml and the .mcp.json of each --project. Environment values, header values and tokens are never imported."
+    )]
+    Import {
+        /// List importable servers instead of importing
+        #[arg(long)]
+        scan: bool,
+        /// IDs from a scan
+        ids: Vec<String>,
+        /// Also read DIR/.mcp.json (absolute; repeatable)
+        #[arg(long = "project", value_name = "DIR")]
+        projects: Vec<std::path::PathBuf>,
+    },
 }
 
 pub enum Target {
@@ -111,6 +125,8 @@ impl McpCommand {
             Self::Matrix => "mcp.matrix",
             Self::SyncAll { .. } => "mcp.sync-all",
             Self::Sync => "mcp.sync",
+            Self::Import { scan: true, .. } => "mcp.import.scan",
+            Self::Import { .. } => "mcp.import",
         }
     }
     pub fn into_action(self) -> McpAction {
@@ -149,6 +165,7 @@ impl McpCommand {
             Self::Matrix => McpAction::Matrix,
             Self::SyncAll { mode } => McpAction::SyncAll(mode == "on"),
             Self::Sync => McpAction::Sync,
+            Self::Import { .. } => unreachable!("imports are dispatched before MCP actions"),
         }
     }
 }

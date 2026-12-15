@@ -53,6 +53,8 @@ sha2 = "=0.10.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.189"
+# Stage 26 reads only `[mcp_servers]` of the Codex config.toml (import is Unix-only).
+toml = { version = "=0.8.23", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

@@ -326,6 +326,74 @@ forwarded reads still use LOCAL and the receiver refuses requests to read or
 enable LIVE before starting an official client. This applies
 independently of the app's controls.
 
+## Import existing skills and MCP (stage 26, additive)
+
+Additive amendment, schema stays 1. It amends "Import is **OUT OF SCOPE**"
+above for these four commands only. Sources, reading rules and mapping are
+normative in [stage 26](../stages/26-import-skills-mcp.md).
+
+| Invocation | `command` | Data |
+|---|---|---|
+| `skills import --scan` | `skills.import.scan` | `{sources:[SkillSource],items:[SkillItem]}` |
+| `skills import ID...` | `skills.import` | `{imported:[{id,name,sha256}],unchanged:[{id,name}]}` |
+| `mcp import --scan [--project DIR]...` | `mcp.import.scan` | `{sources:[McpSource],items:[McpItem]}` |
+| `mcp import ID... [--project DIR]...` | `mcp.import` | `{imported:[{id,name,needs_setup,setup}],unchanged:[{id,name}]}` |
+
+Scans are read-only and return the registry `revision` the app passes back
+as `--expected-revision`. GUI imports MUST send it. Imports return the final
+revision after the last item commits.
+
+- `SkillSource` is `{id,provider,path,state,reason}`. `id` is `claude`, `codex`
+  or `agents`, in that order; `provider` is `claude`, `codex` or null
+  (`agents`, shared by Codex and the skills.sh installer).
+- `McpSource` is `{id,provider,kind,path,state,reason}`. `id` is `claude`,
+  `codex`, then `project-<12 hex>` per `--project` in argument order. `kind` is
+  `claude_user`, `codex_config` or `claude_project`.
+- Source `state` is `ok`, `absent` or `refused`. `reason` is null unless
+  refused: `relative_env`, `data_root_overlap`, `home_dir`, `shared_home`,
+  `not_owned`, `drifted`, `unsafe_path`, `writable_by_others` (the file, or a
+  folder on the path, is group- or world-writable; the fix is
+  `chmod -R go-w <path>`), `too_many`, `too_large` or `invalid`.
+  `path` is display data (the directory or file that is, or would be, read).
+- `SkillItem` is `{id,source,name,state,reason,sha256,files,bytes,skipped_entries,hidden_entry}`.
+  `skipped_entries` counts the `.DS_Store` files and `.git` entries the import
+  skips (null when unsupported); `hidden_entry` is the skill-relative path of
+  the first other dot entry in byte order when `reason` is `hidden_entry`,
+  else null.
+- `McpItem` is `{id,source,name,transport,state,reason,needs_setup,env_refs,header_refs,setup}`.
+  `transport` is `stdio`, `http` or null when it cannot be determined.
+  `env_refs` lists environment variable names; `header_refs` lists header
+  names; `setup` lists the `env_refs` whose source held a literal value, which
+  Larp CC did not copy (`needs_setup` is true when `setup` is non-empty). No
+  command, argument, URL or value is ever returned.
+- Item `id` is `<source id>:<name>`, or `<source id>:~<12 hex>` when the name is
+  unusable (then `name` is null). IDs are stable across scans of unchanged
+  sources. Items are ordered by source, then by the part after `:` in byte
+  order (opaque `~` IDs sort last).
+- Item `state` is `new`, `imported`, `changed` or `unsupported`. `reason` is
+  null unless `unsupported`. Skill reasons: `name`, `collision`, `symlink`,
+  `not_directory`, `missing_skill_md`, `writable_by_others`, `not_owned`,
+  `acl`, `hidden_entry`, `unsafe_path`, `too_large`, `unreadable`. When the package reader
+  refuses a skill, the reason names the cause found in the skill folder, in
+  this order: `symlink` (the entry or something in it is a symbolic link),
+  `not_owned` (something belongs to another user), `writable_by_others`
+  (a folder or file is group- or world-writable; the fix is
+  `chmod -R go-w <path>`), `acl` (macOS: an access control list that cannot be
+  checked; the fix is `chmod -R -N <path>`); `unsafe_path` when none applies
+  (for example a hardlink). Before `acl`, `hidden_entry` reports a dot entry
+  other than the skipped `.DS_Store` files and `.git` entries; such skills are
+  imported by hand or after removing it. MCP reasons: `name`, `collision`, `transport`, `command_path`,
+  `args`, `url`, `literal_header`, `bearer_token`, `option`, `env_name`,
+  `secret_literal`, `too_many_refs`, `invalid`. `sha256`, `files` and `bytes`
+  are null for unsupported skills.
+
+New error codes, all exit 1, each with a fixed message and no echoed value:
+`import_not_found`, `import_unsupported`, `import_changed`, `import_duplicate`.
+`conflict` is a stale `--expected-revision` (checked before the scan) or a
+concurrent write between items. Invalid ID syntax, `--scan` with IDs, neither,
+duplicates, more than 256 IDs or a relative `--project` are `usage`, exit 2.
+Windows and `--host` are `unsupported`, exit 2.
+
 ## Validation without installations
 
 Run `python3 docs/contracts/validate.py` from the repo. This stdlib-only fixture
