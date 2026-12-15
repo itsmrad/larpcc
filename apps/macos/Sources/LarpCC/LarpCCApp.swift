@@ -37,6 +37,7 @@ struct LarpCCApp: App {
                 .themed()
                 .onAppear { fitWindowOnScreen() }
                 .background { UsageWindowVisibility(store: store, usageView: .settings) }
+                .background { SettingsWindowBehavior() }
         }
         .defaultSize(width: 900, height: 680)
         // Only a minimum comes from the content, so height and diagonal drags work as well as width.
@@ -63,8 +64,28 @@ struct LarpCCApp: App {
     }
 }
 
+/// Makes the Settings window a settings window rather than a document window: it never goes
+/// full screen (the green button zooms instead), as with the system's own Settings windows,
+/// and it stays freely resizable above its minimum. Tiling window managers treat a window that
+/// can't go full screen as a floating panel, so they don't tile it and snap its height back.
+/// The behavior is set when the content joins the window, before the window first shows.
+private struct SettingsWindowBehavior: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.collectionBehavior.remove([.fullScreenPrimary, .fullScreenAuxiliary])
+            window.collectionBehavior.insert(.fullScreenNone)
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe(frame: .zero) }
+    func updateNSView(_ view: Probe, context: Context) {}
+}
+
 /// Keeps the window fully on the screen it opens on, in case a restored or
-/// default frame lands partly off-screen (e.g. after a display change).
+/// default frame lands partly off-screen (e.g. after a display change). It runs only when the
+/// Settings content appears (opening the window), never during or after a resize.
 @MainActor private func fitWindowOnScreen() {
     DispatchQueue.main.async {
         for window in NSApp.windows where window.isVisible && window.styleMask.contains(.titled) {

@@ -52,7 +52,10 @@ enum SettingsSnapshot {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
         let start = window.frame.size
-        log("resize: resizable=\(window.styleMask.contains(.resizable)) frame=\(start) min=\(window.minSize) "
+        // A window that can go full screen is tiled by tiling window managers, which then pin its height.
+        let fullScreenNone = window.collectionBehavior.contains(.fullScreenNone)
+            && !window.collectionBehavior.contains(.fullScreenPrimary)
+        log("resize: fullScreenNone=\(fullScreenNone) resizable=\(window.styleMask.contains(.resizable)) frame=\(start) min=\(window.minSize) "
             + "max=\(window.maxSize) contentMin=\(window.contentMinSize) contentMax=\(window.contentMaxSize) "
             + "screen=\(visible.size)")
         // Stay between the window's minimum and the screen, which can be small on CI runners.
@@ -75,7 +78,7 @@ enum SettingsSnapshot {
                 && size.height <= visible.height
         }
         if high - low < 20 || targets.isEmpty { log("resize: screen too small to test resizing"); return false }
-        var passed = true
+        var passed = fullScreenNone && window.styleMask.contains(.resizable)
         for (name, size) in targets {
             let allowed = window.delegate?.windowWillResize?(window, to: size) ?? size
             var frame = window.frame
