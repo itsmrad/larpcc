@@ -25,17 +25,28 @@ pub enum InstallError {
     InvalidVersion,
     Platform,
     NotPublished,
-    Offline { host: String },
-    Network { host: String, reason: &'static str },
+    Offline {
+        host: String,
+    },
+    Network {
+        host: String,
+        reason: &'static str,
+    },
     TooLarge,
     ChecksumMismatch,
     QualifiedMismatch,
     BadMetadata,
     Busy,
-    BoundVersion { version: String },
+    BoundVersion {
+        version: String,
+    },
     NotInstalled,
     Tool(&'static str),
     Io(&'static str),
+    /// The release publishes no digest, so its bytes cannot be verified.
+    NoDigest,
+    /// SIGINT, SIGTERM or SIGHUP arrived; the process re-raises it after cleanup.
+    Cancelled,
 }
 
 impl fmt::Display for InstallError {
@@ -56,6 +67,8 @@ impl fmt::Display for InstallError {
             Self::NotInstalled => f.write_str("that managed version is not installed"),
             Self::Tool(tool) => write!(f, "the system {tool} tool is unavailable"),
             Self::Io(action) => write!(f, "could not {action} in the managed install folder"),
+            Self::NoDigest => f.write_str("this release publishes no SHA-256 digest, so LarpCC cannot verify it"),
+            Self::Cancelled => f.write_str("the operation was cancelled; nothing was installed"),
         }
     }
 }
@@ -99,7 +112,14 @@ impl InstallError {
                 1,
             ),
             Self::Tool(_) => ("unsupported", "A required system tool is unavailable.", 2),
-            Self::Io(_) => ("io", "Local filesystem I/O could not be completed.", 1),
+            Self::Io(_) | Self::Cancelled => {
+                ("io", "Local filesystem I/O could not be completed.", 1)
+            }
+            Self::NoDigest => (
+                "unsupported",
+                "This release publishes no checksum LarpCC can verify.",
+                1,
+            ),
         }
     }
     pub(crate) fn hint(&self) -> Option<String> {
@@ -110,6 +130,9 @@ impl InstallError {
             }
             Self::Offline { .. } => "LarpCC honours HTTPS_PROXY, ALL_PROXY and NO_PROXY".into(),
             Self::NotPublished => "list published versions with --list-versions --yes".into(),
+            Self::NoDigest => {
+                "install a newer version; older releases predate published SHA-256 digests".into()
+            }
             _ => return None,
         })
     }
@@ -117,6 +140,41 @@ impl InstallError {
 
 fn install_err(e: InstallError) -> Error {
     Error::Install(e)
+}
+
+/// Runs `f` with SIGINT/SIGTERM/SIGHUP caught. A cancelled run has already removed
+/// its staging folder and killed its helper; the process then dies by the signal.
+fn cancellable<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let guard = crate::remote::cancel::Guard::install()
+        .map_err(|_| install_err(InstallError::Io("install signal handlers")))?;
+    let result = f();
+    drop(guard);
+    if matches!(result, Err(Error::Install(InstallError::Cancelled))) {
+        reraise();
+    }
+    result
+}
+
+fn reraise() -> ! {
+    #[cfg(unix)]
+    {
+        let signal = crate::remote::cancel::last_signal().unwrap_or(libc::SIGTERM);
+        // SAFETY: restores the default disposition, then delivers the signal to this process.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+        std::process::exit(128 + signal);
+    }
+    #[cfg(not(unix))]
+    std::process::exit(130);
+}
+
+fn check_cancel() -> Result<(), Error> {
+    if fetch::cancelled() {
+        return Err(install_err(InstallError::Cancelled));
+    }
+    Ok(())
 }
 
 pub(crate) fn exe_name(provider: Provider) -> &'static str {
@@ -181,20 +239,10 @@ impl Progress {
     }
 }
 
-fn qualified_sha(provider: Provider, version: &str) -> Option<[u8; 32]> {
-    crate::launch::admission::ROWS
-        .iter()
-        .find(|row| {
-            row.provider == provider
-                && row.release == version
-                && row.os == std::env::consts::OS
-                && row.arch == std::env::consts::ARCH
-        })
-        .map(|row| row.sha256)
-}
-
-fn qualified_versions(provider: Provider) -> Vec<String> {
-    let mut out: Vec<String> = crate::launch::admission::ROWS
+/// (version, SHA-256) of every reviewed row for this provider, OS and architecture.
+fn qualified_rows(provider: Provider) -> Vec<(String, [u8; 32])> {
+    #[allow(unused_mut, reason = "synthetic builds add test rows")]
+    let mut rows: Vec<(String, [u8; 32])> = crate::launch::admission::ROWS
         .iter()
         .filter(|row| {
             row.provider == provider
@@ -202,7 +250,34 @@ fn qualified_versions(provider: Provider) -> Vec<String> {
                 && row.arch == std::env::consts::ARCH
                 && channel::valid_version(row.release)
         })
-        .map(|row| row.release.to_owned())
+        .map(|row| (row.release.to_owned(), row.sha256))
+        .collect();
+    // Test builds only: `provider:version:sha256hex`, so the pin can be exercised.
+    #[cfg(feature = "synthetic-launch")]
+    if let Ok(value) = std::env::var("LARPCC_SYNTHETIC_QUALIFIED") {
+        let parts: Vec<&str> = value.split(':').collect();
+        if let [p, v, h] = parts[..]
+            && p == provider.as_str()
+            && channel::valid_version(v)
+            && let Some(sha) = channel::hex32(h)
+        {
+            rows.push((v.to_owned(), sha));
+        }
+    }
+    rows
+}
+
+fn qualified_sha(provider: Provider, version: &str) -> Option<[u8; 32]> {
+    qualified_rows(provider)
+        .into_iter()
+        .find(|(v, _)| v == version)
+        .map(|(_, sha)| sha)
+}
+
+fn qualified_versions(provider: Provider) -> Vec<String> {
+    let mut out: Vec<String> = qualified_rows(provider)
+        .into_iter()
+        .map(|(v, _)| v)
         .collect();
     out.sort_by_key(|v| std::cmp::Reverse(channel::version_key(v)));
     out.dedup();
@@ -281,28 +356,55 @@ struct Installed {
     sha256: [u8; 32],
     size: u64,
     source_url: String,
+    prerelease: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// Re-hash the executable: required before it is reused or bound.
+    Full,
+    /// Compare size and modification time with the receipt: enough for listing.
+    Quick,
+}
+
+fn mtime_ns(meta: &fs::Metadata) -> Option<String> {
+    meta.modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos().to_string())
 }
 
 /// A managed version whose executable still matches its receipt.
-fn installed(dir: &Path, provider: Provider, version: &str) -> Option<Installed> {
+fn installed(dir: &Path, provider: Provider, version: &str, check: Check) -> Option<Installed> {
     let slot = dir.join(version);
     let receipt: Value = serde_json::from_slice(&fs::read(slot.join(RECEIPT)).ok()?).ok()?;
     let path = slot.join(exe_name(provider));
     let meta = fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() {
+    if !meta.is_file() || receipt["provider"] != provider.as_str() || receipt["version"] != version
+    {
         return None;
     }
-    let (sha, size) = sha256_file(&path).ok()?;
-    let hex = crate::provider::evidence::hex(&sha);
-    (receipt["provider"] == provider.as_str()
-        && receipt["version"] == version
-        && receipt["executable_sha256"] == hex.as_str())
-    .then(|| Installed {
+    let recorded = receipt["executable_sha256"]
+        .as_str()
+        .and_then(channel::hex32)?;
+    let quick = check == Check::Quick
+        && receipt["size"] == meta.len().to_string().as_str()
+        && receipt["mtime_ns"]
+            .as_str()
+            .is_some_and(|m| Some(m.to_owned()) == mtime_ns(&meta));
+    let (sha, size) = if quick {
+        (recorded, meta.len())
+    } else {
+        sha256_file(&path).ok()?
+    };
+    (sha == recorded).then(|| Installed {
         version: version.into(),
         path,
         sha256: sha,
         size,
         source_url: receipt["source_url"].as_str().unwrap_or_default().into(),
+        prerelease: receipt["prerelease"] == true,
     })
 }
 
@@ -313,7 +415,7 @@ fn installed_versions(dir: &Path, provider: Provider) -> Vec<Installed> {
         .flatten()
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
         .filter(|n| channel::valid_version(n))
-        .filter_map(|v| installed(dir, provider, &v))
+        .filter_map(|v| installed(dir, provider, &v, Check::Quick))
         .collect();
     out.sort_by_key(|i| std::cmp::Reverse(channel::version_key(&i.version)));
     out
@@ -355,6 +457,24 @@ pub(crate) fn install(
     {
         return Err(install_err(InstallError::InvalidVersion));
     }
+    platform_for(provider)?;
+    if !args.yes {
+        return Err(install_err(InstallError::Consent));
+    }
+    cancellable(|| install_inner(registry, args, progress))
+}
+
+fn install_inner(
+    registry: &Registry,
+    args: InstallArgs,
+    progress: &Progress,
+) -> Result<Outcome, Error> {
+    let provider = args.provider;
+    if let Some(v) = &args.version
+        && !channel::valid_version(v)
+    {
+        return Err(install_err(InstallError::InvalidVersion));
+    }
     let platform = platform_for(provider)?;
     if !args.yes {
         return Err(install_err(InstallError::Consent));
@@ -369,7 +489,7 @@ pub(crate) fn install(
         Some(v) => v,
         None => match qualified_versions(provider).into_iter().next() {
             Some(v) => v,
-            None => channel::channels(provider, &dir, false)
+            None => channel::channels(provider, false)
                 .map_err(install_err)?
                 .into_iter()
                 .find(|(c, _)| *c == "stable")
@@ -378,22 +498,30 @@ pub(crate) fn install(
         },
     };
     let pinned = qualified_sha(provider, &version);
-    let (done, already, prerelease) = match installed(&dir, provider, &version)
+    // Refuse a conflicting binding before anything is downloaded.
+    let target = dir.join(&version).join(exe_name(provider));
+    if !args.replace
+        && let Some(old) = registry.binding_path(provider)?
+        && old != target
+    {
+        return Err(Error::AlreadyBound { provider, old });
+    }
+    let (done, already) = match installed(&dir, provider, &version, Check::Full)
         .filter(|i| pinned.is_none_or(|p| p == i.sha256))
     {
-        Some(existing) => (existing, true, false),
+        Some(existing) => (existing, true),
         None => {
+            check_cancel()?;
             progress.phase("metadata");
-            let release =
-                channel::release(provider, &version, &platform, &dir).map_err(install_err)?;
-            let prerelease = release.prerelease;
+            let release = channel::release(provider, &version, &platform).map_err(install_err)?;
             (
                 stage(&dir, provider, &platform, release, pinned, progress)?,
                 false,
-                prerelease,
             )
         }
     };
+    let prerelease = done.prerelease;
+    check_cancel()?;
     progress.phase("bind");
     let binding = registry.bind(provider, done.path.clone(), args.replace)?;
     Ok(Outcome {
@@ -441,13 +569,14 @@ fn stage(
         if sha != release.sha256 || size != received || release.size.is_some_and(|s| s != size) {
             return Err(install_err(InstallError::ChecksumMismatch));
         }
+        check_cancel()?;
         let exe = staging.join(exe_name(provider));
         match &release.archive {
             channel::Archive::Raw => fs::rename(&download, &exe)
                 .map_err(|_| install_err(InstallError::Io("move the download")))?,
             channel::Archive::TarGz { member } => {
                 progress.phase("extract");
-                extract(&download, &staging, member, &exe)?;
+                extract(&download, member, &exe)?;
             }
         }
         let meta = fs::symlink_metadata(&exe)
@@ -469,6 +598,11 @@ fn stage(
         File::open(&exe)
             .and_then(|f| f.sync_all())
             .map_err(|_| install_err(InstallError::Io("sync the executable")))?;
+        let modified = fs::metadata(&exe)
+            .ok()
+            .as_ref()
+            .and_then(mtime_ns)
+            .ok_or_else(|| install_err(InstallError::Io("inspect the executable")))?;
         let receipt = json!({
             "schema": 1,
             "provider": provider,
@@ -478,27 +612,45 @@ fn stage(
             "artifact_sha256": crate::provider::evidence::hex(&release.sha256),
             "executable_sha256": crate::provider::evidence::hex(&exe_sha),
             "size": exe_size.to_string(),
+            "mtime_ns": modified,
+            "prerelease": release.prerelease,
         });
         let receipt_path = staging.join(RECEIPT);
         let mut file = crate::platform::create_file(&receipt_path)?.file;
         file.write_all(receipt.to_string().as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|_| install_err(InstallError::Io("write the receipt")))?;
+        check_cancel()?;
         let target = dir.join(&release.version);
-        if fs::symlink_metadata(&target).is_ok() {
-            // An earlier copy that no longer matches its receipt; replace it under the lock.
-            fs::remove_dir_all(&target)
+        // An earlier copy that no longer matches its receipt is moved aside first, so a
+        // failure at any point leaves either the old or the new folder in place.
+        let aside = dir.join(format!(
+            "{STAGING}old-{}-{}",
+            release.version,
+            std::process::id()
+        ));
+        let damaged = fs::symlink_metadata(&target).is_ok();
+        if damaged {
+            fs::rename(&target, &aside)
                 .map_err(|_| install_err(InstallError::Io("replace a damaged copy")))?;
         }
-        fs::rename(&staging, &target)
-            .map_err(|_| install_err(InstallError::Io("move the install into place")))?;
+        if fs::rename(&staging, &target).is_err() {
+            if damaged {
+                let _ = fs::rename(&aside, &target);
+            }
+            return Err(install_err(InstallError::Io("move the install into place")));
+        }
         let _ = File::open(dir).and_then(|d| d.sync_all());
+        if damaged {
+            let _ = fs::remove_dir_all(&aside);
+        }
         Ok(Installed {
             version: release.version.clone(),
             path: target.join(exe_name(provider)),
             sha256: exe_sha,
             size: exe_size,
             source_url: release.url.clone(),
+            prerelease: release.prerelease,
         })
     })();
     if result.is_err() {
@@ -508,35 +660,51 @@ fn stage(
 }
 
 /// Extracts one named member with the system tar, after the archive was verified.
-fn extract(archive: &Path, staging: &Path, member: &str, exe: &Path) -> Result<(), Error> {
+/// tar writes the member's bytes to a pipe (`-O`) and LarpCC creates the file itself,
+/// so a symlink or hardlink member can never place anything; it yields no bytes and
+/// is refused. The size cap applies while streaming.
+fn extract(archive: &Path, member: &str, exe: &Path) -> Result<(), Error> {
     let tar = ["/usr/bin/tar", "/bin/tar"]
         .into_iter()
         .find(|p| Path::new(p).is_file())
         .ok_or(install_err(InstallError::Tool("tar")))?;
-    let out = staging.join("extract");
-    crate::platform::create_directory(&out)?;
-    let status = std::process::Command::new(tar)
+    let mut command = std::process::Command::new(tar);
+    command
         .env_clear()
-        .arg("-x")
-        .arg("-z")
-        .arg("-f")
+        .args(["-x", "-z", "-O", "-f"])
         .arg(archive)
-        .arg("-C")
-        .arg(&out)
         .arg("--")
         .arg(member)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    fetch::isolate(&mut command);
+    let mut child = command
+        .spawn()
         .map_err(|_| install_err(InstallError::Tool("tar")))?;
-    let extracted = out.join(member);
-    if !status.success() || !fs::symlink_metadata(&extracted).is_ok_and(|m| m.is_file()) {
+    let mut file = crate::platform::create_file(exe)?.file;
+    let copied = child
+        .stdout
+        .take()
+        .map(|stdout| std::io::copy(&mut stdout.take(fetch::ARTIFACT_CAP + 1), &mut file));
+    let written = match copied {
+        Some(Ok(n)) => n,
+        _ => {
+            fetch::kill(&mut child);
+            return Err(install_err(InstallError::Io("extract the executable")));
+        }
+    };
+    if written > fetch::ARTIFACT_CAP {
+        fetch::kill(&mut child);
+        return Err(install_err(InstallError::TooLarge));
+    }
+    let status = child
+        .wait()
+        .map_err(|_| install_err(InstallError::Tool("tar")))?;
+    check_cancel()?;
+    if !status.success() || written == 0 {
         return Err(install_err(InstallError::BadMetadata));
     }
-    fs::rename(&extracted, exe)
-        .map_err(|_| install_err(InstallError::Io("move the executable")))?;
-    let _ = fs::remove_dir_all(&out);
     let _ = fs::remove_file(archive);
     Ok(())
 }
@@ -641,11 +809,9 @@ pub(crate) fn versions(registry: &Registry, provider: Provider, yes: bool) -> Re
     let root = registry.root();
     let dir = root.join("managed").join(provider.as_str());
     if yes {
-        registry.prepare_root()?;
-        let dir = provider_dir(root, provider)?;
-        // Held so a concurrent install's sweep cannot remove this run's metadata file.
-        let _lock = lock(&dir)?;
-        for (channel, v) in channel::channels(provider, &dir, true).map_err(install_err)? {
+        // Metadata is read into memory, so listing needs no lock and never waits on an install.
+        for (channel, v) in cancellable(|| channel::channels(provider, true).map_err(install_err))?
+        {
             if channel == "stable" {
                 stable = Some(v.clone());
             }
@@ -727,8 +893,14 @@ pub(crate) fn uninstall(registry: &Registry, args: UninstallArgs) -> Result<Valu
         return Err(install_err(InstallError::InvalidVersion));
     }
     platform_for(provider)?;
-    let dir = registry.root().join("managed").join(provider.as_str());
-    if crate::platform::inspect(&dir, crate::platform::ObjectKind::Directory)?.is_none() {
+    let root = registry.root();
+    let _ancestors = crate::platform::anchor(root)?.ancestors;
+    let managed = root.join("managed");
+    let dir = managed.join(provider.as_str());
+    let present = crate::platform::inspect(&managed, crate::platform::ObjectKind::Directory)?
+        .is_some()
+        && crate::platform::inspect(&dir, crate::platform::ObjectKind::Directory)?.is_some();
+    if !present {
         return match args.version {
             Some(_) => Err(install_err(InstallError::NotInstalled)),
             None => Ok(
@@ -738,7 +910,8 @@ pub(crate) fn uninstall(registry: &Registry, args: UninstallArgs) -> Result<Valu
     }
     let _lock = lock(&dir)?;
     sweep(&dir);
-    let bound = registry.binding_path(provider)?;
+    // Held until the deletes finish, so a concurrent bind cannot pick a version being removed.
+    let (bound, _registry) = registry.binding_locked(provider)?;
     let bound_version = bound
         .as_deref()
         .filter(|p| is_managed_path(provider, p, registry.root()))
