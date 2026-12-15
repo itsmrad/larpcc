@@ -8,8 +8,8 @@ enum UsagePreferences {
     static let consentKey = "usageLiveConsent"
     static let intervalKey = "usageLiveIntervalMinutes"
     static let intervals = [0, 5, 15, 30, 60]
-    // The build has no qualified LIVE usage rows.
-    static let liveQualified = false
+    /// LIVE is offered under the unverified opt-in (D66/D68), after the stage 11 consent.
+    static let liveQualified = true
 
     static func effectiveSource(stored: String, consented: Bool) -> UsageSource {
         liveQualified && stored == UsageSource.live.rawValue && consented ? .live : .local
@@ -26,8 +26,8 @@ enum UsagePreferences {
     static var intervalMinutes: Int { supportedInterval(UserDefaults.standard.integer(forKey: intervalKey)) }
 
     static func liveUnavailable(isFixture: Bool) -> String {
-        isFixture ? "Live usage isn't available in this build yet; sample data is shown."
-                  : "Live usage isn't available in this build yet."
+        isFixture ? "Live asks each signed-in profile's official app for its limits. Sample data is shown."
+                  : "Live asks each signed-in profile's official app for its 5-hour and weekly limits."
     }
 }
 
@@ -38,7 +38,7 @@ struct UsageSettingsSection: View {
     @AppStorage(UsagePreferences.sourceKey) private var source = UsageSource.local.rawValue
     @AppStorage(UsagePreferences.consentKey) private var consented = false
     @AppStorage(UsagePreferences.intervalKey) private var interval = 0
-    @State private var confirmingLive = false
+    @State private var gate: UnverifiedGateRequest?
 
     private var effectiveSource: UsageSource {
         UsagePreferences.effectiveSource(stored: source, consented: consented)
@@ -50,7 +50,22 @@ struct UsageSettingsSection: View {
                 get: { effectiveSource },
                 set: { choice in
                     guard choice != .live || UsagePreferences.liveQualified else { return }
-                    if choice == .live && !consented { confirmingLive = true } else { select(choice) }
+                    if choice == .live && !consented {
+                        // One consent only (D73): the one-time sheet covers live usage, and an
+                        // unlocked app turns it on directly. A failure is shown; Local stays.
+                        if store.unverifiedLaunch {
+                            store.turnOnLiveUsage { failure in
+                                if let failure { store.message = "Live usage couldn't be turned on. \(failure)"; return }
+                                consented = true
+                                select(.live)
+                            }
+                        } else {
+                            store.gated($gate) {}
+                        }
+                    } else {
+                        select(choice)
+                        if !store.isFixture, store.snapshot != nil { store.perform(.setUsageMode(choice)) }
+                    }
                 }
             )) {
                 Text(UsageSource.local.title).tag(UsageSource.local)
@@ -100,13 +115,7 @@ struct UsageSettingsSection: View {
             Text("Usage")
         }
         .onChange(of: interval) { _, _ in store.scheduleLiveRefresh() }
-        .sheet(isPresented: $confirmingLive) {
-            LiveUsageConsentSheet(isFixture: store.isFixture) {
-                guard UsagePreferences.liveQualified else { return }
-                consented = true
-                select(.live)
-            }
-        }
+        .unverifiedGate($gate, store: store)
     }
 
     private func select(_ choice: UsageSource) {
@@ -116,38 +125,6 @@ struct UsageSettingsSection: View {
     }
 }
 
-/// One-time confirmation before Live usage. Cancel keeps Local.
-struct LiveUsageConsentSheet: View {
-    let isFixture: Bool
-    let onEnable: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .symbolRenderingMode(.multicolor)
-                    .font(.system(size: 28))
-                Text("Turn on live usage?")
-                    .font(.headline)
-            }
-            Text("LIVE usage asks the profile's qualified official client for limits using its stored sign-in. Provider restrictions are possible. LIVE remains unverified against real accounts.")
-                .fixedSize(horizontal: false, vertical: true)
-            Text(UsagePreferences.liveUnavailable(isFixture: isFixture))
-                .font(.callout)
-                .foregroundStyle(SettingsTypography.supportingInk)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Enable live usage") { onEnable(); dismiss() }
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-    }
-}
 
 // MARK: - Profile page › Usage
 
@@ -155,12 +132,18 @@ struct UsageSection: View {
     @ObservedObject var store: AppStore
     let profile: Profile
     @State private var extrasExpanded = false
+    @State private var gate: UnverifiedGateRequest?
 
     var body: some View {
         let report = store.usage[profile.id]
         Section {
             if let label = report?.planLabel {
                 LabeledContent("Plan", value: label)
+                    .foregroundStyle(SettingsTypography.supportingInk)
+            }
+            if report?.unverified == true {
+                Label("Live usage · read before isolation is verified", systemImage: "exclamationmark.shield")
+                    .font(SettingsTypography.supporting)
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
             if let window = report?.fiveHour { UsageWindowRow(title: "5-hour window", window: window) }
@@ -175,6 +158,19 @@ struct UsageSection: View {
                     extrasExpanded.toggle()
                 }
                 .buttonStyle(.borderless)
+            }
+            if !store.isFixture && !store.liveUsageOn {
+                // One click to live 5-hour and weekly numbers (the one-time sheet first, if needed).
+                LabeledContent {
+                    Button("Show Live Usage") {
+                        if store.unverifiedLaunch { store.turnOnLiveUsage() } else { store.gated($gate) {} }
+                    }
+                    .disabled(store.busy || store.snapshot == nil)
+                } label: {
+                    Text("Live usage is off")
+                    Text("Shows this profile's 5-hour and weekly limits and when they reset, straight from its official app.")
+                        .foregroundStyle(SettingsTypography.supportingInk)
+                }
             }
             if report == nil {
                 if store.usageLoading {
@@ -212,6 +208,7 @@ struct UsageSection: View {
                     .font(SettingsTypography.supporting)
             }
         }
+        .unverifiedGate($gate, store: store)
     }
 }
 

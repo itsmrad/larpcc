@@ -24,16 +24,33 @@ final class LocalUsageBridgeTests: XCTestCase {
         return usage
     }
 
-    func testLocalUsesOneReadOnlyRequestAndLiveMakesNone() async throws {
+    func testLiveUsesOneLiveRequestAndMarksUnverifiedRows() async throws {
+        var envelope = try XCTUnwrap(ProcessBridgeTests.examples().last {
+            $0["command"] as? String == "usage" && ($0["data"] as? [String: Any])?["requested_mode"] as? String == "live"
+        })
+        let transport = UsageTransport(bytes: try ProcessBridgeTests.bytes(envelope))
+        let client = ProcessLarpClient(transport: transport)
+        let reports = try await client.usage(source: .live)
+        let calls = await transport.calls
+        XCTAssertEqual(calls, [["cc", "usage", "--live", "--json"]])
+        XCTAssertFalse(reports.isEmpty)
+        XCTAssertTrue(reports.values.allSatisfy { $0.source == .live && !$0.unverified })
+        // A LIVE answer can't stand in for LOCAL.
+        do { _ = try await ProcessLarpClient(transport: transport).usage(source: .local); XCTFail() } catch {}
+
+        var data = try XCTUnwrap(envelope["data"] as? [String: Any])
+        var rows = try XCTUnwrap(data["profiles"] as? [[String: Any]])
+        rows[0]["unverified"] = true
+        data["profiles"] = rows
+        envelope["data"] = data
+        // The bundled schema gains `unverified` with the stage 29 contract; decode the rows directly until then.
+        let row = try JSONDecoder().decode(WireUsage.Row.self, from: JSONSerialization.data(withJSONObject: rows[0]))
+        XCTAssertTrue(row.report.unverified)
+    }
+
+    func testLocalUsesOneReadOnlyRequest() async throws {
         let transport = UsageTransport(bytes: try localExample())
         let client = ProcessLarpClient(transport: transport)
-        do {
-            _ = try await client.usage(source: .live)
-            XCTFail("Live usage must be unavailable")
-        } catch ClientError.commandUnavailable {}
-        let before = await transport.calls
-        XCTAssertTrue(before.isEmpty)
-
         let reports = try await client.usage(source: .local)
         let calls = await transport.calls
         XCTAssertEqual(calls, [["cc", "usage", "--local", "--json"]])
@@ -199,7 +216,8 @@ private actor UsageTransport: CLITransport {
 
     func run(_ arguments: [String], mutation: Bool) async throws -> ProcessOutput {
         calls.append(arguments)
-        guard !mutation else { throw ClientError.invalidResponse }
+        // Only LIVE runs without the read timeout: it waits on each profile's official client.
+        guard !mutation || arguments.contains("--live") else { throw ClientError.invalidResponse }
         return ProcessOutput(stdout: bytes, status: status)
     }
 }

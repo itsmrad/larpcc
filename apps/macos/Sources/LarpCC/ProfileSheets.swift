@@ -42,8 +42,13 @@ struct AddProfileSheet: View {
     private func add() {
         let new = trimmed(name)
         error = nil
-        store.perform(.addProfile(name: new, provider: provider)) { failure in
-            if let failure { error = failure } else { dismiss(); onAdded(new) }
+        // One sequence: create the profile, then give it its terminal command.
+        store.inSequence { done in
+            store.perform(.addProfile(name: new, provider: provider)) { failure in
+                if let failure { error = failure; done(); return }
+                dismiss(); onAdded(new)
+                store.profileCreated(new, done: done)
+            }
         }
     }
 }
@@ -70,7 +75,11 @@ struct RenameProfileSheet: View {
 
     var body: some View {
         EditSheet(title: "Rename Profile", confirm: "Rename", canConfirm: valid && !store.busy, error: $error) {
-            submit(store, .renameProfile(profileID: profile.id, newName: trimmed(name)), error: $error, dismiss: dismiss)
+            error = nil
+            // One sequence: the rename, then its same-name terminal command follows.
+            store.renameProfile(profile.id, from: profile.name, to: trimmed(name)) { failure in
+                if let failure { error = failure } else { dismiss() }
+            }
         } content: {
             Section {
                 TextField("New name", text: $name)
@@ -78,7 +87,7 @@ struct RenameProfileSheet: View {
             } header: {
                 Text("Rename “\(profile.name)”")
             } footer: {
-                Text(taken ? "A profile with that name already exists." : "\(nameRule) Existing aliases stay with this profile.")
+                Text(taken ? "A profile with that name already exists." : "\(nameRule) A terminal command named after the profile is renamed too.")
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
         }

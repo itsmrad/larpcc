@@ -67,7 +67,8 @@ enum CLIContract {
         let envelope = try JSONDecoder().decode(CLIEnvelope.self, from: bytes)
         guard (envelope.ok && exit == 0) || (!envelope.ok && (exit == 1 || exit == 2)) else { throw ClientError.invalidResponse }
         if envelope.ok {
-            if envelope.command == "help" || envelope.command == "version" {
+            // `shell-setup` changes ~/.zshrc, not the registry, so it reports no revision.
+            if envelope.command == "help" || envelope.command == "version" || envelope.command == "shell-setup" {
                 guard envelope.revision == nil else { throw ClientError.invalidResponse }
             } else {
                 guard let revision = envelope.revision, decimal(revision) else { throw ClientError.invalidResponse }
@@ -88,12 +89,14 @@ struct CLIEnvelope: Decodable {
     struct SafeError: Decodable { let code: String; let message: String }
     enum Payload: Decodable {
         case providerDetect(ProviderDetection)
-        case profiles([WireProfile]), profile(WireProfile), aliases([WireAlias]), bindings([Detection])
+        case profiles([WireProfile], unverifiedLaunch: Bool), profile(WireProfile), aliases([WireAlias]), bindings([Detection])
         case mcp(MCPList), skills(SkillsList), matrix(Matrix), status(Status), mutation(Mutation), receipt(Receipt), text(String), version(String)
         case usage(WireUsage)
         case adopt(Adoption)
         case importScan(ImportScan), importResult(ImportResult)
         case managedInstall(ManagedInstallReceipt), managedVersions(ManagedVersions)
+        case account(AccountStatus)
+        case shellSetup(ShellSetupResult)
         init(from decoder: Decoder) throws { throw ClientError.invalidResponse }
     }
     enum CodingKeys: String, CodingKey { case schema, command, ok, revision, data, error }
@@ -105,7 +108,9 @@ struct CLIEnvelope: Decodable {
         guard ok else { data = nil; return }
         let d = try c.superDecoder(forKey: .data)
         switch command {
-        case "profile.list": data = .profiles(try Profiles(from: d).profiles)
+        case "profile.list":
+            let list = try Profiles(from: d)
+            data = .profiles(list.profiles, unverifiedLaunch: list.unverified_launch ?? false)
         case "profile.show": data = .profile(try WireProfile(from: d))
         case "profile.show.extras", "profile.display-name", "profile.launch-args":
             throw ClientError.invalidResponse
@@ -124,6 +129,8 @@ struct CLIEnvelope: Decodable {
         case "provider.install": data = .managedInstall(try ManagedInstallReceipt(from: d))
         case "provider.install.versions": data = .managedVersions(try ManagedVersions(from: d))
         case "provider.uninstall": throw ClientError.invalidResponse
+        case "status.account": data = .account(try AccountStatus(from: d))
+        case "shell-setup": data = .shellSetup(try ShellSetupResult(from: d))
         case "help": data = .text(try TextData(from: d).text)
         case "version": data = .version(try VersionData(from: d).version)
         default: data = .mutation(try Mutation(from: d))
@@ -137,7 +144,7 @@ struct CLIEnvelope: Decodable {
             for item in p { guard item.aliases.allSatisfy({ $0.profile_id == item.id }) else { throw ClientError.invalidResponse } }
         }
         switch data {
-        case let .profiles(p): try profiles(p)
+        case let .profiles(p, _): try profiles(p)
         case let .profile(p): try profiles([p])
         case let .aliases(a): try unique(a.map(\.name))
         case let .bindings(b): try unique(b.map { $0.provider + "." + $0.surface })
@@ -164,18 +171,26 @@ struct CLIEnvelope: Decodable {
         case let .managedInstall(r):
             guard r.profile_id == nil, r.name == nil else { throw ClientError.invalidResponse }
         case let .managedVersions(v): try unique(v.versions.map(\.version))
+        case let .account(a): try profiles([a.profile])
         case let .status(s): if let p = s.profile { try profiles([p]) }; try unique(s.detected_versions.map { $0.provider + "." + $0.surface })
         case let .mutation(m):
             let profileCommands = ["profile.add", "profile.rename", "profile.forget", "profile.delete", "profile.recover", "profile.surface", "alias.add", "alias.remove", "skills.enable", "skills.disable"]
             if profileCommands.contains(command), m.profile_id == nil { throw ClientError.invalidResponse }
-            let global = ["profile.migrate", "provider.bind", "app.bind", "mcp.sync", "mcp.sync-all", "skills.sync"]
+            let global = ["profile.migrate", "provider.bind", "app.bind", "mcp.sync", "mcp.sync-all", "skills.sync",
+                          "settings.unverified-launch", "settings.usage.live", "settings.usage.interval"]
+            // Installation-wide (null/null) or per profile (ID and name).
+            if command == "settings.usage.mode" {
+                guard (m.profile_id == nil) == (m.name == nil) else { throw ClientError.invalidResponse }
+                break
+            }
             if global.contains(command), m.profile_id != nil || m.name != nil { throw ClientError.invalidResponse }
             if !global.contains(command), m.name == nil { throw ClientError.invalidResponse }
         default: break
         }
     }
 }
-struct Profiles: Decodable { let profiles: [WireProfile] }
+/// `unverified_launch` arrives with stage 29 (D66); older larp builds omit it.
+struct Profiles: Decodable { let profiles: [WireProfile]; let unverified_launch: Bool? }
 struct Aliases: Decodable { let aliases: [WireAlias] }
 struct Bindings: Decodable { let bindings: [Detection] }
 struct TextData: Decodable { let text: String }
@@ -197,7 +212,8 @@ struct Matrix: Decodable { let profiles: [Column]; let rows: [Row]; struct Row: 
 struct Diagnostic: Decodable { let code: String; let message: String }
 struct Status: Decodable { let profile: WireProfile?; let detected_versions: [Detection]; let native_auth: String; let native_rows: [String]; let diagnostics: [Diagnostic] }
 struct Mutation: Decodable { let changed: Bool; let profile_id: String?; let name: String?; let warnings: [Diagnostic] }
-struct Receipt: Decodable { let profile_id: String; let provider: String; let surface: String; let outcome: String; let native_auth: String }
+/// `unverified` (optional) marks an app opened before its isolation is verified (stage 29).
+struct Receipt: Decodable { let profile_id: String; let provider: String; let surface: String; let outcome: String; let native_auth: String; let unverified: Bool? }
 struct Adoption: Decodable {
     struct Adopted: Decodable { let id: String; let name: String; let provider: Provider; let home: String }
     struct Skipped: Decodable { let provider: Provider; let reason: String }

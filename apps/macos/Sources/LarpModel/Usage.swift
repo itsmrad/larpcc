@@ -109,10 +109,13 @@ public struct UsageReport: Sendable, Equatable {
     public let extra: [ExtraWindow]
     public let planLabel: String?
     public let resetCredits: UsageResetCredits?
+    /// A LIVE row read before isolation is verified (stage 29, D66).
+    public var unverified = false
 
     public init(source: UsageSource, capturedAt: Date?, fiveHour: UsageWindow?, weekly: UsageWindow?,
                 resetCredits: UsageResetCredits?, captureSource: CaptureSource? = nil,
-                planLabel: String? = nil, extra: [ExtraWindow] = []) {
+                planLabel: String? = nil, extra: [ExtraWindow] = [], unverified: Bool = false) {
+        self.unverified = unverified
         self.source = source
         self.capturedAt = capturedAt
         self.fiveHour = fiveHour

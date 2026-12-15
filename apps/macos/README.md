@@ -4,9 +4,9 @@ Native SwiftUI settings window, macOS 14+, Swift 5.9+. The app ships its own
 `larp` and uses it automatically. Debug builds start in explicitly labelled
 **sample data** mode instead (changes stay in memory and reset on restart), for
 fixture screenshots (`--appearance=light` / `--appearance=dark`, plus
-`--page=general|mcp|skills|aliases|desktop|about|profile-<id>` to open a page).
+`--page=general|mcp|skills|about|profile-<id>` to open a page).
 Release builds contain no sample data.
-Pages are grouped forms: General, MCP Servers, Skills, Aliases, Desktop Apps,
+Pages are grouped forms: General, MCP Servers, Skills,
 About, then one page per profile. The appearance is a local view preference in
 UserDefaults; nothing else is persisted.
 
@@ -73,7 +73,17 @@ On first run, once the built-in `larp` has loaded local metadata, the setup wiza
 - **Your skills and MCP servers** asks before reading anything, then runs `skills import --scan` and `mcp import --scan` and lists every item: new ones ticked, the rest greyed with their reason (for example npx servers, not importable yet). **Import** sends the ticked IDs with `--expected-revision`. Servers marked `needs_setup` end with an "Add your secret" list of the variable names LarpCC didn't copy.
 - **Desktop apps** lists the detected apps the same way, with **Choose another app…** as the fallback.
 
-The same lists back Settings: General › Provider Tools and Desktop Apps open **Choose…**, and the Skills and MCP pages' **+** opens the import list, with "add one yourself" as the fallback. Every change shows what it is doing with a Stop button; a failure shows fixed text and **Copy Diagnostics**. Only `provider install --progress` may write to stderr, and only well-formed progress events (each line at most 256 bytes, 256 KiB in total); anything else fails the call. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
+The same lists back Settings: General › Command-Line Tools and Desktop Apps and each profile's Desktop app row open **Choose…** / **Change…**, and the Skills and MCP pages' **+** opens the import list, with "add one yourself" as the fallback. Every change shows what it is doing with a Stop button; a failure shows fixed text and **Copy Diagnostics**. Only `provider install --progress` may write to stderr, and only well-formed progress events (each line at most 256 bytes, 256 KiB in total); anything else fails the call. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
+
+## Sign-in, Terminal and terminal commands (D66–D68)
+
+Signing in and launching are available before isolation is verified, behind a one-time sheet ("Isolation not verified yet", Continue / Cancel) that runs `settings unverified-launch on --yes`. `profile list` reports the setting as `unverified_launch`.
+
+- **Account row.** Each profile shows Signed in / Not signed in / Unknown from `status NAME --json` (`status.account`), read when the page opens, when LarpCC comes back to the front, or with the refresh button. Nothing is stored.
+- **Log In / Log Out / Open in Terminal** write a private 0700 `.command` file in a 0700 folder under the app's temporary folder and open it with Terminal.app. The file deletes itself, then `exec`s the bundled larp with single-quoted fixed arguments: `cc login NAME --yes`, `cc logout NAME --yes` (after a confirmation) or `cc run NAME`. **Copy Command** copies the same command line.
+- **Terminal command.** Each new profile gets a same-name alias (`alias add NAME NAME`). If that name is already a command on this Mac, LarpCC asks before retrying with `--shadow`. The profile page's Terminal command field renames it (alias remove + add); empty removes it. After the first one LarpCC asks once, "Add LarpCC commands to your terminal?", and runs `shell-setup zsh --apply --yes` (backup plus one marked PATH block in `~/.zshrc`).
+- **Desktop app.** Open … app turns the profile's desktop surface on (`profile surface NAME desktop on`) and then runs `app open NAME`. Choosing Claude.app also asks for the one-time confirmation first.
+- **Live usage.** General › Usage › Live asks for the one-time confirmation, then the stage 11 consent (`settings usage live on --acknowledge-risk`, then `settings usage mode live`), and reads `usage --live --json`. Rows marked `unverified` say so.
 
 ## Themes
 

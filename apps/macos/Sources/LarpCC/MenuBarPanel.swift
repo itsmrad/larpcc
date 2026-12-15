@@ -409,7 +409,7 @@ struct MenuBarPanel: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button { toggleDetails(for: profile.id) } label: {
                 MenuBarProfileSummary(profile: profile, report: report, source: source, now: now,
-                                      expanded: isExpanded, isFixture: store.isFixture)
+                                      expanded: isExpanded, isFixture: store.isFixture, badge: store.badge(for: profile))
             }
             .buttonStyle(.plain)
             .onHover { hover(item, entered: $0) }
@@ -690,6 +690,7 @@ private struct MenuBarProfileSummary: View {
     let now: Date
     let expanded: Bool
     let isFixture: Bool
+    let badge: BadgeStyle
     @Environment(\.theme) private var theme
 
     private var windows: [(title: String, window: UsageWindow)] {
@@ -706,6 +707,7 @@ private struct MenuBarProfileSummary: View {
             CardRow {
                 HStack(spacing: 10) {
                     ProfileRing(provider: profile.provider, session: report?.fiveHour)
+                        .initialsBadge(badge, height: 11)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(profile.name).font(.system(size: 13)).lineLimit(1)
                         Text(subtitle).font(.system(size: theme.tokens.descriptionSize))

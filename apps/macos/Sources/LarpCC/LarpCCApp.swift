@@ -177,15 +177,406 @@ final class AppStore: ObservableObject {
     }
     /// Reads larp's import scan for skills or MCP servers. Read only.
     func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan {
-        try await read(kind == .skill ? "cc skills import" : "cc mcp import", revision: revision) {
+        try await read(kind == .skill ? "cc skills import scan" : "cc mcp import scan", revision: revision) {
             try await $0.importScan(kind, revision: revision)
         }
     }
 
     /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
     func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
-        try await read("cc provider install", revision: revision) {
+        try await read("cc provider install versions", revision: revision) {
             try await $0.managedVersions(provider, revision: revision)
+        }
+    }
+
+    /// A profile's sign-in state. Read only; runs only when its page opens or the app is focused.
+    func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo {
+        try await read("cc status account", revision: revision) {
+            try await $0.signInInfo(profileID: profileID, revision: revision)
+        }
+    }
+
+    // MARK: Unverified launch (D66/D67)
+
+    /// The user's opt-in to signing in and launching before isolation is verified.
+    var unverifiedLaunch: Bool { snapshot?.unverifiedLaunch == true || unverifiedThisSession }
+    /// Set once `settings unverified-launch on` succeeds, until larp reports the setting itself.
+    @Published private var unverifiedThisSession = false
+
+    /// Continue on the one-time sheet: turns the opt-in on, then reports the outcome.
+    /// Continue on the one-time sheet (D73): unlocks sign-in and launching, then live usage
+    /// (consent and mode). A failure turning on live usage doesn't undo the unlock.
+    func acknowledgeUnverified(completion: @escaping (String?) -> Void) {
+        // One sequence: nothing automatic starts between the unlock and live usage.
+        inSequence { done in
+            perform(.setUnverifiedLaunch(true)) { [weak self] failure in
+                guard let self, failure == nil else { completion(failure); done(); return }
+                self.unverifiedThisSession = true
+                self.whenIdle { [weak self] in
+                    guard let self else { completion(nil); done(); return }
+                    self.turnOnLiveUsage { liveFailure in
+                        // The unlock stands either way; a live failure is said, not hidden.
+                        if let liveFailure {
+                            self.message = "Sign-in is unlocked, but live usage couldn't be turned on. \(liveFailure)"
+                        }
+                        completion(nil)
+                        done()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Live usage is on in LarpCC (consent given here and the source set to Live).
+    var liveUsageOn: Bool { UsagePreferences.source == .live }
+
+    /// Live consent and mode in larp, then the app's own setting, then a first live read.
+    /// A failure goes to `completion`, or to the message bar when there is none.
+    func turnOnLiveUsage(completion: ((String?) -> Void)? = nil) {
+        enableLiveUsage { [weak self] failure in
+            guard let self else { return }
+            if failure == nil {
+                if !self.isFixture {
+                    UserDefaults.standard.set(true, forKey: UsagePreferences.consentKey)
+                    UserDefaults.standard.set(UsageSource.live.rawValue, forKey: UsagePreferences.sourceKey)
+                }
+                self.objectWillChange.send()
+                self.lastLiveRead = nil
+                self.scheduleLiveRefresh()
+                Task { @MainActor [weak self] in self?.refreshLiveUsageIfDue() }
+            }
+            if let completion { completion(failure) }
+            else if let failure { self.message = "Live usage couldn't be turned on. \(failure)" }
+        }
+    }
+
+    /// When the last live read started; reads on page open and window focus are throttled.
+    private var lastLiveRead: Date?
+    private static let liveReadSpacing: TimeInterval = 60
+
+    /// Live usage for every signed-in profile, at most once a minute unless `force` (after a
+    /// sign-in). Local usage already follows every refresh.
+    func refreshLiveUsageIfDue(force: Bool = false) {
+        guard liveUsageOn, !usageLoading, snapshot != nil else { return }
+        if !force, let last = lastLiveRead, Date().timeIntervalSince(last) < Self.liveReadSpacing { return }
+        lastLiveRead = Date()
+        refreshUsage()
+    }
+
+    /// The command line for a profile's terminal command, for "Copy Command". Nil in sample mode.
+    func terminalCommandLine(_ command: TerminalCommand, profile: Profile) -> String? {
+        guard !isFixture, let larp = selectedPath, let arguments = try? command.arguments(profile: profile.name) else { return nil }
+        return TerminalScript.commandLine(larp: larp, arguments: arguments)
+    }
+
+    func copyTerminalCommand(_ command: TerminalCommand, profile: Profile) {
+        guard let line = terminalCommandLine(command, profile: profile) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
+        message = "Copied. Paste it into a terminal window to run it."
+    }
+
+    /// Opens Terminal.app running one larp command for a profile, through a private 0700
+    /// `.command` file in this app's own temporary folder. The file deletes itself when it runs.
+    func openInTerminal(_ command: TerminalCommand, profile: Profile) {
+        guard !isFixture, let larp = selectedPath else {
+            message = "Terminal commands aren't available with sample data."; return
+        }
+        do {
+            let arguments = try command.arguments(profile: profile.name)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LarpCC-Terminal", isDirectory: true)
+            let script = try TerminalScript.write(larp: larp, arguments: arguments, in: folder)
+            guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+                try? FileManager.default.removeItem(at: script)
+                message = "LarpCC couldn't find Terminal. Use Copy Command and paste it into your terminal app."
+                return
+            }
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: configuration) { _, error in
+                guard error != nil else { return }
+                Task { @MainActor [weak self] in
+                    try? FileManager.default.removeItem(at: script)
+                    self?.message = "LarpCC couldn't open Terminal. Use Copy Command and paste it into your terminal app."
+                }
+            }
+        } catch {
+            message = "LarpCC couldn't prepare the Terminal command. Use Copy Command instead."
+        }
+    }
+
+    /// Open … app: turns the profile's desktop surface on when needed, then opens the app with
+    /// the profile's own data folder (D68). There is no separate toggle to find first.
+    func openDesktop(_ profile: Profile) {
+        guard profile.desktopEnabled else {
+            inSequence { done in
+                perform(.setSurface(profileID: profile.id, surface: .desktop, enabled: true)) { [weak self] failure in
+                    guard let self else { done(); return }
+                    if let failure {
+                        self.message = "\(profile.provider.desktopApp) couldn't be turned on for this profile. \(failure)"
+                        done(); return
+                    }
+                    self.whenIdle { [weak self] in
+                        // No completion: the result (or failure) goes to the message bar.
+                        self?.perform(.open(profileID: profile.id, surface: .desktop))
+                        done()
+                    }
+                }
+            }
+            return
+        }
+        perform(.open(profileID: profile.id, surface: .desktop))
+    }
+
+    /// Picking Live: the stage 11 consent (`settings usage live on --acknowledge-risk`), then
+    /// `settings usage mode live`. The caller then refreshes usage.
+    /// `completion` gets nil on success or the failure text.
+    func enableLiveUsage(completion: @escaping (String?) -> Void) {
+        inSequence { done in
+            perform(.enableLiveUsage) { [weak self] failure in
+                guard let self, failure == nil else { completion(failure); done(); return }
+                self.whenIdle { [weak self] in
+                    guard let self else { completion(nil); done(); return }
+                    self.perform(.setUsageMode(.live)) { completion($0); done() }
+                }
+            }
+        }
+    }
+
+    // MARK: Terminal commands for new profiles (D67)
+
+    private static let terminalSetupOfferedKey = "terminalSetupOffered"
+    /// The profile name to show in "Add LarpCC commands to your terminal?", asked once.
+    @Published var terminalSetupOffer: String?
+
+    /// After a profile is created: give it a terminal command with its own name (never the
+    /// desktop app), then ask once whether to add LarpCC's commands to the terminal.
+    /// `done` ends the caller's sequence (see `inSequence`) once the command is added or skipped.
+    func profileCreated(_ name: String, done: @escaping () -> Void = {}) {
+        // After the create finishes: the store runs one change at a time.
+        Task { @MainActor [weak self] in
+            guard let self, let id = self.snapshot?.profiles.first(where: { $0.name == name })?.id,
+                  LarpNames.isValidAlias(name),
+                  self.snapshot?.profiles.contains(where: { $0.aliases.contains(name) }) != true else { done(); return }
+            self.addTerminalCommand(name, profileID: id, finished: done)
+        }
+    }
+
+    /// A same-name command that already exists on this Mac, waiting for the user's choice.
+    struct ShadowOffer: Identifiable { let name: String; let profileID: String; var id: String { name } }
+    @Published var shadowOffer: ShadowOffer?
+
+    /// Adds a terminal command for a profile (never the desktop app). An existing command with
+    /// that name is shadowed only after asking.
+    func addTerminalCommand(_ name: String, profileID: String, shadow: Bool = false, finished: @escaping () -> Void = {}) {
+        perform(.addAlias(name: name, profileID: profileID, shadow: shadow)) { [weak self] failure in
+            defer { finished() }
+            guard let self else { return }
+            if failure != nil, !shadow, self.lastError == .blocked(command: "alias.add") {
+                self.message = nil
+                self.shadowOffer = ShadowOffer(name: name, profileID: profileID)
+                return
+            }
+            if let failure {
+                self.message = "The terminal command “\(name)” couldn't be added. \(failure)"
+                return
+            }
+            self.announceCommand(name, profileID: profileID)
+        }
+    }
+
+    /// After a command is added: ask once about the terminal setup, otherwise say how to use it.
+    private func announceCommand(_ name: String, profileID: String) {
+        // Sample data never changes the user's shell or records the one-time question.
+        if !isFixture, !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
+            UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
+            terminalSetupOffer = name
+        } else {
+            let tool = snapshot?.profiles.first { $0.id == profileID }?.provider.toolName ?? "the command-line tool"
+            message = "In a new terminal window, type \(name) to open \(tool) in this profile."
+        }
+    }
+
+    /// The profile page's "Terminal command" field: replaces the profile's command, or removes
+    /// it when the field is empty.
+    func setTerminalCommand(_ name: String, for profile: Profile) {
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = profile.terminalCommand
+        guard new != old ?? "" else { return }
+        // Saved once LarpCC is free; a background read never drops what the user typed.
+        guard !busy, !inMultiStepChange else {
+            whenIdle(outsideSequences: true) { [weak self] in
+                guard let self, let current = self.snapshot?.profiles.first(where: { $0.id == profile.id }) else { return }
+                self.setTerminalCommand(name, for: current)
+            }
+            return
+        }
+        guard new.isEmpty || LarpNames.isValidAlias(new) else {
+            message = "Use a lowercase name: letters, digits, - or _, up to 32 characters (not claude or codex)."
+            return
+        }
+        guard let old else { inSequence { done in addTerminalCommand(new, profileID: profile.id, finished: done) }; return }
+        replaceTerminalCommand(old, with: new, profileID: profile.id)
+    }
+
+    // MARK: Multi-step changes
+
+    /// Open sequences: a change made of several steps (remove then add, rename then rename its
+    /// command) holds automatic work until its last step is done.
+    private var sequenceDepth = 0
+    var inMultiStepChange: Bool { sequenceDepth > 0 }
+
+    /// Runs `body`, which calls `done` exactly once when its last step has finished. Until then
+    /// no automatic repair starts between its steps.
+    func inSequence(_ body: (_ done: @escaping () -> Void) -> Void) {
+        sequenceDepth += 1
+        var finished = false
+        body { [weak self] in
+            guard !finished else { return }
+            finished = true
+            self?.endSequence()
+        }
+    }
+
+    private func endSequence() {
+        sequenceDepth = max(0, sequenceDepth - 1)
+        // Queued repairs run once nothing else is in flight.
+        if sequenceDepth == 0 { Task { @MainActor [weak self] in self?.runNextRepair() } }
+    }
+
+    private enum ReplaceOutcome {
+        case replaced, unchanged
+        case removeFailed(String)
+        case addFailed(String, needsShadow: Bool)
+    }
+
+    private func hasCommand(_ name: String) -> Bool {
+        snapshot?.profiles.contains { $0.aliases.contains(name) } == true
+    }
+
+    /// Runs `action` once the store is idle with a snapshot. After a Stop the snapshot is gone
+    /// until LarpCC reads the registry again, so that read is started if nobody else does.
+    /// `outsideSequences` also waits for every open sequence to end (for a new user change).
+    private func whenIdle(outsideSequences: Bool = false, _ action: @escaping () -> Void) {
+        Task { @MainActor [weak self] in
+            for attempt in 0..<300 {
+                guard let self else { return }
+                if !self.busy, self.snapshot != nil, !outsideSequences || !self.inMultiStepChange { action(); return }
+                if attempt == 5, !self.busy, self.snapshot == nil { self.startRefresh() }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            action() // Gave up waiting: the action reports its own failure.
+        }
+    }
+
+    /// Removes `old`, then adds `new` (empty: remove only), as one sequence. A Stop never leaves
+    /// a command removed: when the remove's outcome is unknown, LarpCC waits until it has read
+    /// the registry again and adds the command if `old` is gone.
+    private func runReplace(_ old: String, with new: String, profileID: String, quiet: Bool,
+                            outcome: @escaping (ReplaceOutcome) -> Void) {
+        // A desktop alias stays a desktop alias.
+        let desktop = snapshot?.profiles.first { $0.id == profileID }?.desktopAliases.contains(old) == true
+        inSequence { done in
+            let finish: (ReplaceOutcome) -> Void = { result in outcome(result); done() }
+            perform(.removeAlias(name: old), quiet: quiet) { [weak self] failure in
+                guard let self else { finish(.unchanged); return }
+                let unknown = failure != nil && self.lastError == .outcomeUnknown
+                if let failure, !unknown { finish(.removeFailed(failure)); return }
+                if new.isEmpty, !unknown { finish(.replaced); return }
+                self.whenIdle { [weak self] in
+                    guard let self else { finish(.unchanged); return }
+                    // A remove that didn't happen leaves everything as it was.
+                    if unknown, self.hasCommand(old) { finish(.unchanged); return }
+                    if new.isEmpty { finish(.replaced); return }
+                    self.perform(.addAlias(name: new, profileID: profileID, desktop: desktop), quiet: quiet) { [weak self] failure in
+                        guard let self, let failure else { finish(.replaced); return }
+                        if self.lastError == .outcomeUnknown {
+                            self.whenIdle { [weak self] in
+                                finish(self?.hasCommand(new) == true ? .replaced : .addFailed(failure, needsShadow: false))
+                            }
+                            return
+                        }
+                        finish(.addFailed(failure, needsShadow: self.lastError == .blocked(command: "alias.add")))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The user's own change: remove `old`, add `new`, and say what happened. A command that
+    /// ends up removed but not added back gets a row to set it up again.
+    private func replaceTerminalCommand(_ old: String, with new: String, profileID: String,
+                                        finished: @escaping () -> Void = {}) {
+        runReplace(old, with: new, profileID: profileID, quiet: false) { [weak self] result in
+            defer { finished() }
+            guard let self else { return }
+            switch result {
+            case .replaced:
+                if new.isEmpty { self.message = "Terminal command “\(old)” removed." }
+                else { self.announceCommand(new, profileID: profileID) }
+            case .unchanged:
+                break
+            case let .removeFailed(failure):
+                self.message = "The terminal command “\(old)” couldn't be changed. \(failure)"
+            case let .addFailed(failure, needsShadow):
+                if needsShadow {
+                    self.message = nil
+                    self.shadowOffer = ShadowOffer(name: new, profileID: profileID)
+                } else {
+                    self.commandsToRestore[new] = (profileID, false)
+                    self.message = "The terminal command “\(new)” couldn't be added. \(failure)"
+                }
+            }
+        }
+    }
+
+    /// A fix button for a profile issue: sets the same command up again with this LarpCC.
+    func repair(_ issue: ProfileIssue, for profile: Profile) {
+        guard let name = issue.command, !busy, !inMultiStepChange else { return }
+        replaceTerminalCommand(name, with: name, profileID: profile.id)
+    }
+
+    /// Renames a profile and its same-name terminal command as one sequence.
+    func renameProfile(_ profileID: String, from old: String, to new: String, completion: @escaping (String?) -> Void) {
+        inSequence { done in
+            perform(.renameProfile(profileID: profileID, newName: new)) { [weak self] failure in
+                completion(failure)
+                guard let self, failure == nil else { done(); return }
+                self.profileRenamed(from: old, to: new, profileID: profileID, done: done)
+            }
+        }
+    }
+
+    /// After a profile rename: a command named after the old profile follows the new name.
+    func profileRenamed(from old: String, to new: String, profileID: String, done: @escaping () -> Void = {}) {
+        Task { @MainActor [weak self] in
+            guard let self, let profile = self.snapshot?.profiles.first(where: { $0.id == profileID }),
+                  profile.aliases.contains(old), LarpNames.isValidAlias(new),
+                  self.snapshot?.profiles.contains(where: { $0.aliases.contains(new) }) != true else { done(); return }
+            self.replaceTerminalCommand(old, with: new, profileID: profileID, finished: done)
+        }
+    }
+
+    /// "Add" on the terminal prompt: one marked PATH block in ~/.zshrc, after a backup.
+    func applyShellSetup(for name: String) {
+        terminalSetupOffer = nil
+        perform(.shellSetup) { [weak self] failure in
+            guard let self else { return }
+            guard failure != nil else {
+                // larp's result names the file it used (it follows ZDOTDIR).
+                self.message = (self.message.map { $0 + " " } ?? "") + "Open a new terminal window, then type \(name)."
+                return
+            }
+            switch self.lastError {
+            case .refused(code: "unsafe_path")?:
+                self.message = "LarpCC can't safely change ~/.zshrc: it's a link or belongs to another user. Nothing was changed."
+            case .conflict?, .blocked?:
+                self.message = "~/.zshrc already has a different LarpCC block. Remove the lines between “# >>> larpcc >>>” and “# <<< larpcc <<<”, then try again."
+            case .unsupportedCommand?:
+                self.message = "This version of LarpCC can't change your terminal settings yet."
+            default:
+                self.message = "LarpCC couldn't update your terminal settings. \(failure ?? "")"
+            }
         }
     }
 
@@ -209,6 +600,17 @@ final class AppStore: ObservableObject {
 
     @Published var snapshot: Snapshot?
     @Published var busy = false
+    /// Customized badge initials and colours by profile ID (D72).
+    @Published private(set) var badgeOverrides: [String: [String: String]] = ProfileBadges.load()
+
+    /// Saves a profile's own initials or colour; nil or empty goes back to the default.
+    func setBadge(profileID: String, initials: String? = nil, color: BadgeColor? = nil) {
+        var entry = badgeOverrides[profileID] ?? [:]
+        if let initials { entry["initials"] = ProfileInitials.clean(initials) }
+        if let color { entry["color"] = color.rawValue }
+        badgeOverrides[profileID] = entry.isEmpty ? nil : entry
+        if !isFixture { ProfileBadges.save(badgeOverrides) }
+    }
     /// What the running change is doing, in plain words, for progress rows.
     @Published private(set) var activity: String?
     /// The latest install progress event while a fresh copy downloads.
@@ -243,11 +645,13 @@ final class AppStore: ObservableObject {
     private let loadEmbedded: EmbeddedLoader
     /// True while the store should use the built-in larp; Refresh retries it until it is selected.
     private var usesEmbeddedLarp = false
-    init(client: any LarpClient, loadEmbedded: @escaping EmbeddedLoader = { try await AppStore.loadBundledLarp() }) {
+    /// `sampleData` marks a test client as sample data (no shell or defaults changes).
+    init(client: any LarpClient, loadEmbedded: @escaping EmbeddedLoader = { try await AppStore.loadBundledLarp() },
+         sampleData: Bool? = nil) {
         self.client = client
         self.loadEmbedded = loadEmbedded
         #if DEBUG
-        isFixture = client is FixtureLarpClient
+        isFixture = sampleData ?? (client is FixtureLarpClient)
         #endif
     }
 
@@ -364,17 +768,39 @@ final class AppStore: ObservableObject {
             do {
                 #if DEBUG
                 // Exercise the LIVE report layout using synthetic data only.
-                let value = try await client.usage(source: isFixture ? .live : source)
+                let read = isFixture ? UsageSource.live : source
                 #else
-                let value = try await client.usage(source: source)
+                let read = source
                 #endif
+                // A live read waits on each profile's official client: give up after 75 s
+                // (stage 11 allows 60 s per read) so the card never spins forever.
+                let client = client
+                let value = try await Self.withTimeout(seconds: read == .live ? 75 : 30) {
+                    try await client.usage(source: read)
+                }
                 guard !Task.isCancelled else { return }
                 usage = value; usageError = nil
             } catch {
                 guard !Task.isCancelled else { return }
                 usage = [:]
-                usageError = (error as? ClientError)?.errorDescription ?? "Usage is unavailable."
+                usageError = (error as? ClientError) == .timedOut ? "Reading usage took too long. Try again in a moment."
+                    : (error as? ClientError)?.errorDescription ?? "Usage is unavailable."
             }
+        }
+    }
+
+    /// Runs `body`, or throws `timedOut` after `seconds` (and cancels it).
+    nonisolated static func withTimeout<T: Sendable>(seconds: Double,
+                                                    _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await body() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw ClientError.timedOut
+            }
+            guard let first = try await group.next() else { throw ClientError.timedOut }
+            group.cancelAll()
+            return first
         }
     }
 
@@ -423,16 +849,32 @@ final class AppStore: ObservableObject {
         operation = Task { await refresh() }
     }
     #endif
+    /// How the last change failed, for flows that react to a specific refusal; nil after a success.
+    private(set) var lastError: ClientError?
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
-    /// The running change's completion, so Stop can tell the sheet that started it.
-    private var pendingCompletion: ((String?) -> Void)?
+    /// The running change's completion, so Stop can tell the sheet that started it. It fires
+    /// exactly once, whichever comes first: the change's own end or Stop.
+    private final class PendingCompletion {
+        private var body: ((String?) -> Void)?
+        /// The change itself succeeded (only its follow-up read may still be running).
+        var succeeded = false
+        init(_ body: ((String?) -> Void)?) { self.body = body }
+        func fire(_ failure: String?) {
+            let call = body
+            body = nil
+            call?(failure)
+        }
+    }
+    private var pendingCompletion: PendingCompletion?
 
     func cancel() {
         let stopped = pendingCompletion
         pendingCompletion = nil
         let wasMutating = mutating
+        // A change that already succeeded (Stop during its follow-up read) is reported as done.
+        let changeDone = stopped?.succeeded == true
         generation += 1
         operation?.cancel(); operation = nil
         busy = false
@@ -444,8 +886,13 @@ final class AppStore: ObservableObject {
         mutating = false
         activity = nil
         installProgress = nil
-        // The sheet that started the change shows the outcome itself.
-        stopped?(wasMutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Nothing was changed.")
+        lastError = wasMutating && !changeDone ? .outcomeUnknown : nil
+        // The sheet (or sequence) that started the change gets its outcome exactly once.
+        if changeDone {
+            stopped?.fire(nil)
+        } else {
+            stopped?.fire(wasMutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Nothing was changed.")
+        }
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
     /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
@@ -475,6 +922,8 @@ final class AppStore: ObservableObject {
             // Local usage is data already on this Mac, so it follows every refresh.
             // Live usage is only read on request or on the user's chosen interval.
             if UsagePreferences.source == .local { refreshUsage() }
+            scheduleDeferredDetection()
+            scheduleAutoRepair()
         } catch {
             guard generation == token else { return }
             snapshot = nil
@@ -484,6 +933,87 @@ final class AppStore: ObservableObject {
             let failure = await client.lastFailure()
                 ?? LarpFailure(command: "snapshot", status: nil, code: nil, error: LarpFailure.errorClass(error))
             diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+        }
+    }
+
+    // MARK: Automatic command repair
+
+    /// Commands already repaired (or tried) this launch, as "profileID/name".
+    private var autoRepairTried: Set<String> = []
+    private var repairQueue: [(profileID: String, name: String)] = []
+    /// Outdated commands whose automatic repair failed; their rows show with a fix button.
+    @Published private(set) var autoRepairFailed: Set<String> = []
+    /// Commands the repair removed but couldn't add back: name → (profile, needs the user's OK
+    /// to shadow another command with that name).
+    @Published private(set) var commandsToRestore: [String: (profileID: String, needsShadow: Bool)] = [:]
+
+    /// A command that only became `incompatible` because LarpCC itself was updated (its launcher
+    /// records the larp it was copied from) is set up again silently, once per launch. Only a
+    /// failure, or a name that would need the user's OK to shadow another command, shows a row.
+    private func scheduleAutoRepair() {
+        guard let snapshot else { return }
+        for profile in snapshot.profiles where !profile.recoverable {
+            for case let .commandOutdated(name) in profile.issues {
+                let key = "\(profile.id)/\(name)"
+                guard !autoRepairTried.contains(key) else { continue }
+                autoRepairTried.insert(key)
+                repairQueue.append((profile.id, name))
+            }
+        }
+        guard !repairQueue.isEmpty else { return }
+        // After the change or read that found it; `runNextRepair` waits for an idle store.
+        Task { @MainActor [weak self] in self?.runNextRepair() }
+    }
+
+    /// One repair at a time, each its own sequence, and only while nothing else is in flight
+    /// (no change running and no multi-step change between its steps). The next one starts when
+    /// this sequence ends.
+    private func runNextRepair() {
+        guard !busy, !inMultiStepChange, snapshot != nil, let next = repairQueue.first else { return }
+        repairQueue.removeFirst()
+        let key = "\(next.profileID)/\(next.name)"
+        // Quiet, and its own sequence; the next repair starts when this one ends.
+        runReplace(next.name, with: next.name, profileID: next.profileID, quiet: true) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .unchanged:
+                // Nothing changed, so the command is still outdated: show its row.
+                self.autoRepairFailed.insert(key)
+            case .replaced:
+                // Set up again but still reported outdated: show its row rather than loop.
+                let profile = self.snapshot?.profiles.first { $0.id == next.profileID }
+                if profile?.issues.contains(.commandOutdated(next.name)) == true { self.autoRepairFailed.insert(key) }
+            case .removeFailed: self.autoRepairFailed.insert(key)
+            case let .addFailed(_, needsShadow):
+                // Never shadow without asking: the profile page offers the usual question.
+                self.commandsToRestore[next.name] = (next.profileID, needsShadow)
+            }
+        }
+    }
+
+    /// The restore row's button: asks before shadowing, or tries again.
+    func restoreCommand(_ name: String) {
+        guard let entry = commandsToRestore[name] else { return }
+        commandsToRestore[name] = nil
+        if entry.needsShadow {
+            shadowOffer = ShadowOffer(name: name, profileID: entry.profileID)
+        } else {
+            addTerminalCommand(name, profileID: entry.profileID)
+        }
+    }
+
+    private var detectionTask: Task<Void, Never>?
+
+    /// The installation scan runs after a snapshot is on screen, never inside it: it probes every
+    /// copy it finds and can take a while. When it changes the existing accounts, one more quick
+    /// read shows them.
+    private func scheduleDeferredDetection() {
+        guard let process = client as? ProcessLarpClient else { return }
+        detectionTask?.cancel()
+        detectionTask = Task { [weak self] in
+            let changed = await process.runPendingDetection()
+            guard changed, !Task.isCancelled, let self, !self.busy else { return }
+            await self.refresh()
         }
     }
 
@@ -515,14 +1045,21 @@ final class AppStore: ObservableObject {
     /// Runs one user intent. `completion` gets nil on success or the safe error text;
     /// when given, the caller shows the error inline instead of the message bar.
     /// After a failure the snapshot is refreshed, but the action is never replayed.
-    func perform(_ action: LarpAction, completion: ((String?) -> Void)? = nil) {
-        guard !busy, snapshot != nil else { completion?("Refresh before trying again."); return }
+    /// `quiet` changes (background repairs) never set the message bar; the completion gets the outcome.
+    func perform(_ action: LarpAction, quiet: Bool = false, completion: ((String?) -> Void)? = nil) {
+        guard !busy, snapshot != nil else {
+            // This refusal isn't a larp error; don't let an older one be read as its cause.
+            lastError = nil
+            completion?("Refresh before trying again.")
+            return
+        }
         busy = true
         mutating = true
         activity = action.activityText
         generation += 1
         let token = generation
-        pendingCompletion = completion
+        let pending = PendingCompletion(completion)
+        pendingCompletion = pending
         operation = Task {
             defer {
                 if generation == token { busy = false; mutating = false; activity = nil; installProgress = nil; pendingCompletion = nil }
@@ -538,32 +1075,39 @@ final class AppStore: ObservableObject {
                 })
             } catch {
                 guard generation == token else { return }
+                lastError = error as? ClientError
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
                 // Every failed action can be copied as fixed diagnostics (command words only).
                 let recorded = await client.lastFailure()
                 let failure = recorded?.command == action.commandWords ? recorded!
                     : LarpFailure(command: action.commandWords, status: nil, code: nil, error: LarpFailure.errorClass(error))
                 diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
-                if let completion { completion(text) } else { message = text }
+                if completion != nil { pending.fire(text) } else if !quiet { message = text }
                 mutating = false
                 let value = try? await client.snapshot()
-                if generation == token, !Task.isCancelled { snapshot = value }
+                if generation == token, !Task.isCancelled { snapshot = value; scheduleAutoRepair() }
                 return
             }
+            pending.succeeded = true
             guard generation == token, !Task.isCancelled else { return }
             mutating = false
             diagnostics = nil
+            lastError = nil
             // The change succeeded; a failed follow-up read is reported on its own.
             do {
                 let value = try await client.snapshot()
                 guard generation == token, !Task.isCancelled else { return }
-                message = result; snapshot = value
+                if !quiet { message = result }
+                snapshot = value
+                scheduleDeferredDetection()
+                scheduleAutoRepair()
             } catch {
                 guard generation == token else { return }
                 snapshot = nil
                 message = result + " Refresh failed — refresh to see the current state."
             }
-            completion?(nil)
+            // Kept until the follow-up read ends, so a Stop during it still reports (once).
+            pending.fire(nil)
         }
     }
 }

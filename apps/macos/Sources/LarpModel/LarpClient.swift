@@ -17,7 +17,7 @@ public struct Profile: Identifiable, Sendable, Equatable {
     public let provider: Provider
     public var cliEnabled: Bool
     public var desktopEnabled: Bool
-    public let needsAttention: Bool
+    public var needsAttention: Bool
     public var aliases: [String]
     public var readiness: Readiness {
         if !cliEnabled && !desktopEnabled { return .off }
@@ -28,6 +28,55 @@ public struct Profile: Identifiable, Sendable, Equatable {
     public var desktopBinding: DesktopBinding? = nil
     /// An interrupted delete left this profile in Larp's recovery state.
     public var recoverable = false
+    /// The desktop app side needs attention (e.g. no app chosen yet). Shown only on the
+    /// desktop row; it never marks the whole profile.
+    public var desktopNeedsAttention = false
+    /// What exactly needs attention, each with plain text and, where possible, a fix the app runs.
+    public var issues: [ProfileIssue] = []
+    /// The profile's terminal command (its first command alias); every mention in the app uses this.
+    public var terminalCommand: String? { aliases.first { !desktopAliases.contains($0) } }
+    /// Aliases made with `alias add --desktop` (they open the desktop app); kept as such by
+    /// every repair and rename.
+    public var desktopAliases: Set<String> = []
+}
+
+/// One thing about a profile that needs attention. Text is plain; no command to type.
+public enum ProfileIssue: Sendable, Equatable {
+    /// The command's launcher was made by an older LarpCC (larp changed with an app update).
+    case commandOutdated(String)
+    /// The command's file is missing or was changed outside LarpCC.
+    case commandBroken(String)
+    case folderMissing, folderUnsafe
+
+    public var text: String {
+        switch self {
+        case let .commandOutdated(name):
+            return "The terminal command “\(name)” was set up by an earlier LarpCC version. Update it so it uses this version."
+        case let .commandBroken(name):
+            return "The terminal command “\(name)” is missing or was changed outside LarpCC. Set it up again."
+        case .folderMissing:
+            return "This profile's folder is missing. Its sign-in and settings can't be used until it's back."
+        case .folderUnsafe:
+            return "This profile's folder can't be used safely: its owner or permissions changed."
+        }
+    }
+
+    /// The fix the app runs, or nil when the user has to act outside LarpCC.
+    public var fixTitle: String? {
+        switch self {
+        case .commandOutdated: return "Update Command"
+        case .commandBroken: return "Set Up Again"
+        case .folderMissing, .folderUnsafe: return nil
+        }
+    }
+
+    /// The command a fix re-creates.
+    public var command: String? {
+        switch self {
+        case let .commandOutdated(name), let .commandBroken(name): return name
+        default: return nil
+        }
+    }
 }
 
 // Display-only desktop app binding metadata reported by Larp. Never a launch path.
@@ -146,6 +195,9 @@ public struct Snapshot: Sendable {
     public var desktopBindings: [Provider: DesktopBinding] = [:]
     /// Adopted default homes, from `provider detect`; never part of `profiles`.
     public var externalProfiles: [ExternalProfile] = []
+    /// The user turned on launching before isolation is verified (D66). Placeholder until the
+    /// stage 29 CLI reports it; the app also remembers a successful opt-in for the session.
+    public var unverifiedLaunch = false
     /// The name of a managed or external profile.
     public func profileName(_ id: String) -> String? {
         profiles.first { $0.id == id }?.name ?? externalProfiles.first { $0.id == id }?.name
@@ -170,6 +222,14 @@ public enum LarpAction: Sendable {
     case installProvider(provider: Provider, version: String? = nil)
     /// `skills import ID…` / `mcp import ID…` for items from the matching import scan.
     case importItems(kind: CatalogKind, ids: [String])
+    /// `settings unverified-launch on|off --yes` (D66): launch before isolation is verified.
+    case setUnverifiedLaunch(Bool)
+    /// `shell-setup zsh --apply --yes` (D67): one marked PATH block in ~/.zshrc, with a backup.
+    case shellSetup
+    /// `settings usage live on --acknowledge-risk` (stage 11 consent; admitted under D66).
+    case enableLiveUsage
+    /// `settings usage mode live|local`, installation-wide.
+    case setUsageMode(UsageSource)
     case addAlias(name: String, profileID: String, desktop: Bool = false, shadow: Bool = false)
     case removeAlias(name: String)
     case addServer(name: String, transport: MCPTransport)
@@ -203,6 +263,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             switch command {
             case "profile.forget": return "Larp can't forget this profile yet. Remove its command names and shared items first."
             case "profile.adopt": return "A profile with that name already exists; rename it to add your existing account."
+            case "alias.add": return "A command with that name already exists on this Mac."
             case "skills.remove": return "Turn this skill off for every profile before removing it."
             default: return "Larp refused because existing items depend on this. Nothing was changed."
             }
@@ -228,7 +289,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "not_owned": return "That folder is owned by another user, so it can't be added."
             case "unsafe_home": return "LarpCC can't add that folder safely."
             case "install_busy": return "Another download of this tool is already running. Wait for it to finish, then try again."
-            case "install_unsupported": return "LarpCC can't download a fresh copy on this Mac. Nothing was changed."
+            case "install_unsupported": return "LarpCC can't download and check this release here. Nothing was changed."
             case "install_not_found": return "That version isn't available from the publisher. Nothing was changed."
             case "offline": return "LarpCC can't reach the download server. Check your internet connection and try again. Nothing was changed."
             case "network": return "The download didn't finish. Try again. Nothing was changed."
@@ -381,6 +442,10 @@ public protocol LarpClient: Sendable {
     func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan
     /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
     func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions
+    /// A profile's sign-in state from the official client's status. Read only, never stored.
+    func signInState(profileID: String, revision: String?) async throws -> SignInState
+    /// The same, with the account email and plan when the official client reports them.
+    func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo
 }
 
 extension LarpClient {
@@ -390,6 +455,10 @@ extension LarpClient {
     }
     public func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan { throw ClientError.unsupportedCommand }
     public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions { throw ClientError.unsupportedCommand }
+    public func signInState(profileID: String, revision: String?) async throws -> SignInState { throw ClientError.unsupportedCommand }
+    public func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo {
+        SignInInfo(state: try await signInState(profileID: profileID, revision: revision))
+    }
 }
 
 
@@ -418,15 +487,21 @@ public actor FixtureLarpClient: LarpClient {
     private var state: Snapshot
     private var providerPaths: [Provider: String] = [:]
     private var managedCopies: Set<Provider> = []
+    /// Sample sign-ins: only "personal" starts signed in.
+    private var signedIn: Set<String> = ["1"]
     private static func managedPath(_ provider: Provider) -> String { "/fixture/LarpCC/tools/\(provider.rawValue)/bin/\(provider.rawValue)" }
     private static let claudeApp = DesktopBinding(state: .ok, displayPath: "/Applications/Claude.app", detectedVersion: nil, recordedVersion: nil)
     private static let chatGPTApp = DesktopBinding(state: .unbound, displayPath: nil, detectedVersion: nil, recordedVersion: nil)
-    public init() {
+    /// Tests only: how long each change takes, so Stop can be exercised on sample data.
+    private let performDelay: UInt64
+    public init(performDelay: UInt64 = 0) {
+        self.performDelay = performDelay
         let profiles = [
             Profile(id: "1", name: "personal", provider: .claude, cliEnabled: true, desktopEnabled: true,
                     needsAttention: false, aliases: ["claude-personal"], desktopBinding: Self.claudeApp),
             Profile(id: "2", name: "work", provider: .claude, cliEnabled: true, desktopEnabled: false,
-                    needsAttention: true, aliases: ["work-agent", "review"], desktopBinding: Self.claudeApp),
+                    needsAttention: true, aliases: ["work-agent", "review"], desktopBinding: Self.claudeApp,
+                    issues: [.commandOutdated("work-agent")], desktopAliases: ["review"]),
             Profile(id: "3", name: "studio", provider: .codex, cliEnabled: true, desktopEnabled: true,
                     needsAttention: false, aliases: ["studio"], desktopBinding: Self.chatGPTApp),
             Profile(id: "4", name: "research", provider: .codex, cliEnabled: true, desktopEnabled: false,
@@ -484,6 +559,12 @@ public actor FixtureLarpClient: LarpClient {
               sha256: nil, cdhash: nil, version: "unapproved", version_diagnostic: "version_unapproved")
     }
 
+    public func signInState(profileID: String, revision: String?) async throws -> SignInState {
+        guard revision == state.revision, state.profiles.contains(where: { $0.id == profileID }) else { throw ClientError.staleSelection }
+        guard state.unverifiedLaunch else { return .notVerified }
+        return signedIn.contains(profileID) ? .signedIn : .signedOut
+    }
+
     public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
         guard revision == state.revision else { throw ClientError.conflict }
         guard managedCopies.contains(provider) else { return ManagedVersions(provider: provider, versions: []) }
@@ -524,6 +605,7 @@ public actor FixtureLarpClient: LarpClient {
     }
 
     public func perform(_ action: LarpAction) async throws -> String {
+        if performDelay > 0 { try await Task.sleep(nanoseconds: performDelay) }
         if let i = state.externalProfiles.firstIndex(where: { $0.id == action.profileID }) {
             // Existing accounts: only rename and remove from LarpCC.
             switch action {
@@ -604,6 +686,13 @@ public actor FixtureLarpClient: LarpClient {
             providerPaths[provider] = Self.managedPath(provider)
             state.boundProviders.insert(provider)
             return "Sample: a fresh \(provider.title) copy is ready. Nothing was downloaded."
+        case let .setUnverifiedLaunch(on):
+            state.unverifiedLaunch = on
+            return on ? "Sample: launching before verification is on." : "Sample: launching before verification is off."
+        case .shellSetup:
+            return "Sample: no shell file was changed."
+        case .enableLiveUsage, .setUsageMode:
+            return "Sample: usage settings updated in memory."
         case let .importItems(kind, ids):
             let scan = try await importScan(kind, revision: state.revision)
             var added: [String] = []
@@ -633,14 +722,19 @@ public actor FixtureLarpClient: LarpClient {
             let binding = DesktopBinding(state: .ok, displayPath: path, detectedVersion: nil, recordedVersion: version)
             state.desktopBindings[provider] = binding
             for i in state.profiles.indices where state.profiles[i].provider == provider { state.profiles[i].desktopBinding = binding }
-        case let .addAlias(name, id, _, shadow):
+        case let .addAlias(name, id, desktop, shadow):
             guard LarpNames.isValidAlias(name, shadow: shadow) else { throw ClientError.invalidName }
             let i = try index(id)
             guard !state.profiles.contains(where: { $0.aliases.contains(name) }) else { throw ClientError.operationRefused }
             state.profiles[i].aliases = (state.profiles[i].aliases + [name]).sorted()
+            if desktop { state.profiles[i].desktopAliases.insert(name) }
+            // A command set up again is current, like the CLI reports after `alias add`.
+            state.profiles[i].issues.removeAll { $0.command == name }
+            if state.profiles[i].issues.isEmpty { state.profiles[i].needsAttention = false }
         case let .removeAlias(name):
             guard let i = state.profiles.firstIndex(where: { $0.aliases.contains(name) }) else { throw ClientError.staleSelection }
             state.profiles[i].aliases.removeAll { $0 == name }
+            state.profiles[i].desktopAliases.remove(name)
         case let .addServer(name, transport):
             guard MCPInput.problem(name: name, transport: transport) == nil else { throw ClientError.invalidInput }
             guard !state.servers.contains(where: { $0.id == name }) else { throw ClientError.refused(code: "conflict") }
@@ -718,6 +812,10 @@ extension LarpAction {
         case .bindProvider: words = "provider bind"
         case .installProvider: words = "provider install"
         case let .importItems(kind, _): words = kind == .skill ? "skills import" : "mcp import"
+        case .setUnverifiedLaunch: words = "settings unverified-launch"
+        case .shellSetup: words = "shell-setup"
+        case .enableLiveUsage: words = "settings usage"
+        case .setUsageMode: words = "settings usage"
         case .addAlias: words = "alias add"
         case .removeAlias: words = "alias remove"
         case .addServer: words = "mcp add"
@@ -734,3 +832,33 @@ extension LarpAction {
         return "cc " + words
     }
 }
+
+extension LarpAction {
+    /// Plain text after a change succeeds. Nothing here claims anything about sign-in.
+    public var doneText: String {
+        switch self {
+        case .addProfile: return "Profile created."
+        case .renameProfile: return "Profile renamed."
+        case .delete: return "Profile deleted."
+        case .forget: return "Profile removed from LarpCC. Its folder stays on disk."
+        case .recover: return "Finished deleting the profile."
+        case .migrate: return "Profile folders updated."
+        case .bindApp: return "Now using the chosen app."
+        case .bindProvider: return "Now using the chosen copy."
+        case .installProvider: return "The fresh copy is ready."
+        case .addAlias: return "Terminal command added."
+        case .removeAlias: return "Terminal command removed."
+        case .addServer: return "Server added."
+        case .removeServer: return "Server removed."
+        case .syncServers: return "Server files updated."
+        case .addSkill: return "Skill added."
+        case .removeSkill: return "Skill removed."
+        case .syncSkills: return "Skill links updated."
+        case let .setUnverifiedLaunch(on): return on ? "Sign-in and launching are unlocked." : "Sign-in and launching are locked again."
+        case .enableLiveUsage: return "Live usage is on."
+        case .adopt, .importItems, .shellSetup, .open: return "Done."
+        case .setSurface, .setServerForAll, .setSyncNewServers, .setCatalog, .setUsageMode: return "Saved."
+        }
+    }
+}
+
