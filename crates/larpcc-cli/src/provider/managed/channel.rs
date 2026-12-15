@@ -3,7 +3,6 @@
 use super::{InstallError, fetch};
 use crate::registry::Provider;
 use serde_json::Value;
-use std::path::Path;
 
 /// Claude Code's native-installer release base (`DOWNLOAD_BASE_URL` in claude.ai/install.sh).
 const CLAUDE_BASE: &str = "https://downloads.claude.ai/claude-code-releases";
@@ -121,7 +120,7 @@ fn json(bytes: &[u8]) -> Result<Value, InstallError> {
     serde_json::from_slice(bytes).map_err(|_| InstallError::BadMetadata)
 }
 
-fn hex32(value: &str) -> Option<[u8; 32]> {
+pub(super) fn hex32(value: &str) -> Option<[u8; 32]> {
     if value.len() != 64 {
         return None;
     }
@@ -136,7 +135,6 @@ fn hex32(value: &str) -> Option<[u8; 32]> {
 /// With `all` false only the stable pointer is read.
 pub(super) fn channels(
     provider: Provider,
-    tmp: &Path,
     all: bool,
 ) -> Result<Vec<(&'static str, String)>, InstallError> {
     let mut out = Vec::new();
@@ -147,7 +145,7 @@ pub(super) fn channels(
             } else {
                 &["stable"][..]
             } {
-                let bytes = fetch::metadata(&format!("{}/{channel}", claude_base()), tmp)?;
+                let bytes = fetch::metadata(&format!("{}/{channel}", claude_base()))?;
                 let version = String::from_utf8(bytes)
                     .map_err(|_| InstallError::BadMetadata)?
                     .trim()
@@ -159,10 +157,10 @@ pub(super) fn channels(
             }
         }
         Provider::Codex => {
-            let value = json(&fetch::metadata(
-                &format!("{}/repos/openai/codex/releases/latest", api()),
-                tmp,
-            )?)?;
+            let value = json(&fetch::metadata(&format!(
+                "{}/repos/openai/codex/releases/latest",
+                api()
+            ))?)?;
             let version = codex_version(&value)?;
             out.push(("stable", version));
         }
@@ -184,15 +182,13 @@ pub(super) fn release(
     provider: Provider,
     version: &str,
     platform: &str,
-    tmp: &Path,
 ) -> Result<Release, InstallError> {
     match provider {
         Provider::Claude => {
             let base = claude_base();
-            let manifest = json(&fetch::metadata(
-                &format!("{base}/{version}/manifest.json"),
-                tmp,
-            )?)?;
+            let manifest = json(&fetch::metadata(&format!(
+                "{base}/{version}/manifest.json"
+            ))?)?;
             if manifest["version"].as_str() != Some(version) {
                 return Err(InstallError::BadMetadata);
             }
@@ -218,10 +214,10 @@ pub(super) fn release(
         }
         Provider::Codex => {
             let tag = format!("rust-v{version}");
-            let value = json(&fetch::metadata(
-                &format!("{}/repos/openai/codex/releases/tags/{tag}", api()),
-                tmp,
-            )?)?;
+            let value = json(&fetch::metadata(&format!(
+                "{}/repos/openai/codex/releases/tags/{tag}",
+                api()
+            ))?)?;
             if value["tag_name"].as_str() != Some(tag.as_str()) {
                 return Err(InstallError::BadMetadata);
             }
@@ -237,11 +233,14 @@ pub(super) fn release(
             if asset["browser_download_url"].as_str() != Some(url.as_str()) {
                 return Err(InstallError::BadMetadata);
             }
-            let sha256 = asset["digest"]
-                .as_str()
-                .and_then(|d| d.strip_prefix("sha256:"))
-                .and_then(hex32)
-                .ok_or(InstallError::BadMetadata)?;
+            // Older releases predate GitHub's asset digests: nothing to verify against.
+            let sha256 = match asset["digest"].as_str() {
+                None => return Err(InstallError::NoDigest),
+                Some(d) => d
+                    .strip_prefix("sha256:")
+                    .and_then(hex32)
+                    .ok_or(InstallError::BadMetadata)?,
+            };
             Ok(Release {
                 version: version.into(),
                 url,

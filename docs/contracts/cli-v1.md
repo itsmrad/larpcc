@@ -470,14 +470,23 @@ Warnings are `not_qualified` (the version has no reviewed row) and
 `prerelease`. `changed` is false only when the copy was reused and the binding
 was unchanged.
 
-A different existing binding without `--replace` is `conflict` (exit 2). The
-verified copy is kept, so a later `--replace` binds it without downloading.
+A different existing binding without `--replace` is `conflict` (exit 2). It is
+returned before anything is downloaded. A release without a published digest
+is `unsupported` (exit 1), and so is an archive with no regular executable
+under the expected member name. A run cancelled by SIGINT, SIGTERM or SIGHUP
+before the bind prints no envelope: it cleans up and exits by the signal, and
+the binding is unchanged. A signal ignored by the parent (`nohup`) stays
+ignored. Once the bind starts it completes, and the run reports as usual.
 
 With `--progress`, stderr carries NDJSON events:
 
 - `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
 - `{"event":"download","received":"<n>","total":"<n>"|null}`
 
+The stream is bounded. A phase event is sent once per phase change. While a
+download runs, a download event is sent at most once per second, and only when
+`received` changed. One final download event follows a successful transfer. A
+failed or cancelled transfer sends no final event.
 Stdout stays exactly one envelope.
 
 **`provider install PROVIDER --list-versions [--yes] --json`** returns
@@ -491,7 +500,9 @@ Stdout stays exactly one envelope.
   `installed`. `path` is null unless the version is installed.
 
 Without `--yes`, nothing is contacted. The rows then come only from
-qualification data and installed copies.
+qualification data and installed copies. Listing writes nothing and takes no
+install lock, so it never returns `busy`. Installed copies are matched by size
+and modification time against their receipt.
 
 **`provider uninstall PROVIDER (--version V | --all) --yes --json`** returns
 `provider.uninstall`. The data is the mutation receipt plus `removed`
@@ -511,7 +522,10 @@ New error codes:
 
 These existing codes also apply: `usage` (an invalid version),
 `not_found` (a version or platform the vendor has not published),
-`too_large`, `busy` (another install of that provider is running) and `io`.
+`too_large`, `busy` (another install of that provider is running), `io`, and
+`unsupported`. For install, `unsupported` covers a release without a published
+digest, a release with no usable executable (for example a link member in the
+archive) and a missing system tool (`curl` or `tar`).
 For all three commands, `revision` is the registry revision that was observed,
 or null before a registry exists.
 

@@ -29,6 +29,11 @@ pub use model::{
 };
 use std::path::{Path, PathBuf};
 
+/// Holds the exclusive registry lock for its lifetime.
+pub(crate) struct RegistryGuard(
+    #[allow(dead_code, reason = "held for its lifetime")] store::RegistryLock,
+);
+
 fn open_remote_metadata(path: &Path) -> Result<Option<crate::platform::CheckedObject>, Error> {
     use crate::platform::{self, AcquisitionError, ObjectKind};
 
@@ -124,6 +129,24 @@ impl Registry {
             .iter()
             .find(|b| b.provider == provider)
             .map(|b| b.executable.clone()))
+    }
+    /// One provider's binding read under the exclusive registry lock, which the caller
+    /// keeps (`RegistryGuard`) so no bind can change it until the guard drops.
+    pub(crate) fn binding_locked(
+        &self,
+        provider: Provider,
+    ) -> Result<(Option<PathBuf>, RegistryGuard), Error> {
+        let _ancestors = crate::platform::anchor(self.root())?.ancestors;
+        let lock = store::lock(self.root(), std::time::Duration::from_secs(10))?;
+        let data = store::load(self.root())?;
+        store::precondition(&data, self.expected)?;
+        self.observed.set(Some(data.revision));
+        let path = data
+            .bindings
+            .iter()
+            .find(|b| b.provider == provider)
+            .map(|b| b.executable.clone());
+        Ok((path, RegistryGuard(lock)))
     }
     /// Creates the data root (as the first registry lock does) before managed installs write into it.
     pub(crate) fn prepare_root(&self) -> Result<(), Error> {

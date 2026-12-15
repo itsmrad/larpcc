@@ -1,5 +1,5 @@
 mod address;
-mod cancel;
+pub(crate) mod cancel;
 mod catalog_cli;
 mod host_cli;
 pub(crate) mod mcp_frame;
