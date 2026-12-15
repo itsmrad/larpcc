@@ -70,7 +70,7 @@ impl Registry {
         profiles.sort_by(|a, b| a.name.cmp(&b.name));
         if command == "profile.list" {
             return Ok(
-                json!({"profiles":profiles.into_iter().map(|p| self.profile_json(p,&data)).collect::<Result<Vec<_>,_>>()?}),
+                json!({"profiles":profiles.into_iter().map(|p| self.profile_json(p,&data)).collect::<Result<Vec<_>,_>>()?,"unverified_launch":data.unverified_launch}),
             );
         }
         if command == "profile.show" {

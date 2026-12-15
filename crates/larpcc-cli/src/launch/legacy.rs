@@ -273,7 +273,7 @@ mod replacement_tests {
             .bind(Provider::Claude, alias.clone(), false)
             .unwrap();
         let first = registry
-            .admission_snapshot(&"work".parse().unwrap(), |_| true)
+            .admission_snapshot(&"work".parse().unwrap(), |_, _| true)
             .map(|s| s.target)
             .unwrap();
         let original = plan(&first, vec!["prompt".into()], &[]).unwrap();
@@ -282,7 +282,7 @@ mod replacement_tests {
         assert_eq!(original.executable, a);
         assert!(validate_identity(&original, &root).is_ok());
         let updated = registry
-            .admission_snapshot(&"work".parse().unwrap(), |_| true)
+            .admission_snapshot(&"work".parse().unwrap(), |_, _| true)
             .map(|s| s.target)
             .unwrap();
         assert_eq!(updated.resolved_executable, b);

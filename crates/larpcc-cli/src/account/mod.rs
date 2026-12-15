@@ -20,20 +20,35 @@ pub(crate) struct StatusRow {
 // No native status build has passed qualification.
 pub(crate) const ROWS: &[StatusRow] = &[];
 const DEADLINE: Duration = Duration::from_secs(10);
+// Stage 29: the unverified status plan reads only the official command's exit code.
+// Its artifact is never matched; admission supplies the unverified command vector.
+static UNVERIFIED_STATUS: StatusRow = StatusRow {
+    artifact: ArtifactRow {
+        provider: crate::registry::Provider::Codex,
+        release: "unverified",
+        sha256: [0; 32],
+        install_kind: "unverified",
+        os: "",
+        arch: "",
+        operation: Operation::Status,
+        interface: "unverified",
+        backend: "unverified",
+        policy_revision: 0,
+        argv: &[],
+        run_arg_vectors: &[],
+        denied_env: &[],
+        paths: &[],
+        evidence: "docs/stages/29-unverified-launch.md",
+    },
+    parser: parser::exit_code,
+    deadline: DEADLINE,
+};
 
 enum Account {
-    #[cfg_attr(
-        not(feature = "synthetic-launch"),
-        allow(dead_code, reason = "no qualified row yet")
-    )]
     SignedIn {
         email: Option<String>,
         plan: Option<String>,
     },
-    #[cfg_attr(
-        not(feature = "synthetic-launch"),
-        allow(dead_code, reason = "no qualified row yet")
-    )]
     SignedOut,
     Unknown,
     NotQualified,
@@ -78,6 +93,7 @@ pub(crate) struct Summary {
     metadata: Value,
     display_name: Option<String>,
     account: Account,
+    unverified: bool,
     version: Option<&'static str>,
     usage: Option<Value>,
     read_clock: i64,
@@ -86,10 +102,12 @@ pub(crate) struct Summary {
 impl Summary {
     pub(crate) fn json(self) -> Value {
         let mut metadata = self.metadata;
+        let mut account = self.account.json();
+        account["unverified"] = json!(self.unverified);
         json!({
             "profile": metadata["profile"].take(),
             "provider_version": self.version,
-            "account": self.account.json(),
+            "account": account,
             "usage": self.usage,
             "diagnostics": metadata["diagnostics"].take(),
         })
@@ -149,6 +167,7 @@ fn prepare<'a>(
     if !artifacts
         .iter()
         .any(|row| row.operation == Operation::Status)
+        && !registry.unverified_launch().unwrap_or(false)
     {
         return complete(Account::NotQualified);
     }
@@ -177,6 +196,9 @@ fn prepare<'a>(
             }
             Err(error) => return Err(error),
         };
+    if admitted.unverified {
+        return Ok(Prepared::Observe(Box::new(admitted), &UNVERIFIED_STATUS));
+    }
     let mut matching = rows.iter().filter(|row| {
         row.artifact.operation == admitted.row.operation
             && row.artifact.provider == admitted.row.provider
@@ -228,6 +250,7 @@ fn finish(
                 metadata,
                 display_name,
                 account,
+                unverified: false,
                 version: None,
                 usage,
                 read_clock,
@@ -243,12 +266,16 @@ fn finish(
         admission::revalidate_guard(&admitted.root, id, &guard).map_err(|_| Error::Conflict)?;
         admission::revalidate(&admitted).map_err(|_| Error::Conflict)
     };
+    let unverified = admitted.unverified;
     if !json {
         eprintln!("{}", admission::ROUTING_NOTICE);
+        if unverified {
+            eprintln!("{}", admission::UNVERIFIED_NOTICE);
+        }
         eprintln!("{}", admission::AUTH_NOTICE);
     }
     let captured = capture::run(&admitted.plan, DEADLINE.min(row.deadline), revalidate);
-    let version = Some(admitted.row.release);
+    let version = (!unverified).then_some(admitted.row.release);
     let account = match captured {
         Ok(capture::Captured::Cancelled(signal)) => {
             drop(guard);
@@ -271,6 +298,7 @@ fn finish(
         metadata,
         display_name,
         account,
+        unverified,
         version,
         usage,
         read_clock,

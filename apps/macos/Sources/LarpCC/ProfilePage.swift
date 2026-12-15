@@ -302,8 +302,16 @@ struct ProfilePage: View {
         return nil
     }
 
+    /// larp still keeps Claude.app closed (`qualification_pending`) while its per-profile data
+    /// folder is being checked; ChatGPT.app opens under the opt-in.
+    private var desktopClosedReason: String? {
+        guard !store.isFixture, profile.provider == .claude else { return nil }
+        return "Opening Claude.app per profile isn't available yet: LarpCC is still checking that it keeps each profile's sign-in separate."
+    }
+
     private var desktopLaunchReason: String? {
         if store.isFixture { return "Launching is unavailable in sample mode." }
+        if let desktopClosedReason { return desktopClosedReason }
         if profile.recoverable { return "Finish the interrupted delete first." }
         if profile.desktopBinding?.state != .ok { return "Choose \(profile.provider.desktopApp) under Desktop app first." }
         if store.busy { return "Wait for the current operation to finish." }
@@ -316,6 +324,7 @@ struct ProfilePage: View {
     }
 
     private var bindingDetail: String {
+        if let desktopClosedReason { return desktopClosedReason }
         switch profile.desktopBinding?.state {
         case .ok:
             return "App: " + [profile.desktopBinding?.displayPath, profile.desktopBinding.map(\.versionTitle)]

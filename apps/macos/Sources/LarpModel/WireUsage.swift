@@ -11,7 +11,7 @@ struct WireUsage: Decodable {
         guard requested_mode == .local else { throw ClientError.invalidResponse }
         var reports: [String: UsageReport] = [:]
         for row in profiles {
-            guard row.mode == .local, row.source != .liveEndpoint, row.unverified == nil,
+            guard row.mode == .local, row.source != .liveEndpoint, row.unverified != true,
                   reports.updateValue(row.report, forKey: row.profile_id) == nil else {
                 throw ClientError.invalidResponse
             }

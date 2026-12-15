@@ -185,3 +185,18 @@ LarpCC's first network download (D63).
 | Linking to a source | Skills are copied into the managed store under the stage 06 transaction; the store never links to a source. A later source change appears as `changed` and is refused rather than overwritten. |
 | Wrong home | Homes resolve as in stage 24: an adopted record is used only while its device and inode match, otherwise `drifted`. The stage 24 refusals (`data_root_overlap`, `home_dir`, `shared_home`, `not_owned`, `relative_env`) apply, and `~/.agents/skills` is refused when it overlaps the data root. |
 | Partial or stale import | `--expected-revision` is checked before the scan. Every selected ID is validated before the first write, and each item then commits in its own journaled transaction that expects the previous item's revision. A concurrent writer stops the import with `conflict`. Items already committed stay imported and are shown as `imported` on the next scan. |
+
+## Unverified launch (stage 29)
+
+These controls apply to [Stage 29](../stages/29-unverified-launch.md). The
+user chose (D66, D66b, D67, D68) to run, sign in and read LIVE usage before
+isolation is verified.
+
+| Threat | Required control and discriminating acceptance |
+|---|---|
+| A launch the user did not opt into | The opt-in is one registry field, off by default, and turning it on needs `--yes`. Off gives `QualificationPending` exactly as before, including for unknown profiles and missing roots, with no root creation. Tests cover it off, on and on-then-off. |
+| An unverified plan mistaken for qualification | The JSON results carry `unverified: true`, and the human notice is printed before each child. A reviewed row still wins and still needs its digest. An unreviewed version under a provider that has rows stays `ArtifactInvalid`. |
+| Profile cross-talk (one profile signs another out) | This is accepted as unverified by the user. Only `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set. The inherited variable still refuses, and every home-safety, binding, digest, guard, confirmation and revalidation check stays. The app tells the user that signing in again is the remedy. |
+| Account data or tokens leaking through status | Only the exit code is read. Captured output is bounded and dropped unread, and email, plan and version stay null. LarpCC opens no credential file and reads no keychain. |
+| Forwarded arguments abused or logged | Arguments go to the official CLI unchanged, without a shell or logging, and the user typed them. JSON native IO stays refused. |
+| An rc edit that damages the user's shell | It needs explicit `--apply --yes` (the app asks once). A private exclusive backup is made first. The block is marked, idempotent and appended only. A different block is never rewritten. LarpCC refuses rc files that are unowned, group/world-writable, multi-link or oversized, symlinks into writable directories, dangling links, roots that cannot be quoted, and files that change mid-update. |

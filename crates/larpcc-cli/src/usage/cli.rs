@@ -39,6 +39,14 @@ pub(crate) enum SettingsCommand {
         #[command(subcommand)]
         command: Option<UsageSetting>,
     },
+    /// Allow run, sign-in and the desktop app before LarpCC has verified isolation
+    /// for this provider version. Read it back with `profile list --json`.
+    UnverifiedLaunch {
+        state: Switch,
+        /// Acknowledge that isolation for this version is not verified yet
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -151,7 +159,10 @@ impl SettingsCommand {
         }
     }
     pub(crate) fn discriminator(&self) -> &'static str {
-        let Self::Usage { command } = self;
+        let command = match self {
+            Self::Usage { command } => command,
+            Self::UnverifiedLaunch { .. } => return "settings.unverified-launch",
+        };
         match command {
             None => "settings.usage",
             Some(UsageSetting::Live { .. }) => "settings.usage.live",
@@ -162,7 +173,21 @@ impl SettingsCommand {
     }
 
     pub(crate) fn execute(self, registry: &Registry, remote: bool) -> Result<Value, Error> {
-        let Self::Usage { command } = self;
+        let command = match self {
+            Self::Usage { command } => command,
+            Self::UnverifiedLaunch { .. } if remote => return Err(Error::UsageRemoteUnsupported),
+            Self::UnverifiedLaunch { state, yes } => {
+                let on = matches!(state, Switch::On);
+                if on && !yes {
+                    return Err(Error::UnverifiedConfirmation);
+                }
+                let changed = registry.set_unverified_launch(on)?;
+                return Ok(serde_json::json!({
+                    "changed": changed, "profile_id": null, "name": null, "warnings": [],
+                    "unverified_launch": on,
+                }));
+            }
+        };
         let Some(command) = command else {
             return registry.usage_settings();
         };
@@ -274,6 +299,18 @@ pub(crate) fn human(command: &str, data: &Value) -> String {
                 }
                 let _ = writeln!(text);
             }
+        }
+    } else if command == "settings.unverified-launch" {
+        let on = data["unverified_launch"] == true;
+        text.push_str(match (on, data["changed"] == true) {
+            (true, true) => "Unverified launch is on.\n",
+            (true, false) => "Unverified launch is already on.\n",
+            (false, true) => "Unverified launch is off.\n",
+            (false, false) => "Unverified launch is already off.\n",
+        });
+        if on {
+            text.push_str(crate::launch::admission::UNVERIFIED_NOTICE);
+            text.push('\n');
         }
     } else if data["changed"] == true {
         text.push_str("Usage settings saved.\n");

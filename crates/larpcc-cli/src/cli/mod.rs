@@ -4,6 +4,7 @@ mod extras;
 mod json;
 mod remote;
 mod render;
+mod shell_setup;
 use crate::account::{self, StatusRow};
 use crate::registry::usage::data::{cli as usage_cli, clock as usage_clock};
 #[allow(unused_imports, reason = "the synthetic driver has its own entrypoint")]
@@ -85,7 +86,7 @@ enum CcAction {
     },
     /// Read LOCAL usage for one or all active profiles
     Usage(usage_cli::ReadUsage),
-    /// Read or change usage settings
+    /// Read or change usage and unverified-launch settings
     Settings {
         #[command(subcommand)]
         command: usage_cli::SettingsCommand,
@@ -117,7 +118,7 @@ enum CcAction {
         #[command(subcommand)]
         command: ProviderAction,
     },
-    #[command(about = "Launch a profile (qualification pending; disabled in this build)", after_help = admission::ROUTING_NOTICE)]
+    #[command(about = "Launch a profile (needs a qualification row or unverified launch)", after_help = admission::ROUTING_NOTICE)]
     Run {
         name: ProfileName,
         #[arg(last = true)]
@@ -151,11 +152,25 @@ enum CcAction {
         #[command(subcommand)]
         command: ProfileAction,
     },
-    /// Manage root-bound alias commands (no PATH or shell edits)
+    /// Manage root-bound alias commands (see shell-setup for PATH)
     #[command(arg_required_else_help = true, disable_help_subcommand = true)]
     Alias {
         #[command(subcommand)]
         command: AliasCommand,
+    },
+    /// Add the alias commands folder to zsh's PATH
+    ShellSetup {
+        #[arg(value_parser = ["zsh"])]
+        shell: String,
+        /// Print the exact block without changing any file
+        #[arg(long, required_unless_present = "apply", conflicts_with = "apply")]
+        print: bool,
+        /// Back up the rc file, then append the marked block once
+        #[arg(long)]
+        apply: bool,
+        /// Confirm the rc file change
+        #[arg(long)]
+        yes: bool,
     },
     /// Report local metadata; --detect-versions runs a reviewed version-only probe
     Doctor {
@@ -569,6 +584,9 @@ fn import_output(
 fn windows_usage_command(command: &CcAction) -> Option<&'static str> {
     match command {
         CcAction::Usage(_) => Some("usage"),
+        CcAction::Settings {
+            command: usage_cli::SettingsCommand::UnverifiedLaunch { .. },
+        } => None,
         CcAction::Settings { command } => Some(command.discriminator()),
         CcAction::Profile {
             command: ProfileAction::PlanLabel(_),
@@ -763,6 +781,9 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
             cli.json,
             rows,
         );
+    }
+    if let CcAction::ShellSetup { apply, yes, .. } = &command {
+        return shell_setup_output(cli.json, *apply, *yes);
     }
     if cli.expected_profile_id.is_some() || cli.expected_host_revision.is_some() {
         return json_or_usage(
@@ -1053,6 +1074,7 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
         }
         CcAction::Profile { command } => command,
         CcAction::Host { .. } => unreachable!("host commands are dispatched by the router"),
+        CcAction::ShellSetup { .. } => unreachable!("shell setup is dispatched before JSON"),
     };
     if matches!(
         command,
@@ -1098,6 +1120,38 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
         ),
+        Err(error) => operational_error(error),
+    }
+}
+
+fn shell_setup_output(json: bool, apply: bool, yes: bool) -> ExitCode {
+    const COMMAND: &str = "shell-setup";
+    if cfg!(windows) {
+        return json_or_usage(json, COMMAND, "unsupported", shell_setup::UNSUPPORTED);
+    }
+    if apply && !yes {
+        return json_or_usage(json, COMMAND, "usage", "This operation requires --yes.");
+    }
+    let result = Registry::locate().and_then(|registry| {
+        let block = shell_setup::block(registry.root())?;
+        let rc = shell_setup::rc_path()?;
+        if !apply {
+            return Ok(shell_setup::data(&rc, &block, "printed", None));
+        }
+        #[cfg(unix)]
+        let (outcome, backup) = shell_setup::apply(&rc, &block)?;
+        #[cfg(not(unix))]
+        let (outcome, backup): (&str, Option<std::path::PathBuf>) = ("unchanged", None);
+        Ok(shell_setup::data(&rc, &block, outcome, backup.as_deref()))
+    });
+    match result {
+        Ok(data) if json => json_success(COMMAND, None, data),
+        Ok(data) => write_output(
+            shell_setup::human(&data).as_bytes(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        ),
+        Err(error) if json => json::failure(COMMAND, error),
         Err(error) => operational_error(error),
     }
 }
@@ -1344,6 +1398,7 @@ pub(super) fn operational_error(error: Error) -> ExitCode {
             | Error::UsageInterval
             | Error::UsageRemoteUnsupported
             | Error::UsageConfirmation
+            | Error::UnverifiedConfirmation
     ) {
         ExitCode::from(2)
     } else {

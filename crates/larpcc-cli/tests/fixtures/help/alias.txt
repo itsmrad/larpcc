@@ -1,4 +1,4 @@
-Manage root-bound alias commands (no PATH or shell edits)
+Manage root-bound alias commands (see shell-setup for PATH)
 
 Usage: larp cc alias [OPTIONS] <COMMAND>
 
