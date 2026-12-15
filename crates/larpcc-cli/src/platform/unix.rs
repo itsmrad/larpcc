@@ -36,6 +36,10 @@ fn acl(path: &Path) -> Result<(), Error> {
     let _ = path;
     Ok(())
 }
+/// Whether the access-control check refuses `path` (always false off macOS).
+pub(crate) fn acl_refused(path: &Path) -> bool {
+    acl(path).is_err()
+}
 fn acl_file(file: &File, path: &Path) -> Result<(), Error> {
     #[cfg(target_os = "macos")]
     super::macos::check_file(file, path)?;

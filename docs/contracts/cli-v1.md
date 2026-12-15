@@ -352,8 +352,8 @@ revision after the last item commits.
 - Source `state` is `ok`, `absent` or `refused`. `reason` is null unless
   refused: `relative_env`, `data_root_overlap`, `home_dir`, `shared_home`,
   `not_owned`, `drifted`, `unsafe_path`, `writable_by_others` (the file, or a
-  folder on the path, is group- or world-writable; the fix is `chmod go-w`),
-  `too_many`, `too_large` or `invalid`.
+  folder on the path, is group- or world-writable; the fix is
+  `chmod -R go-w <path>`), `too_many`, `too_large` or `invalid`.
   `path` is display data (the directory or file that is, or would be, read).
 - `SkillItem` is `{id,source,name,state,reason,sha256,files,bytes}`.
 - `McpItem` is `{id,source,name,transport,state,reason,needs_setup,env_refs,header_refs,setup}`.
@@ -368,8 +368,15 @@ revision after the last item commits.
   order (opaque `~` IDs sort last).
 - Item `state` is `new`, `imported`, `changed` or `unsupported`. `reason` is
   null unless `unsupported`. Skill reasons: `name`, `collision`, `symlink`,
-  `not_directory`, `missing_skill_md`, `unsafe_path`, `too_large`,
-  `unreadable`. MCP reasons: `name`, `collision`, `transport`, `command_path`,
+  `not_directory`, `missing_skill_md`, `writable_by_others`, `not_owned`,
+  `acl`, `unsafe_path`, `too_large`, `unreadable`. When the package reader
+  refuses a skill, the reason names the cause found in the skill folder, in
+  this order: `symlink` (the entry or something in it is a symbolic link),
+  `not_owned` (something belongs to another user), `writable_by_others`
+  (a folder or file is group- or world-writable; the fix is
+  `chmod -R go-w <path>`), `acl` (macOS: an access control list that cannot be
+  checked; the fix is `chmod -R -N <path>`); `unsafe_path` when none applies
+  (for example a dot entry or a hardlink). MCP reasons: `name`, `collision`, `transport`, `command_path`,
   `args`, `url`, `literal_header`, `bearer_token`, `option`, `env_name`,
   `secret_literal`, `too_many_refs`, `invalid`. `sha256`, `files` and `bytes`
   are null for unsupported skills.

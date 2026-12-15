@@ -36,7 +36,7 @@ has the recorded identity makes that provider's sources `refused`/`drifted`.
 | `claude` (skills) | `<claude home>/skills/<name>/` | [Claude Code skills](https://code.claude.com/docs/en/skills): personal skills at `~/.claude/skills/<name>/SKILL.md`; [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) relocates the config directory. |
 | `codex` (skills) | `<codex home>/skills/<name>/` | [Codex skills](https://learn.chatgpt.com/docs/build-skills); `$CODEX_HOME/skills` is the deprecated user location Codex still loads ([host_roots.rs](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)). |
 | `agents` (skills) | `$HOME/.agents/skills/<name>/` | Codex user skills (`$HOME/.agents/skills`, same references), and the canonical global directory of the skills.sh installer ([skills.sh](https://skills.sh)). Its Claude Code global directory is `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`, already the `claude` source. Its Codex global directory is `~/.agents/skills`. |
-| `claude` (MCP) | top-level `mcpServers` of `.claude.json`: `$HOME/.claude.json` when the home is `$HOME/.claude`, else `<home>/.claude.json` (a `CLAUDE_CONFIG_DIR` home) | [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp): user scope lives in `~/.claude.json`; [`.claude/` directory](https://code.claude.com/docs/en/claude-directory): `CLAUDE_CONFIG_DIR` moves `.claude.json`. Per-project (`projects.*.mcpServers`, local scope) entries are never read. |
+| `claude` (MCP) | top-level `mcpServers` of `.claude.json`: `<home>/.claude.json` when `CLAUDE_CONFIG_DIR` is set, else `$HOME/.claude.json` | [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp): user scope lives in `~/.claude.json`; [`.claude/` directory](https://code.claude.com/docs/en/claude-directory): `CLAUDE_CONFIG_DIR` moves `.claude.json`. Per-project (`projects.*.mcpServers`, local scope) entries are never read. |
 | `codex` (MCP) | `[mcp_servers.<name>]` of `<codex home>/config.toml` | [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), `RawMcpServerConfig` in [mcp_types.rs](https://github.com/openai/codex/blob/main/codex-rs/config/src/mcp_types.rs). |
 | `project-<12 hex>` (MCP) | top-level `mcpServers` of `<DIR>/.mcp.json` for each `--project DIR` | Claude Code project scope, same reference. The ID is the first 12 hex digits of SHA-256 over the absolute `DIR` as given. |
 
@@ -60,7 +60,13 @@ with `too_many`.
   parsing; it is not stored, logged or printed. Parse failures report only
   `invalid`. A config file that is group- or world-writable is refused as
   `writable_by_others`, and so is a skills folder with such a folder on its
-  path; the fix is `chmod go-w <path>` (Linux's default umask 002 causes it).
+  path; the fix is `chmod -R go-w <path>` (Linux's default umask 002 causes it).
+- When the package reader refuses one skill, its item names the cause found in
+  the skill folder (metadata only, no-follow, dot and credential names
+  untouched): `symlink`, then `not_owned`, then `writable_by_others` (fix:
+  `chmod -R go-w <path>`), then `acl` on macOS (fix: `chmod -R -N <path>`), and
+  `unsafe_path` only when none applies. Human output prints the fix under the
+  item.
 - Skills are read through the `skills add` package reader: no-follow,
   regular files only, no symlinks or hardlinks, no dot or credential names,
   1,000 files / 16 MiB / 16 levels, portable names; one scan holds at most 256 MiB of

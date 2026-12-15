@@ -610,7 +610,7 @@ fn stage26_duplicates_limits_permissions_and_urls() {
         f.command_for(&f.install_larp(), &["cc", "mcp", "import", "--scan"]),
         0,
     );
-    assert!(common::stdout(&human).contains(&format!("chmod go-w {}", config.display())));
+    assert!(common::stdout(&human).contains(&format!("chmod -R go-w {}", config.display())));
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
 
     // A wrong URL path is `url`; `/w/app/` and `/w/app` are one project.
@@ -652,4 +652,78 @@ fn stage26_duplicates_limits_permissions_and_urls() {
         2,
     );
     assert_eq!(twice["error"]["code"], "usage");
+}
+
+#[test]
+fn stage26_skill_items_name_the_permission_problem() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = prepared();
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // A umask 002 copy: group-writable folders and files inside the package.
+    let loose = agents(&f).join("loose");
+    skill(&loose, "loose\n");
+    mkdirs(&loose.join("docs"));
+    create_file(&loose.join("docs/guide.md"), b"guide\n");
+    for (path, m) in [
+        (loose.clone(), 0o775),
+        (loose.join("docs"), 0o775),
+        (loose.join("SKILL.md"), 0o664),
+        (loose.join("docs/guide.md"), 0o664),
+    ] {
+        mode(&path, m);
+    }
+    // Only a file deep inside is group-writable.
+    let deep = agents(&f).join("deep");
+    skill(&deep, "deep\n");
+    mkdirs(&deep.join("a/b"));
+    create_file(&deep.join("a/b/c.md"), b"c\n");
+    mode(&deep.join("a/b/c.md"), 0o664);
+    // A symlink inside the package, next to a group-writable file: the link wins.
+    let linked = agents(&f).join("linked");
+    skill(&linked, "linked\n");
+    std::os::unix::fs::symlink(f.temp.path().join("elsewhere"), linked.join("ref")).unwrap();
+    mode(&linked.join("SKILL.md"), 0o664);
+    // A dot entry is refused by the package reader without a fixable cause.
+    let dotted = agents(&f).join("dotted");
+    skill(&dotted, "dotted\n");
+    create_file(&dotted.join(".hidden"), b"x\n");
+
+    let scan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(scan["data"]["sources"][2]["state"], "ok");
+    for (id, reason) in [
+        ("agents:loose", "writable_by_others"),
+        ("agents:deep", "writable_by_others"),
+        ("agents:linked", "symlink"),
+        ("agents:dotted", "unsafe_path"),
+    ] {
+        assert_eq!(by_id(&scan, id)["state"], "unsupported", "{id}");
+        assert_eq!(by_id(&scan, id)["reason"], reason, "{id}");
+    }
+    let human = common::stdout(&common::exec(
+        f.command_for(&f.install_larp(), &["cc", "skills", "import", "--scan"]),
+        0,
+    ))
+    .to_owned();
+    assert!(
+        human.contains(&format!("chmod -R go-w {}", loose.display())),
+        "{human}"
+    );
+    assert!(
+        human.contains(&format!("chmod -R go-w {}", deep.display())),
+        "{human}"
+    );
+    assert!(human.contains("is a symbolic link"), "{human}");
+
+    // After the suggested fix the skill is importable.
+    let fixed = std::process::Command::new("chmod")
+        .args(["-R", "go-w"])
+        .arg(&loose)
+        .status()
+        .unwrap();
+    assert!(fixed.success());
+    let rescan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(by_id(&rescan, "agents:loose")["state"], "new");
+    assert_eq!(by_id(&rescan, "agents:loose")["reason"], Value::Null);
 }

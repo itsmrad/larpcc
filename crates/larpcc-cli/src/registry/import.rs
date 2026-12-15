@@ -117,6 +117,23 @@ pub(crate) fn run(registry: &Registry, request: &Request) -> Result<Value, Error
     }
 }
 
+/// The fix shown under a refused source or skill, for reasons the user can fix.
+fn reason_hint(reason: &str, path: &str) -> Option<String> {
+    Some(match reason {
+        "writable_by_others" => format!(
+            "Other users can write to it. Fix the permissions, then scan again: chmod -R go-w {path} (and any group-writable parent folder)"
+        ),
+        "not_owned" => format!(
+            "It, or something in it, belongs to another user. Make it yours, then scan again: sudo chown -R \"$(id -un)\" {path}"
+        ),
+        "symlink" => "It, or something in it, is a symbolic link, which Larp CC never follows. If it points into another folder listed here, import it from there.".to_owned(),
+        "acl" => format!(
+            "It, or something in it, has an access control list Larp CC cannot check. Remove it, then scan again: chmod -R -N {path}"
+        ),
+        _ => return None,
+    })
+}
+
 /// Human rendering of the same metadata as JSON.
 pub(crate) fn human(data: &Value) -> String {
     use std::fmt::Write;
@@ -136,13 +153,20 @@ pub(crate) fn human(data: &Value) -> String {
                 state
             );
             if s["reason"] == "writable_by_others" {
-                let _ = writeln!(
-                    out,
-                    "  Other users can write to it. Fix the permissions, then scan again: chmod go-w {} (and any group-writable parent folder)",
-                    text(&s["path"])
-                );
+                let hint = reason_hint("writable_by_others", &text(&s["path"]));
+                let _ = writeln!(out, "  {}", hint.unwrap_or_default());
             }
         }
+        let path_of = |source: &Value, name: &Value| {
+            let base = sources
+                .iter()
+                .find(|s| s["id"] == *source)
+                .map_or_else(|| "-".to_owned(), |s| text(&s["path"]));
+            match name.as_str() {
+                Some(name) => format!("{base}/{name}"),
+                None => base,
+            }
+        };
         let items = data["items"].as_array().cloned().unwrap_or_default();
         if items.is_empty() {
             out.push_str("Nothing found to import.\n");
@@ -157,6 +181,12 @@ pub(crate) fn human(data: &Value) -> String {
                 let _ = write!(line, "  needs setup: {}", names.join(", "));
             }
             let _ = writeln!(out, "{line}");
+            if i.get("files").is_some() {
+                let path = path_of(&i["source"], &i["name"]);
+                if let Some(hint) = i["reason"].as_str().and_then(|r| reason_hint(r, &path)) {
+                    let _ = writeln!(out, "  {hint}");
+                }
+            }
         }
     } else {
         for (key, label) in [("imported", "Imported"), ("unchanged", "Already imported")] {
@@ -333,11 +363,60 @@ mod unix {
         }
     }
 
-    fn package_reason(error: pkg::Error) -> &'static str {
+    fn package_reason(error: pkg::Error, dir: &Path) -> &'static str {
         match error {
             pkg::Error::TooLarge | pkg::Error::FileLimit => "too_large",
             pkg::Error::Io | pkg::Error::Drift => "unreadable",
-            pkg::Error::Unsafe | pkg::Error::Collision => "unsafe_path",
+            pkg::Error::Unsafe => package_cause(dir),
+            pkg::Error::Collision => "unsafe_path",
+        }
+    }
+
+    /// Names why the package reader refused `dir`, so the user can fix it:
+    /// `symlink`, then `not_owned`, then `writable_by_others`, then `acl`;
+    /// `unsafe_path` when none applies. Metadata only and no-follow; dot and
+    /// credential-shaped entries are not touched.
+    fn package_cause(dir: &Path) -> &'static str {
+        // SAFETY: geteuid takes no arguments and has no memory safety preconditions.
+        let me = unsafe { libc::geteuid() };
+        let mut paths = Vec::new();
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        let mut cause = None;
+        while let Some((path, depth)) = stack.pop() {
+            if paths.len() > 2 * pkg::MAX_FILES {
+                break;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let found = if meta.file_type().is_symlink() {
+                Some(0)
+            } else if meta.uid() != 0 && meta.uid() != me {
+                Some(1)
+            } else if meta.mode() & 0o022 != 0 {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(found) = found {
+                cause = Some(cause.map_or(found, |c: u8| c.min(found)));
+            }
+            if meta.is_dir() && !meta.file_type().is_symlink() && depth < pkg::MAX_DEPTH {
+                for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if !name.starts_with('.') && !credential_name(&name) {
+                        stack.push((entry.path(), depth + 1));
+                    }
+                }
+            }
+            paths.push(path);
+        }
+        match cause {
+            Some(0) => "symlink",
+            Some(1) => "not_owned",
+            Some(_) => "writable_by_others",
+            None if paths.iter().any(|p| crate::platform::acl_refused(p)) => "acl",
+            None => "unsafe_path",
         }
     }
 
@@ -442,7 +521,7 @@ mod unix {
                             *budget = budget.saturating_sub(package.stats().1);
                             (None, Payload::Skill(package))
                         }
-                        Err(error) => (Some(package_reason(error)), Payload::None),
+                        Err(error) => (Some(package_reason(error, &path)), Payload::None),
                     }
                 }
             };
@@ -783,19 +862,23 @@ mod unix {
         (class, draft)
     }
 
-    /// The stage 07 URL shape: https, a plain authority, path exactly `/mcp` or
-    /// `/sse`. A mismatch is `url`; secret screening still runs afterwards.
+    /// The stage 07 URL shape: https, an authority, and path exactly `/mcp` or
+    /// `/sse` once any query or fragment is removed. A mismatch is `url`.
+    /// URLs that carry `@` or `%` pass here, so the stage 07 check reports
+    /// them, and any query or fragment, as `secret_literal`.
     fn url_shape(url: &str) -> bool {
         let Some(rest) = url.strip_prefix("https://") else {
             return false;
         };
+        if rest.contains(['@', '%']) {
+            return true;
+        }
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
         let Some(slash) = rest.find('/') else {
             return false;
         };
         let (authority, path) = rest.split_at(slash);
-        !authority.is_empty()
-            && !authority.contains(['@', '?', '#', '%'])
-            && (path == "/mcp" || path == "/sse")
+        !authority.is_empty() && (path == "/mcp" || path == "/sse")
     }
 
     /// Validates a draft with the stage 07 rules.
@@ -1265,11 +1348,81 @@ mod unix {
                 .unwrap();
         }
         fn fake_env(base: &Path) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+            claude_env(base, Some(base.join("claude")))
+        }
+        fn claude_env(
+            base: &Path,
+            claude: Option<PathBuf>,
+        ) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
             move |key| match key {
                 "HOME" => Some(base.join("home").into()),
-                "CLAUDE_CONFIG_DIR" => Some(base.join("claude").into()),
+                "CLAUDE_CONFIG_DIR" => claude.clone().map(Into::into),
                 "CODEX_HOME" => Some(base.join("codex").into()),
                 _ => None,
+            }
+        }
+
+        #[test]
+        fn stage26_url_shape() {
+            for (url, shaped) in [
+                ("https://h.example/mcp", true),
+                ("https://h.example:8443/sse", true),
+                ("https://h.example/mcp?token=x", true),
+                ("https://h.example/mcp#x", true),
+                ("https://u:p@h.example/mcp", true),
+                ("https://h.example/m%63p", true),
+                ("https://h.example/v1/mcp", false),
+                ("https://h.example/v1/mcp?x=1", false),
+                ("https://h.example", false),
+                ("https:///mcp", false),
+                ("http://h.example/mcp", false),
+            ] {
+                assert_eq!(url_shape(url), shaped, "{url}");
+            }
+        }
+
+        #[test]
+        fn stage26_claude_json_follows_claude_config_dir() {
+            let t = temp();
+            let home = t.path().join("home");
+            dir(&home);
+            dir(&home.join(".claude"));
+            let server = |name: &str| {
+                serde_json::json!({"mcpServers": {name: {"type": "http", "url": "https://x.example.invalid/mcp"}}})
+                    .to_string()
+            };
+            file(&home.join(".claude.json"), server("in-home").as_bytes());
+            file(
+                &home.join(".claude/.claude.json"),
+                server("in-config-dir").as_bytes(),
+            );
+            let request = Request {
+                kind: Kind::Mcp,
+                scan: true,
+                ids: vec![],
+                projects: vec![],
+            };
+            for (claude, path, name) in [
+                (None, home.join(".claude.json"), "claude:in-home"),
+                (
+                    Some(home.join(".claude")),
+                    home.join(".claude/.claude.json"),
+                    "claude:in-config-dir",
+                ),
+            ] {
+                let env = claude_env(t.path(), claude);
+                let registry = Registry::at(t.path().join("root")).unwrap();
+                let scan = run_with(&registry, &request, &env).unwrap();
+                assert_eq!(scan["sources"][0]["path"], path.to_str().unwrap());
+                assert_eq!(scan["sources"][0]["state"], "ok");
+                let ids: Vec<_> = scan["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|i| i["source"] == "claude")
+                    .map(|i| i["id"].clone())
+                    .collect();
+                assert_eq!(ids, [name]);
             }
         }
 

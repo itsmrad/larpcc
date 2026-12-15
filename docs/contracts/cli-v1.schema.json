@@ -2349,6 +2349,9 @@
                 "symlink",
                 "not_directory",
                 "missing_skill_md",
+                "writable_by_others",
+                "not_owned",
+                "acl",
                 "unsafe_path",
                 "too_large",
                 "unreadable"

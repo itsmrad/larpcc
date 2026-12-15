@@ -2147,6 +2147,16 @@
           "bytes": 5120
         },
         {
+          "id": "agents:notes",
+          "source": "agents",
+          "name": "notes",
+          "state": "unsupported",
+          "reason": "writable_by_others",
+          "sha256": null,
+          "files": null,
+          "bytes": null
+        },
+        {
           "id": "agents:pdf",
           "source": "agents",
           "name": "pdf",
