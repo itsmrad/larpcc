@@ -97,6 +97,19 @@ for theme in "${themes[@]}"; do
   done
 done
 
+# The Settings window must resize in both directions on every page shape (long form, short page).
+for theme in "${themes[@]}"; do
+  for page in general about; do
+    name="window-resize-$theme-$page"
+    if perl -e 'alarm shift; exec @ARGV' 60 "$bin" -ApplePersistenceIgnoreState YES --theme="$theme" \
+      --page="$page" --window-resize-check 2> >(sed "s|^|$name: |" >> "$log"); then
+      echo "ok   $name"
+    else
+      echo "FAIL $name"; failed+=("$name")
+    fi
+  done
+done
+
 # Each theme has five panel variants per appearance and one combined status-item PNG.
 expected_count=$(( ${#themes[@]} * (2 * (${#pages[@]} + ${#onboarding_steps[@]} + 5) + 1) ))
 shopt -s nullglob
