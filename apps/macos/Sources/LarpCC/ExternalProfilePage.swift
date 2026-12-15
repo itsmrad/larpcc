@@ -29,6 +29,16 @@ struct ExternalProfilePage: View {
                     Button("Rename…") { renaming = true }
                 }
                 .padding(.vertical, SettingsSpacing.tight)
+                if profile.drifted {
+                    Label {
+                        Text(ExternalProfile.driftedText)
+                            .font(SettingsTypography.supporting)
+                            .foregroundStyle(SettingsTypography.supportingInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    }
+                }
             }
 
             Section("Remove from LarpCC") {

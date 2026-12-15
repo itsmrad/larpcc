@@ -294,10 +294,11 @@ final class ProcessBridgeTests: XCTestCase {
         do { try await changed.verifyVersion("0.1.1"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
     }
     func testOnlyConfirmedOwnedHomesWithAFreeNameAreAdoptable() throws {
-        func home(_ provider: Provider, present: Bool = true, owner: Bool? = true, adopted: Bool = false) -> ProviderDetection.DefaultHome {
+        func home(_ provider: Provider, present: Bool = true, owner: Bool? = true, adopted: Bool = false,
+                  refusal: String? = nil, drifted: Bool = false) -> ProviderDetection.DefaultHome {
             .init(provider: provider, path: "/fixture/.\(provider.rawValue)", source: "default", present: present,
-                  owner_matches: owner, config_present: nil, account: "unknown", adopted: adopted,
-                  profile: adopted ? .init(id: "9", name: "\(provider.rawValue)-default") : nil)
+                  owner_matches: owner, config_present: nil, account: "unknown", refusal: refusal, adopted: adopted,
+                  drifted: drifted, profile: adopted ? .init(id: "9", name: "\(provider.rawValue)-default") : nil)
         }
         let scan = ProviderDetection(skipped: [], executables: [], desktop_apps: [], limited: false,
                                      default_homes: [home(.claude, owner: false), home(.codex)])
@@ -306,6 +307,17 @@ final class ProcessBridgeTests: XCTestCase {
         let none = ProviderDetection(skipped: [], executables: [], desktop_apps: [], limited: false,
                                      default_homes: [home(.claude, present: false, owner: nil), home(.codex, adopted: true)])
         XCTAssertEqual(none.adoptableHomes(takenNames: []).count, 0)
+        for refusal in ["relative_env", "data_root_overlap", "home_dir", "shared_home", "not_owned"] {
+            let refused = ProviderDetection(skipped: [], executables: [], desktop_apps: [], limited: false,
+                                            default_homes: [home(.claude, refusal: refusal)])
+            XCTAssertEqual(refused.adoptableHomes(takenNames: []).count, 0, refusal)
+            XCTAssertNotNil(refused.default_homes[0].refusalText)
+        }
+        XCTAssertEqual(home(.claude, refusal: "shared_home").refusalText, "Shared with the other provider")
+        let drifted = ProviderDetection(skipped: [], executables: [], desktop_apps: [], limited: false,
+                                        default_homes: [home(.claude, adopted: true, drifted: true)])
+        XCTAssertEqual(drifted.externalProfiles.first?.drifted, true)
+        XCTAssertEqual(ClientError.refused(code: "unsafe_home").errorDescription, "LarpCC can't add that folder safely.")
     }
     func testAdoptionRunsPerConfirmedProviderAndExplainsATakenName() async throws {
         let transport = try RecordingTransport(mode: "adopt-taken")

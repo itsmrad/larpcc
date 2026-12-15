@@ -421,13 +421,18 @@ private struct ExternalSidebarRow: View {
                 .accessibilityHidden(true)
             Text(profile.name).lineLimit(1)
             Spacer(minLength: SettingsSpacing.tight)
+            if profile.drifted {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(SettingsTypography.caption.weight(.semibold))
+                    .foregroundStyle(prominence == .increased ? Color.white : SettingsTypography.warningInk)
+            }
             Text("Existing")
                 .font(SettingsTypography.caption)
                 .foregroundStyle(prominence == .increased ? Color.white : SettingsTypography.supportingInk)
         }
-        .help("Existing account: \(profile.provider.title)'s default home")
+        .help(profile.drifted ? ExternalProfile.driftedText : "Existing account: \(profile.provider.title)'s default home")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(profile.name), \(profile.provider.title), existing account")
+        .accessibilityLabel("\(profile.name), \(profile.provider.title), existing account\(profile.drifted ? ", folder changed" : "")")
     }
 }
 

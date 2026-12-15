@@ -126,7 +126,12 @@ public struct ExternalProfile: Identifiable, Sendable, Equatable {
     public let id: String
     public var name: String
     public let provider: Provider
-    public init(id: String, name: String, provider: Provider) { self.id = id; self.name = name; self.provider = provider }
+    /// The folder is no longer the one that was added; it must be removed and added again.
+    public var drifted = false
+    public init(id: String, name: String, provider: Provider, drifted: Bool = false) {
+        self.id = id; self.name = name; self.provider = provider; self.drifted = drifted
+    }
+    public static let driftedText = "This account's folder has changed. Remove it from LarpCC and add it again."
 }
 
 public struct Snapshot: Sendable {
@@ -214,6 +219,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "usage": return "Larp rejected the request's arguments. Nothing was changed."
             case "external_profile": return "LarpCC doesn't change existing accounts."
             case "not_owned": return "That folder is owned by another user, so it can't be added."
+            case "unsafe_home": return "LarpCC can't add that folder safely."
             default: return "Larp refused the operation. Check local metadata and recovery state."
             }
         case .invalidName: return "Use a new lowercase name: letters, digits, - or _, up to 32 characters."
@@ -282,8 +288,23 @@ public struct ProviderDetection: Decodable, Sendable {
         public let owner_matches: Bool?
         public let config_present: Bool?
         public let account: String
+        /// Why larp won't adopt this home: relative_env, data_root_overlap, home_dir, shared_home or not_owned.
+        public let refusal: String?
         public let adopted: Bool
+        public let drifted: Bool
         public let profile: ProfileRef?
+        /// A short fixed reason for a refusal; never the raw value.
+        public var refusalText: String? {
+            switch refusal {
+            case nil: return nil
+            case "relative_env": return "Path is relative"
+            case "data_root_overlap": return "Overlaps LarpCC's data folder"
+            case "home_dir": return "Is your home folder"
+            case "shared_home": return "Shared with the other provider"
+            case "not_owned": return "Owned by another user"
+            default: return "Can't be added safely"
+            }
+        }
         /// The name `profile adopt <provider>` gives it.
         public var defaultName: String { "\(provider.rawValue)-default" }
     }
@@ -291,10 +312,15 @@ public struct ProviderDetection: Decodable, Sendable {
     /// Homes setup may add: present, owned by this user, not adopted yet, and their default
     /// name free among `takenNames`. Nothing else is ever adopted.
     public func adoptableHomes(takenNames: Set<String>) -> [DefaultHome] {
-        default_homes.filter { $0.present && !$0.adopted && $0.owner_matches == true && !takenNames.contains($0.defaultName) }
+        default_homes.filter {
+            $0.present && !$0.adopted && $0.refusal == nil && !$0.drifted && $0.owner_matches == true
+                && !takenNames.contains($0.defaultName)
+        }
     }
     public var externalProfiles: [ExternalProfile] {
-        default_homes.compactMap { home in home.profile.map { ExternalProfile(id: $0.id, name: $0.name, provider: home.provider) } }
+        default_homes.compactMap { home in
+            home.profile.map { ExternalProfile(id: $0.id, name: $0.name, provider: home.provider, drifted: home.drifted) }
+        }
     }
 }
 
@@ -304,7 +330,7 @@ public enum AdoptionText {
         "A profile named \(provider.rawValue)-default already exists; rename it to add your existing account."
     }
     public static func message(adopted: [String], nameTaken: [Provider], missing: [Provider] = [],
-                               notOwned: [Provider] = []) -> String {
+                               notOwned: [Provider] = [], unsafe: [Provider] = []) -> String {
         var parts: [String] = []
         if !adopted.isEmpty {
             parts.append("Added existing account\(adopted.count == 1 ? "" : "s"): \(adopted.joined(separator: ", ")).")
@@ -312,6 +338,7 @@ public enum AdoptionText {
         parts += nameTaken.map { AdoptionText.nameTaken($0) }
         parts += missing.map { "The \($0.title) default folder is no longer there." }
         parts += notOwned.map { "The \($0.title) default folder is owned by another user, so it can't be added." }
+        parts += unsafe.map { "The \($0.title) default folder can't be added safely." }
         return parts.isEmpty ? "No existing accounts to add." : parts.joined(separator: " ")
     }
 }
@@ -377,7 +404,8 @@ public actor FixtureLarpClient: LarpClient {
                 let external = state.externalProfiles.first { $0.provider == provider }
                 return .init(provider: provider, path: "/Users/sample/.\(provider.rawValue)", source: "default", present: true,
                              owner_matches: true, config_present: provider == .claude ? true : nil, account: "unknown",
-                             adopted: external != nil, profile: external.map { .init(id: $0.id, name: $0.name) })
+                             refusal: nil, adopted: external != nil, drifted: false,
+                             profile: external.map { .init(id: $0.id, name: $0.name) })
             }
         )
     }

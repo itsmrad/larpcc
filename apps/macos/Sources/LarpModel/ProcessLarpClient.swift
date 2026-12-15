@@ -189,7 +189,7 @@ public actor ProcessLarpClient: LarpClient {
     /// `--all-detected`), chaining the revision each change returns.
     private func adopt(_ providers: [Provider], revision: String) async throws -> String {
         var revision = revision, adopted: [String] = [], nameTaken: [Provider] = [], missing: [Provider] = []
-        var notOwned: [Provider] = []
+        var notOwned: [Provider] = [], unsafe: [Provider] = []
         for provider in providers {
             do {
                 let result = try await request(["profile", "adopt", provider.rawValue], revision: revision, mutation: true)
@@ -203,13 +203,17 @@ public actor ProcessLarpClient: LarpClient {
                 missing.append(provider)
             } catch ClientError.refused(code: "not_owned") {
                 notOwned.append(provider)
+            } catch ClientError.refused(code: "unsafe_home") {
+                unsafe.append(provider)
             } catch {
                 guard !adopted.isEmpty else { throw error }
-                return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned)
+                return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned,
+                                            unsafe: unsafe)
                     + " Refresh before trying again."
             }
         }
-        return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned)
+        return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned,
+                                    unsafe: unsafe)
     }
 
     public func usage(source: UsageSource) async throws -> [String: UsageReport] {

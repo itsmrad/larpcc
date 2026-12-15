@@ -247,7 +247,10 @@ struct OnboardingView: View {
     }
 
     private func homeStatus(_ home: ProviderDetection.DefaultHome) -> String {
-        if let profile = home.profile { return "Added as \(profile.name)" }
+        if let profile = home.profile {
+            return home.drifted ? ExternalProfile.driftedText : "Added as \(profile.name)"
+        }
+        if let reason = home.refusalText { return "\(reason) · Can't be added" }
         if home.owner_matches != true { return "Owned by another user · Can't be added" }
         if takenNames.contains(home.defaultName) { return AdoptionText.nameTaken(home.provider) }
         return "Not added yet"
