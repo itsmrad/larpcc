@@ -34,16 +34,23 @@ final class AppStoreCommandTests: XCTestCase {
         await wait("removed") { !store.busy && store.snapshot?.profiles.first { $0.id == "1" }?.terminalCommand == nil }
     }
 
-    func testAnOutdatedCommandIsRepairedInTheApp() async throws {
+    func testAnOutdatedCommandIsRepairedAutomaticallyAndQuietly() async throws {
         let store = AppStore(client: FixtureLarpClient())
         await store.refresh()
-        let work = try XCTUnwrap(store.snapshot?.profiles.first { $0.id == "2" })
-        let issue = try XCTUnwrap(work.issues.first)
-        XCTAssertEqual(issue, .commandOutdated("work-agent"))
-        XCTAssertNotNil(issue.fixTitle)
-        XCTAssertFalse(issue.text.contains("larp"), "No command to type")
-        store.repair(issue, for: work)
-        await wait("repaired") { store.snapshot?.profiles.first { $0.id == "2" }?.issues.isEmpty == true }
+        // The sample "work" profile's command was made by an earlier LarpCC.
+        await wait("repaired without a click") {
+            !store.busy && store.snapshot?.profiles.first { $0.id == "2" }?.issues.isEmpty == true
+        }
         XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "2" }?.needsAttention, false)
+        XCTAssertNil(store.message, "A background repair never shows a message")
+        XCTAssertTrue(store.autoRepairFailed.isEmpty)
+        XCTAssertTrue(store.commandsToRestore.isEmpty)
+        XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "2" }?.aliases.contains("work-agent"), true)
+    }
+
+    func testOutdatedIssueTextNeverAsksToTypeACommand() {
+        let issue = ProfileIssue.commandOutdated("work-agent")
+        XCTAssertNotNil(issue.fixTitle)
+        XCTAssertFalse(issue.text.contains("larp"))
     }
 }

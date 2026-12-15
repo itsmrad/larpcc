@@ -681,6 +681,7 @@ final class AppStore: ObservableObject {
             // Live usage is only read on request or on the user's chosen interval.
             if UsagePreferences.source == .local { refreshUsage() }
             scheduleDeferredDetection()
+            scheduleAutoRepair()
         } catch {
             guard generation == token else { return }
             snapshot = nil
@@ -690,6 +691,68 @@ final class AppStore: ObservableObject {
             let failure = await client.lastFailure()
                 ?? LarpFailure(command: "snapshot", status: nil, code: nil, error: LarpFailure.errorClass(error))
             diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+        }
+    }
+
+    // MARK: Automatic command repair
+
+    /// Commands already repaired (or tried) this launch, as "profileID/name".
+    private var autoRepairTried: Set<String> = []
+    private var repairQueue: [(profileID: String, name: String)] = []
+    /// Outdated commands whose automatic repair failed; their rows show with a fix button.
+    @Published private(set) var autoRepairFailed: Set<String> = []
+    /// Commands the repair removed but couldn't add back: name → (profile, needs the user's OK
+    /// to shadow another command with that name).
+    @Published private(set) var commandsToRestore: [String: (profileID: String, needsShadow: Bool)] = [:]
+
+    /// A command that only became `incompatible` because LarpCC itself was updated (its launcher
+    /// records the larp it was copied from) is set up again silently, once per launch. Only a
+    /// failure, or a name that would need the user's OK to shadow another command, shows a row.
+    private func scheduleAutoRepair() {
+        guard let snapshot else { return }
+        for profile in snapshot.profiles where !profile.recoverable {
+            for case let .commandOutdated(name) in profile.issues {
+                let key = "\(profile.id)/\(name)"
+                guard !autoRepairTried.contains(key) else { continue }
+                autoRepairTried.insert(key)
+                repairQueue.append((profile.id, name))
+            }
+        }
+        guard !repairQueue.isEmpty else { return }
+        // After the change or read that found it has finished.
+        Task { @MainActor [weak self] in self?.runNextRepair() }
+    }
+
+    private func runNextRepair() {
+        guard !busy, snapshot != nil, let next = repairQueue.first else { return }
+        repairQueue.removeFirst()
+        let key = "\(next.profileID)/\(next.name)"
+        let proceed: () -> Void = { Task { @MainActor [weak self] in self?.runNextRepair() } }
+        perform(.removeAlias(name: next.name), quiet: true) { [weak self] failure in
+            guard let self else { return }
+            if failure != nil { self.autoRepairFailed.insert(key); proceed(); return }
+            Task { @MainActor [weak self] in
+                self?.perform(.addAlias(name: next.name, profileID: next.profileID), quiet: true) { [weak self] failure in
+                    guard let self else { return }
+                    if failure != nil {
+                        // Never shadow without asking: the profile page offers the usual question.
+                        let shadow = self.lastError == .blocked(command: "alias.add")
+                        self.commandsToRestore[next.name] = (next.profileID, shadow)
+                    }
+                    proceed()
+                }
+            }
+        }
+    }
+
+    /// The restore row's button: asks before shadowing, or tries again.
+    func restoreCommand(_ name: String) {
+        guard let entry = commandsToRestore[name] else { return }
+        commandsToRestore[name] = nil
+        if entry.needsShadow {
+            shadowOffer = ShadowOffer(name: name, profileID: entry.profileID)
+        } else {
+            addTerminalCommand(name, profileID: entry.profileID)
         }
     }
 
@@ -736,7 +799,8 @@ final class AppStore: ObservableObject {
     /// Runs one user intent. `completion` gets nil on success or the safe error text;
     /// when given, the caller shows the error inline instead of the message bar.
     /// After a failure the snapshot is refreshed, but the action is never replayed.
-    func perform(_ action: LarpAction, completion: ((String?) -> Void)? = nil) {
+    /// `quiet` changes (background repairs) never set the message bar; the completion gets the outcome.
+    func perform(_ action: LarpAction, quiet: Bool = false, completion: ((String?) -> Void)? = nil) {
         guard !busy, snapshot != nil else { completion?("Refresh before trying again."); return }
         busy = true
         mutating = true
@@ -768,7 +832,7 @@ final class AppStore: ObservableObject {
                 let failure = recorded?.command == action.commandWords ? recorded!
                     : LarpFailure(command: action.commandWords, status: nil, code: nil, error: LarpFailure.errorClass(error))
                 diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
-                if let completion { completion(text) } else { message = text }
+                if let completion { completion(text) } else if !quiet { message = text }
                 mutating = false
                 let value = try? await client.snapshot()
                 if generation == token, !Task.isCancelled { snapshot = value }
@@ -783,8 +847,10 @@ final class AppStore: ObservableObject {
             do {
                 let value = try await client.snapshot()
                 guard generation == token, !Task.isCancelled else { return }
-                message = result; snapshot = value
+                if !quiet { message = result }
+                snapshot = value
                 scheduleDeferredDetection()
+                scheduleAutoRepair()
             } catch {
                 guard generation == token else { return }
                 snapshot = nil

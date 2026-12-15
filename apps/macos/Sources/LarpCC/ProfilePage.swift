@@ -39,6 +39,7 @@ struct ProfilePage: View {
                 } else if profile.needsAttention {
                     attentionRows
                 }
+                restoreRows
                 launchActions
                 signInRow
             }
@@ -371,6 +372,31 @@ struct ProfilePage: View {
     }
 
     /// Each issue in plain words, with the fix LarpCC runs itself. Never a command to type.
+    /// Issues to show. An outdated command is repaired automatically first (LarpCC updating
+    /// itself must never need a click), so it shows only when that repair failed.
+    private var visibleIssues: [ProfileIssue] {
+        profile.issues.filter { issue in
+            guard case let .commandOutdated(name) = issue else { return true }
+            return store.autoRepairFailed.contains("\(profile.id)/\(name)")
+        }
+    }
+
+    /// Commands the automatic repair removed but couldn't add back.
+    @ViewBuilder private var restoreRows: some View {
+        let names = store.commandsToRestore.filter { $0.value.profileID == profile.id }.map(\.key).sorted()
+        ForEach(names, id: \.self) { name in
+            let needsShadow = store.commandsToRestore[name]?.needsShadow == true
+            LabeledContent {
+                Button(needsShadow ? "Use for This Profile…" : "Set Up Again") { store.restoreCommand(name) }
+                    .disabled(store.busy)
+            } label: {
+                attentionLabel(needsShadow
+                    ? "The terminal command “\(name)” has the same name as another command on this Mac. Use it for this profile?"
+                    : "The terminal command “\(name)” couldn't be set up again after the update.")
+            }
+        }
+    }
+
     @ViewBuilder private var attentionRows: some View {
         if profile.issues.isEmpty {
             LabeledContent {
@@ -381,7 +407,7 @@ struct ProfilePage: View {
                                : "Something about this profile needs attention. LarpCC checks it again on refresh.")
             }
         }
-        ForEach(Array(profile.issues.enumerated()), id: \.offset) { _, issue in
+        ForEach(Array(visibleIssues.enumerated()), id: \.offset) { _, issue in
             LabeledContent {
                 if let fix = issue.fixTitle {
                     Button(fix) { store.repair(issue, for: profile) }
