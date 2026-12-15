@@ -23,8 +23,10 @@ enum Reply {
     Ok(Vec<u8>),
     /// Announces the full length, sends half, then closes.
     Truncated(Vec<u8>),
-    /// Announces a large body and trickles one byte every 100 ms for up to 60 s.
+    /// Announces a large body and trickles 16 KiB every 100 ms for up to 60 s.
     Slow,
+    /// Sends this many bytes with no Content-Length, ending at connection close.
+    Unsized(usize),
 }
 
 struct Server {
@@ -73,13 +75,16 @@ impl Server {
                             .write_all(head(body.len()).as_bytes())
                             .and_then(|()| stream.write_all(&body[..body.len() / 2])),
                         Some(Reply::Slow) => (|| {
-                            stream.write_all(head(1 << 20).as_bytes())?;
+                            stream.write_all(head(64 << 20).as_bytes())?;
                             for _ in 0..600 {
-                                stream.write_all(b"x")?;
+                                stream.write_all(&[b'x'; 16 << 10])?;
                                 std::thread::sleep(std::time::Duration::from_millis(100));
                             }
                             Ok(())
                         })(),
+                        Some(Reply::Unsized(n)) => stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                            .and_then(|()| stream.write_all(&vec![b'x'; n])),
                         None => stream.write_all(
                             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                         ),
@@ -734,6 +739,25 @@ fn cancelled_staging_is_swept_and_progress_stays_on_stderr() {
     assert_eq!(last["total"], body.len().to_string());
 }
 
+/// Starts larp with SIGINT, SIGTERM and SIGHUP at their defaults, so a test runner that
+/// ignores one (a background shell ignores SIGINT) cannot change what larp does with it.
+/// With `ignore_hup`, SIGHUP is ignored instead, as nohup does.
+fn signal_defaults(command: &mut std::process::Command, ignore_hup: bool) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: runs in the forked child before exec and only calls signal.
+    unsafe {
+        command.pre_exec(move || {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            if ignore_hup {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            }
+            Ok(())
+        });
+    }
+}
+
 fn spawn_install(fixture: &Fixture, server: &Server, args: &[&str]) -> std::process::Child {
     let mut command = fixture.command(args);
     command
@@ -741,6 +765,7 @@ fn spawn_install(fixture: &Fixture, server: &Server, args: &[&str]) -> std::proc
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    signal_defaults(&mut command, false);
     command.spawn().unwrap()
 }
 
@@ -997,7 +1022,7 @@ fn link_members_in_the_archive_are_refused() {
         &["--json", "cc", "provider", "install", "codex", "--yes"],
         1,
     );
-    assert_eq!(symlink["error"]["code"], "network", "{symlink}");
+    assert_eq!(symlink["error"]["code"], "unsupported", "{symlink}");
     assert!(leftovers(&managed(&fixture, "codex")).is_empty());
     publish_codex(
         &fixture,
@@ -1017,7 +1042,7 @@ fn link_members_in_the_archive_are_refused() {
     );
     if cfg!(target_os = "linux") {
         // GNU tar streams no bytes for a link member.
-        assert_eq!(envelope(&output)["error"]["code"], "network");
+        assert_eq!(envelope(&output)["error"]["code"], "unsupported");
         assert!(leftovers(&managed(&fixture, "codex")).is_empty());
     }
     // Whatever tar does, LarpCC created the file itself: never a link.
@@ -1231,4 +1256,256 @@ fn real_output_matches_the_contract_schema() {
         "{}",
         stdout(&output)
     );
+}
+
+#[test]
+fn size_caps_hold_without_a_content_length() {
+    let (fixture, server) = setup();
+    // Metadata: the in-memory read is capped at 1 MiB.
+    server.route(&format!("{CLAUDE}/stable"), Reply::Unsized(2 << 20));
+    let listing = json_run(
+        &fixture,
+        &server,
+        &[
+            "--json",
+            "cc",
+            "provider",
+            "install",
+            "claude",
+            "--list-versions",
+            "--yes",
+        ],
+        1,
+    );
+    assert_eq!(listing["error"]["code"], "too_large", "{listing}");
+    // Artifact: the manifest claims a small size, but the body keeps going.
+    let body = b"0123456789".to_vec();
+    publish_claude(&server, "1.2.3", &body, &hex(&body));
+    server.route(
+        &format!("{CLAUDE}/1.2.3/{}/claude", claude_platform()),
+        Reply::Unsized(1 << 20),
+    );
+    let mut command = fixture.command(&[
+        "--json",
+        "cc",
+        "provider",
+        "install",
+        "claude",
+        "--version",
+        "1.2.3",
+        "--yes",
+    ]);
+    command
+        .env("LARPCC_SYNTHETIC_DOWNLOAD_ORIGIN", &server.origin)
+        .env("LARPCC_SYNTHETIC_ARTIFACT_CAP", "65536");
+    let output = capture(command).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(envelope(&output)["error"]["code"], "too_large");
+    assert!(leftovers(&managed(&fixture, "claude")).is_empty());
+}
+
+#[test]
+fn sigterm_during_extract_kills_tar_and_leaves_no_staging() {
+    let (fixture, server) = setup();
+    publish_codex(
+        &fixture,
+        &server,
+        "rust-v0.9.2",
+        false,
+        |dir, member| {
+            // Large but highly compressible, so extraction takes a moment.
+            fs::write(dir.join(member), vec![0u8; 64 << 20]).unwrap();
+        },
+        |_| {},
+    );
+    let mut command = fixture.command(&[
+        "--json",
+        "cc",
+        "provider",
+        "install",
+        "codex",
+        "--yes",
+        "--progress",
+    ]);
+    command
+        .env("LARPCC_SYNTHETIC_DOWNLOAD_ORIGIN", &server.origin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    signal_defaults(&mut command, false);
+    let mut child = command.spawn().unwrap();
+    let mut events = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(
+            std::io::BufRead::read_line(&mut events, &mut line).unwrap() > 0,
+            "the extract phase never started"
+        );
+        if line.contains(r#""phase":"extract""#) {
+            break;
+        }
+    }
+    // tar's command line names the archive inside the data root: wait until it runs.
+    #[cfg(target_os = "linux")]
+    {
+        let root = fixture.root.to_string_lossy().into_owned();
+        let started = std::time::Instant::now();
+        while helpers_for(&root) == 0 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "tar never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    // SAFETY: signals the larp child this test spawned.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(leftovers(&managed(&fixture, "codex")).is_empty());
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        helpers_for(&fixture.root.to_string_lossy()),
+        0,
+        "tar outlived larp"
+    );
+}
+
+#[test]
+fn an_ignored_sighup_stays_ignored() {
+    let (fixture, server) = setup();
+    let body = artifact();
+    publish_claude(&server, "1.2.3", &body, &hex(&body));
+    server.route(
+        &format!("{CLAUDE}/1.2.3/{}/claude", claude_platform()),
+        Reply::Slow,
+    );
+    let mut command = fixture.command(&[
+        "--json",
+        "cc",
+        "provider",
+        "install",
+        "claude",
+        "--version",
+        "1.2.3",
+        "--yes",
+    ]);
+    command
+        .env("LARPCC_SYNTHETIC_DOWNLOAD_ORIGIN", &server.origin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // As nohup does: SIGHUP is ignored before larp starts.
+    signal_defaults(&mut command, true);
+    let mut child = command.spawn().unwrap();
+    wait_for_staging(&fixture);
+    // SAFETY: signals the larp child this test spawned.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGHUP) };
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "SIGHUP was not ignored"
+    );
+    assert!(
+        leftovers(&managed(&fixture, "claude"))
+            .iter()
+            .any(|n| n.starts_with(".staging-")),
+        "the download stopped"
+    );
+    // SAFETY: as above.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(leftovers(&managed(&fixture, "claude")).is_empty());
+}
+
+#[test]
+fn slow_download_progress_is_bounded() {
+    let (fixture, server) = setup();
+    let body = artifact();
+    publish_claude(&server, "1.2.3", &body, &hex(&body));
+    // 16 KiB every 100 ms: `received` changes about ten times a second.
+    server.route(
+        &format!("{CLAUDE}/1.2.3/{}/claude", claude_platform()),
+        Reply::Slow,
+    );
+    let mut command = fixture.command(&[
+        "--json",
+        "cc",
+        "provider",
+        "install",
+        "claude",
+        "--version",
+        "1.2.3",
+        "--yes",
+        "--progress",
+    ]);
+    command
+        .env("LARPCC_SYNTHETIC_DOWNLOAD_ORIGIN", &server.origin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    signal_defaults(&mut command, false);
+    let mut child = command.spawn().unwrap();
+    let mut events = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        events.read_to_string(&mut text).unwrap();
+        text
+    });
+    wait_for_staging(&fixture);
+    let watched = std::time::Duration::from_secs(4);
+    std::thread::sleep(watched);
+    // SAFETY: signals the larp child this test spawned.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    child.wait().unwrap();
+    let received: Vec<u64> = reader
+        .join()
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|e| e["event"] == "download")
+        .map(|e| e["received"].as_str().unwrap().parse().unwrap())
+        .collect();
+    // About one per second (plus the first); at 100 ms polling it would be ~40.
+    assert!(
+        (2..=7).contains(&received.len()),
+        "{} download events: {received:?}",
+        received.len()
+    );
+    assert!(received.windows(2).all(|w| w[0] < w[1]), "{received:?}");
+}
+
+#[test]
+fn rebinding_an_installed_version_makes_no_request() {
+    let (fixture, server) = setup();
+    let body = artifact();
+    publish_claude(&server, "1.2.3", &body, &hex(&body));
+    publish_claude(&server, "1.3.0", &body, &hex(&body));
+    let install = |version: &str, replace: bool| {
+        let mut args = vec![
+            "--json",
+            "cc",
+            "provider",
+            "install",
+            "claude",
+            "--version",
+            version,
+            "--yes",
+        ];
+        if replace {
+            args.push("--replace");
+        }
+        json_run(&fixture, &server, &args, 0)
+    };
+    install("1.2.3", false);
+    install("1.3.0", true);
+    let hits = server.hits();
+    let again = install("1.2.3", true);
+    assert_eq!(server.hits(), hits, "the vendor was contacted");
+    assert_eq!(again["data"]["install"]["already_installed"], true);
+    assert_eq!(again["data"]["install"]["binding"], "replaced");
 }

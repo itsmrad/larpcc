@@ -65,7 +65,10 @@ pub(crate) fn read(
 
     let mut result = row(profile, label, "live", observation);
     result.reset_credits = credits(count);
-    Ok(json!(result))
+    let mut result = json!(result);
+    // Stage 29: a LIVE row read through the unverified plan says so.
+    result["unverified"] = json!(admitted.unverified);
+    Ok(result)
 }
 
 fn credits(count: Option<u32>) -> ResetCredits {

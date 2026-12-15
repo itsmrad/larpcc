@@ -117,6 +117,9 @@ fn spawn_wait_inner(plan: &crate::launch::LaunchPlan, auth: bool) -> Result<u32,
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    for name in &plan.env_remove {
+        command.env_remove(name);
+    }
     if let Some(cwd) = &plan.cwd {
         command.current_dir(cwd);
     }

@@ -89,7 +89,11 @@ impl Request {
         if self.ids.iter().any(|id| !self.valid_id(id)) {
             return Some("An ID is invalid; use the IDs that --scan lists.");
         }
-        let projects: std::collections::BTreeSet<_> = self.projects.iter().collect();
+        let projects: std::collections::BTreeSet<PathBuf> = self
+            .projects
+            .iter()
+            .map(|p| p.components().collect())
+            .collect();
         if self.projects.len() > MAX_PROJECTS
             || projects.len() != self.projects.len()
             || self.projects.iter().any(|p| !p.is_absolute())
@@ -113,6 +117,23 @@ pub(crate) fn run(registry: &Registry, request: &Request) -> Result<Value, Error
     }
 }
 
+/// The fix shown under a refused source or skill, for reasons the user can fix.
+fn reason_hint(reason: &str, path: &str) -> Option<String> {
+    Some(match reason {
+        "writable_by_others" => format!(
+            "Other users can write to it. Fix the permissions, then scan again: chmod -R go-w {path} (and any group-writable parent folder)"
+        ),
+        "not_owned" => format!(
+            "It, or something in it, belongs to another user. Make it yours, then scan again: sudo chown -R \"$(id -un)\" {path}"
+        ),
+        "symlink" => "It, or something in it, is a symbolic link, which Larp CC never follows. If it points into another folder listed here, import it from there.".to_owned(),
+        "acl" => format!(
+            "It, or something in it, has an access control list Larp CC cannot check. Remove it, then scan again: chmod -R -N {path}"
+        ),
+        _ => return None,
+    })
+}
+
 /// Human rendering of the same metadata as JSON.
 pub(crate) fn human(data: &Value) -> String {
     use std::fmt::Write;
@@ -131,7 +152,21 @@ pub(crate) fn human(data: &Value) -> String {
                 text(&s["path"]),
                 state
             );
+            if s["reason"] == "writable_by_others" {
+                let hint = reason_hint("writable_by_others", &text(&s["path"]));
+                let _ = writeln!(out, "  {}", hint.unwrap_or_default());
+            }
         }
+        let path_of = |source: &Value, name: &Value| {
+            let base = sources
+                .iter()
+                .find(|s| s["id"] == *source)
+                .map_or_else(|| "-".to_owned(), |s| text(&s["path"]));
+            match name.as_str() {
+                Some(name) => format!("{base}/{name}"),
+                None => base,
+            }
+        };
         let items = data["items"].as_array().cloned().unwrap_or_default();
         if items.is_empty() {
             out.push_str("Nothing found to import.\n");
@@ -146,6 +181,19 @@ pub(crate) fn human(data: &Value) -> String {
                 let _ = write!(line, "  needs setup: {}", names.join(", "));
             }
             let _ = writeln!(out, "{line}");
+            if i.get("files").is_some() {
+                let path = path_of(&i["source"], &i["name"]);
+                let hint = match (i["reason"].as_str(), i["hidden_entry"].as_str()) {
+                    (Some("hidden_entry"), Some(name)) => Some(format!(
+                        "It contains a hidden file or folder ({name}), which Larp CC doesn't import. Remove it, or import the skill by hand."
+                    )),
+                    (Some(reason), _) => reason_hint(reason, &path),
+                    _ => None,
+                };
+                if let Some(hint) = hint {
+                    let _ = writeln!(out, "  {hint}");
+                }
+            }
         }
     } else {
         for (key, label) in [("imported", "Imported"), ("unchanged", "Already imported")] {
@@ -168,7 +216,7 @@ pub(crate) fn human(data: &Value) -> String {
 #[cfg(unix)]
 mod unix {
     use super::{Kind, Request};
-    use crate::provider::default_home::unix::{env, locate_all};
+    use crate::provider::default_home::unix::locate_all;
     use crate::registry::{Error, ProfileName, Provider, Registry, mcp, skills, store};
     use crate::share::{
         mcp::{self as model, Transport},
@@ -225,6 +273,8 @@ mod unix {
     enum Payload {
         None,
         Skill(Package),
+        /// A skill refused as `hidden_entry`, with the entry's relative path.
+        Hidden(String),
         Mcp {
             class: Option<&'static str>,
             transport: Option<Transport>,
@@ -264,7 +314,10 @@ mod unix {
     }
 
     /// The provider homes: an adopted record when present, else the default.
-    fn homes(root: &Path, data: &store::Data) -> Vec<(Provider, Home)> {
+    /// Each provider's home and whether its override variable set it.
+    type Env<'a> = &'a dyn Fn(&str) -> Option<std::ffi::OsString>;
+
+    fn homes(root: &Path, data: &store::Data, env: Env) -> Vec<(Provider, Home, bool)> {
         let rows = locate_all(root, &env);
         Provider::ALL
             .into_iter()
@@ -292,12 +345,12 @@ mod unix {
                         None => Home::Ok(r.path.clone()),
                     },
                 };
-                (provider, home)
+                (provider, home, row.is_some_and(|r| r.from_env))
             })
             .collect()
     }
 
-    fn user_home() -> Option<PathBuf> {
+    fn user_home(env: Env) -> Option<PathBuf> {
         env("HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -319,12 +372,90 @@ mod unix {
         }
     }
 
-    fn package_reason(error: pkg::Error) -> &'static str {
+    /// The item reason for a package the reader refused, and the hidden
+    /// entry's relative path for `hidden_entry`.
+    fn package_reason(error: pkg::Error, dir: &Path) -> (&'static str, Option<String>) {
         match error {
-            pkg::Error::TooLarge | pkg::Error::FileLimit => "too_large",
-            pkg::Error::Io | pkg::Error::Drift => "unreadable",
-            pkg::Error::Unsafe | pkg::Error::Collision => "unsafe_path",
+            pkg::Error::TooLarge | pkg::Error::FileLimit => ("too_large", None),
+            pkg::Error::Io | pkg::Error::Drift => ("unreadable", None),
+            pkg::Error::Unsafe => package_cause(dir),
+            pkg::Error::Collision => ("unsafe_path", None),
         }
+    }
+
+    /// Names why the package reader refused `dir`, so the user can fix it:
+    /// `symlink`, then `not_owned`, then `writable_by_others`, then
+    /// `hidden_entry` (with the first such path in byte order), then `acl`;
+    /// `unsafe_path` when none applies. Listings and no-follow metadata only;
+    /// dot and credential-shaped entries are never opened or entered, and the
+    /// import's skipped `.DS_Store` and `.git` entries are ignored.
+    fn package_cause(dir: &Path) -> (&'static str, Option<String>) {
+        // SAFETY: geteuid takes no arguments and has no memory safety preconditions.
+        let me = unsafe { libc::geteuid() };
+        let mut paths = Vec::new();
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        let mut cause = None;
+        let mut hidden: Option<String> = None;
+        while let Some((path, depth)) = stack.pop() {
+            if paths.len() > 2 * pkg::MAX_FILES {
+                break;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let found = if meta.file_type().is_symlink() {
+                Some(0)
+            } else if meta.uid() != 0 && meta.uid() != me {
+                Some(1)
+            } else if meta.mode() & 0o022 != 0 {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(found) = found {
+                cause = Some(cause.map_or(found, |c: u8| c.min(found)));
+            }
+            if meta.is_dir() && !meta.file_type().is_symlink() && depth < pkg::MAX_DEPTH {
+                for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+                    let raw = entry.file_name().to_string_lossy().into_owned();
+                    let lower = raw.to_ascii_lowercase();
+                    if entry.metadata().is_ok_and(|m| pkg::import_noise(&raw, &m))
+                        || credential_name(&lower)
+                    {
+                        continue;
+                    }
+                    if !raw.starts_with('.') {
+                        stack.push((entry.path(), depth + 1));
+                        continue;
+                    }
+                    // Shown to the user, so only plain printable names.
+                    let relative = entry.path();
+                    let relative = relative.strip_prefix(dir).ok().and_then(Path::to_str);
+                    if let Some(relative) = relative.filter(|r| {
+                        r.len() <= 1024 && r.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+                    }) && hidden.as_deref().is_none_or(|h| relative < h)
+                    {
+                        hidden = Some(relative.to_owned());
+                    }
+                }
+            }
+            paths.push(path);
+        }
+        match (cause, hidden) {
+            (Some(0), _) => ("symlink", None),
+            (Some(1), _) => ("not_owned", None),
+            (Some(_), _) => ("writable_by_others", None),
+            (None, Some(name)) => ("hidden_entry", Some(name)),
+            (None, None) if paths.iter().any(|p| crate::platform::acl_refused(p)) => ("acl", None),
+            (None, None) => ("unsafe_path", None),
+        }
+    }
+
+    /// The directory or one of its ancestors is group- or world-writable
+    /// (sticky root-owned directories such as `/tmp` included).
+    fn writable_by_others(dir: &Path) -> bool {
+        dir.ancestors()
+            .any(|p| fs::metadata(p).is_ok_and(|m| m.mode() & 0o022 != 0))
     }
 
     fn credential_name(lower: &str) -> bool {
@@ -333,6 +464,7 @@ mod unix {
 
     /// Lists one skills directory. Dot and credential-shaped entries are
     /// skipped unopened; symlinks are reported, never followed.
+    #[allow(clippy::too_many_arguments)]
     fn scan_skills(
         id: &str,
         index: usize,
@@ -341,6 +473,7 @@ mod unix {
         provider: Option<Provider>,
         items: &mut Vec<Item>,
         budget: &mut u64,
+        want: Option<&BTreeSet<String>>,
     ) -> Source {
         let source = |path: PathBuf, state, reason| Source {
             id: id.into(),
@@ -365,6 +498,10 @@ mod unix {
             Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
             _ => return source(dir, "refused", Some("unsafe_path")),
         }
+        // The package reader refuses foreign-writable ancestry; say why up front.
+        if writable_by_others(&dir) {
+            return source(dir, "refused", Some("writable_by_others"));
+        }
         let mut names = Vec::new();
         let Ok(entries) = fs::read_dir(&dir) else {
             return source(dir, "refused", Some("unsafe_path"));
@@ -383,6 +520,8 @@ mod unix {
             }
             names.push(raw);
         }
+        // Name order makes the scan budget deterministic.
+        names.sort();
         let mut found = Vec::new();
         for raw in names {
             let path = dir.join(&raw);
@@ -397,22 +536,26 @@ mod unix {
                 (_, Ok(m)) if m.file_type().is_symlink() => (Some("symlink"), Payload::None),
                 (_, Ok(m)) if !m.is_dir() => (Some("not_directory"), Payload::None),
                 (_, Err(_)) => (Some("unreadable"), Payload::None),
+                (Some(_), Ok(_)) if fs::symlink_metadata(path.join("SKILL.md")).is_err() => {
+                    (Some("missing_skill_md"), Payload::None)
+                }
+                // During `import ID...` only the selected packages are read.
+                (Some(n), Ok(_)) if want.is_some_and(|w| !w.contains(&format!("{id}:{n}"))) => {
+                    (None, Payload::None)
+                }
+                (Some(_), Ok(_)) if *budget == 0 => (Some("too_large"), Payload::None),
                 (Some(_), Ok(_)) => {
-                    if fs::symlink_metadata(path.join("SKILL.md")).is_err() {
-                        (Some("missing_skill_md"), Payload::None)
-                    } else {
-                        match pkg::source_directory(&path)
-                            .and_then(|(object, _held)| Package::source(&path, &object.identity))
-                        {
-                            Ok(package) if package.stats().1 > *budget => {
-                                (Some("too_large"), Payload::None)
-                            }
-                            Ok(package) => {
-                                *budget -= package.stats().1;
-                                (None, Payload::Skill(package))
-                            }
-                            Err(error) => (Some(package_reason(error)), Payload::None),
+                    match pkg::source_directory(&path).and_then(|(object, _held)| {
+                        Package::source_within(&path, &object.identity, *budget)
+                    }) {
+                        Ok(package) => {
+                            *budget = budget.saturating_sub(package.stats().1);
+                            (None, Payload::Skill(package))
                         }
+                        Err(error) => match package_reason(error, &path) {
+                            (reason, Some(name)) => (Some(reason), Payload::Hidden(name)),
+                            (reason, None) => (Some(reason), Payload::None),
+                        },
                     }
                 }
             };
@@ -491,8 +634,11 @@ mod unix {
             Err(_) => return Err("unsafe_path"),
         };
         let meta = file.metadata().map_err(|_| "unsafe_path")?;
-        if !meta.is_file() || meta.mode() & 0o022 != 0 {
+        if !meta.is_file() {
             return Err("unsafe_path");
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err("writable_by_others");
         }
         // SAFETY: geteuid takes no arguments and has no memory safety preconditions.
         if meta.uid() != unsafe { libc::geteuid() } {
@@ -750,6 +896,25 @@ mod unix {
         (class, draft)
     }
 
+    /// The stage 07 URL shape: https, an authority, and path exactly `/mcp` or
+    /// `/sse` once any query or fragment is removed. A mismatch is `url`.
+    /// URLs that carry `@` or `%` pass here, so the stage 07 check reports
+    /// them, and any query or fragment, as `secret_literal`.
+    fn url_shape(url: &str) -> bool {
+        let Some(rest) = url.strip_prefix("https://") else {
+            return false;
+        };
+        if rest.contains(['@', '%']) {
+            return true;
+        }
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let Some(slash) = rest.find('/') else {
+            return false;
+        };
+        let (authority, path) = rest.split_at(slash);
+        !authority.is_empty() && (path == "/mcp" || path == "/sse")
+    }
+
     /// Validates a draft with the stage 07 rules.
     fn finish(d: &Draft) -> Result<Transport, &'static str> {
         if d.env.len() > model::MAX_REFS || d.headers.len() > model::MAX_REFS {
@@ -787,6 +952,9 @@ mod unix {
             }
             let refs: Vec<_> = d.headers.iter().map(|(h, v)| format!("{h}={v}")).collect();
             let url = d.url.as_deref().ok_or("invalid")?;
+            if !url_shape(url) {
+                return Err("url");
+            }
             model::transport(None, &[], &[], Some(url), &refs).map_err(|e| match e {
                 model::InputError::SecretLiteral => "secret_literal",
                 model::InputError::TooLarge => "too_many_refs",
@@ -856,7 +1024,7 @@ mod unix {
         }
         let start = items.len();
         collect(id, index, found, items);
-        // Opaque items still report the transport class they were parsed as.
+        // Opaque (unusable-name or colliding) items report no transport or references.
         for item in &mut items[start..] {
             if item.name.is_none() {
                 item.payload = Payload::Mcp {
@@ -871,17 +1039,17 @@ mod unix {
         source(path, "ok", None)
     }
 
-    fn scan(registry: &Registry, request: &Request) -> Result<Scan, Error> {
+    fn scan(registry: &Registry, request: &Request, env: Env) -> Result<Scan, Error> {
         let root = registry.root();
         let (data, guard) = store::snapshot(root, registry.expected)?;
-        let homes = homes(root, &data);
-        let user = user_home();
+        let homes = homes(root, &data, env);
+        let user = user_home(env);
         let mut items = Vec::new();
         let mut sources = Vec::new();
         let home = |p: Provider| match homes
             .iter()
-            .find(|(q, _)| *q == p)
-            .map(|(_, h)| h)
+            .find(|(q, ..)| *q == p)
+            .map(|(_, h, _)| h)
             .unwrap_or(&Home::Refused(PathBuf::new(), "unsafe_path"))
         {
             Home::Ok(path) => Home::Ok(path.clone()),
@@ -891,6 +1059,8 @@ mod unix {
         match request.kind {
             Kind::Skills => {
                 let mut budget = MAX_SCAN_BYTES;
+                let want: Option<BTreeSet<String>> =
+                    (!request.scan).then(|| request.ids.iter().cloned().collect());
                 sources.push(scan_skills(
                     "claude",
                     0,
@@ -899,6 +1069,7 @@ mod unix {
                     Some(Provider::Claude),
                     &mut items,
                     &mut budget,
+                    want.as_ref(),
                 ));
                 sources.push(scan_skills(
                     "codex",
@@ -908,6 +1079,7 @@ mod unix {
                     Some(Provider::Codex),
                     &mut items,
                     &mut budget,
+                    want.as_ref(),
                 ));
                 let agents = match &user {
                     Some(h) => Home::Ok(h.join(".agents").join("skills")),
@@ -921,6 +1093,7 @@ mod unix {
                     None,
                     &mut items,
                     &mut budget,
+                    want.as_ref(),
                 ));
                 let (_, catalog) = skills::catalog_entries(root, &data)?;
                 for item in &mut items {
@@ -935,12 +1108,15 @@ mod unix {
             }
             Kind::Mcp => {
                 let claude = home(Provider::Claude);
+                let from_env = homes
+                    .iter()
+                    .any(|(p, _, env)| *p == Provider::Claude && *env);
+                // `CLAUDE_CONFIG_DIR` moves `.claude.json` into that directory.
                 let file = match (&claude, &user) {
                     (Home::Refused(p, r), _) => Home::Refused(p.join(".claude.json"), r),
-                    (_, Some(h)) if claude.path() == h.join(".claude") => {
-                        Home::Ok(h.join(".claude.json"))
-                    }
-                    _ => Home::Ok(claude.path().join(".claude.json")),
+                    _ if from_env => Home::Ok(claude.path().join(".claude.json")),
+                    (_, Some(h)) => Home::Ok(h.join(".claude.json")),
+                    (_, None) => Home::Refused(PathBuf::new(), "unsafe_path"),
                 };
                 sources.push(scan_mcp(
                     "claude",
@@ -963,6 +1139,8 @@ mod unix {
                     &mut items,
                 ));
                 for (n, dir) in request.projects.iter().enumerate() {
+                    // `/w/app/` and `/w/app` are one project.
+                    let dir: PathBuf = dir.components().collect();
                     let id = format!(
                         "project-{}",
                         &digest_hex(&[dir.as_os_str().as_bytes()])[..12]
@@ -1023,15 +1201,22 @@ mod unix {
                 let mut v = base;
                 match &i.payload {
                     Payload::Skill(p) => {
-                        let (files, bytes) = p.stats();
+                        let (files, bytes, skipped) = p.stats();
                         v["sha256"] = json!(p.sha256);
                         v["files"] = json!(files);
                         v["bytes"] = json!(bytes);
+                        v["skipped_entries"] = json!(skipped);
+                        v["hidden_entry"] = Value::Null;
                     }
-                    Payload::None => {
+                    Payload::None | Payload::Hidden(_) => {
                         v["sha256"] = Value::Null;
                         v["files"] = Value::Null;
                         v["bytes"] = Value::Null;
+                        v["skipped_entries"] = Value::Null;
+                        v["hidden_entry"] = match &i.payload {
+                            Payload::Hidden(name) => json!(name),
+                            _ => Value::Null,
+                        };
                     }
                     Payload::Mcp { class, env_refs, header_refs, setup, .. } => {
                         v["transport"] = json!(class);
@@ -1056,7 +1241,11 @@ mod unix {
     }
 
     pub(super) fn run(registry: &Registry, request: &Request) -> Result<Value, Error> {
-        let scan = scan(registry, request)?;
+        run_with(registry, request, &crate::provider::default_home::unix::env)
+    }
+
+    fn run_with(registry: &Registry, request: &Request, env: Env) -> Result<Value, Error> {
+        let scan = scan(registry, request, env)?;
         registry.observed.set(Some(scan.revision));
         if request.scan {
             return Ok(scan_json(request.kind, &scan));
@@ -1133,6 +1322,8 @@ mod unix {
                 _ => return Err(Error::ImportUnsupported),
             };
             registry.observed.set(Some(revision));
+            #[cfg(test)]
+            tests::between_items(registry.root());
             done.insert(name.clone());
             if changed {
                 imported.push(entry(extra));
@@ -1152,5 +1343,244 @@ mod unix {
                 error
             }
         })
+    }
+
+    #[cfg(test)]
+    pub(super) mod tests {
+        use super::*;
+        use std::{cell::RefCell, fs::DirBuilder, os::unix::fs::DirBuilderExt};
+
+        type Hook = Box<dyn FnMut(&Path)>;
+        thread_local! {
+            static BETWEEN: RefCell<Option<Hook>> = RefCell::new(None);
+        }
+        /// Runs after each committed import item.
+        pub(in crate::registry) fn between_items(root: &Path) {
+            BETWEEN.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook(root);
+                }
+            });
+        }
+
+        fn temp() -> tempfile::TempDir {
+            use std::os::unix::fs::PermissionsExt;
+            let parent = std::env::var_os("LARPCC_TEST_PARENT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+            tempfile::Builder::new()
+                .prefix("stage26-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(parent)
+                .unwrap()
+        }
+        fn dir(path: &Path) {
+            DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        fn file(path: &Path, bytes: &[u8]) {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        }
+        fn fake_env(base: &Path) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+            claude_env(base, Some(base.join("claude")))
+        }
+        fn claude_env(
+            base: &Path,
+            claude: Option<PathBuf>,
+        ) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+            move |key| match key {
+                "HOME" => Some(base.join("home").into()),
+                "CLAUDE_CONFIG_DIR" => claude.clone().map(Into::into),
+                "CODEX_HOME" => Some(base.join("codex").into()),
+                _ => None,
+            }
+        }
+
+        #[test]
+        fn stage26_url_shape() {
+            for (url, shaped) in [
+                ("https://h.example/mcp", true),
+                ("https://h.example:8443/sse", true),
+                ("https://h.example/mcp?token=x", true),
+                ("https://h.example/mcp#x", true),
+                ("https://u:p@h.example/mcp", true),
+                ("https://h.example/m%63p", true),
+                ("https://h.example/v1/mcp", false),
+                ("https://h.example/v1/mcp?x=1", false),
+                ("https://h.example", false),
+                ("https:///mcp", false),
+                ("http://h.example/mcp", false),
+            ] {
+                assert_eq!(url_shape(url), shaped, "{url}");
+            }
+        }
+
+        #[test]
+        fn stage26_claude_json_follows_claude_config_dir() {
+            let t = temp();
+            let home = t.path().join("home");
+            dir(&home);
+            dir(&home.join(".claude"));
+            let server = |name: &str| {
+                serde_json::json!({"mcpServers": {name: {"type": "http", "url": "https://x.example.invalid/mcp"}}})
+                    .to_string()
+            };
+            file(&home.join(".claude.json"), server("in-home").as_bytes());
+            file(
+                &home.join(".claude/.claude.json"),
+                server("in-config-dir").as_bytes(),
+            );
+            let request = Request {
+                kind: Kind::Mcp,
+                scan: true,
+                ids: vec![],
+                projects: vec![],
+            };
+            for (claude, path, name) in [
+                (None, home.join(".claude.json"), "claude:in-home"),
+                (
+                    Some(home.join(".claude")),
+                    home.join(".claude/.claude.json"),
+                    "claude:in-config-dir",
+                ),
+            ] {
+                let env = claude_env(t.path(), claude);
+                let registry = Registry::at(t.path().join("root")).unwrap();
+                let scan = run_with(&registry, &request, &env).unwrap();
+                assert_eq!(scan["sources"][0]["path"], path.to_str().unwrap());
+                assert_eq!(scan["sources"][0]["state"], "ok");
+                let ids: Vec<_> = scan["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|i| i["source"] == "claude")
+                    .map(|i| i["id"].clone())
+                    .collect();
+                assert_eq!(ids, [name]);
+            }
+        }
+
+        #[test]
+        fn stage26_scan_budget_stops_reading_packages() {
+            let t = temp();
+            let skills = t.path().join("skills");
+            dir(&skills);
+            for name in ["a", "b", "c"] {
+                dir(&skills.join(name));
+                file(&skills.join(name).join("SKILL.md"), &[b'x'; 10]);
+            }
+            let mut items = Vec::new();
+            let mut budget = 15;
+            let source = scan_skills(
+                "agents",
+                2,
+                Home::Ok(skills.clone()),
+                &t.path().join("root"),
+                None,
+                &mut items,
+                &mut budget,
+                None,
+            );
+            assert_eq!(source.state, "ok");
+            let reasons: Vec<_> = items.iter().map(|i| (i.id.as_str(), i.reason)).collect();
+            assert_eq!(
+                reasons,
+                [
+                    ("agents:a", None),
+                    ("agents:b", Some("too_large")),
+                    ("agents:c", Some("too_large"))
+                ]
+            );
+            // Only the selected IDs are read during an import.
+            let mut items = Vec::new();
+            let mut budget = MAX_SCAN_BYTES;
+            let want: BTreeSet<String> = ["agents:b".to_owned()].into();
+            scan_skills(
+                "agents",
+                2,
+                Home::Ok(skills),
+                &t.path().join("root"),
+                None,
+                &mut items,
+                &mut budget,
+                Some(&want),
+            );
+            let read: Vec<_> = items
+                .iter()
+                .filter(|i| matches!(i.payload, Payload::Skill(_)))
+                .map(|i| i.id.as_str())
+                .collect();
+            assert_eq!(read, ["agents:b"]);
+            assert_eq!(budget, MAX_SCAN_BYTES - 10);
+        }
+
+        #[test]
+        fn stage26_concurrent_write_between_items_stops_with_conflict() {
+            let t = temp();
+            for d in ["home", "claude", "codex"] {
+                dir(&t.path().join(d));
+            }
+            let servers = serde_json::json!({"mcpServers": {
+                "alpha": {"type": "http", "url": "https://alpha.example.invalid/mcp"},
+                "beta": {"type": "http", "url": "https://beta.example.invalid/mcp"},
+            }});
+            file(
+                &t.path().join("claude/.claude.json"),
+                servers.to_string().as_bytes(),
+            );
+            let registry = Registry::at(t.path().join("root")).unwrap();
+            let request = Request {
+                kind: Kind::Mcp,
+                scan: false,
+                ids: vec!["claude:alpha".into(), "claude:beta".into()],
+                projects: vec![],
+            };
+            BETWEEN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|root: &Path| {
+                    Registry::at(root.to_path_buf())
+                        .unwrap()
+                        .mcp(crate::share::mcp::cli::McpAction::Add {
+                            name: "other".into(),
+                            command: None,
+                            args: vec![],
+                            env_refs: vec![],
+                            url: Some("https://other.example.invalid/mcp".into()),
+                            header_refs: vec![],
+                        })
+                        .unwrap();
+                }));
+            });
+            let env = fake_env(t.path());
+            let result = run_with(&registry, &request, &env);
+            BETWEEN.with(|hook| *hook.borrow_mut() = None);
+            assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+            // The first item stays imported; a re-scan shows it.
+            let rescan = Request {
+                kind: Kind::Mcp,
+                scan: true,
+                ids: vec![],
+                projects: vec![],
+            };
+            let scan =
+                run_with(&Registry::at(t.path().join("root")).unwrap(), &rescan, &env).unwrap();
+            let state = |id: &str| {
+                scan["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["id"] == id)
+                    .unwrap()["state"]
+                    .clone()
+            };
+            assert_eq!(state("claude:alpha"), "imported");
+            assert_eq!(state("claude:beta"), "new");
+        }
     }
 }

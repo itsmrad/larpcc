@@ -351,9 +351,15 @@ revision after the last item commits.
   `claude_user`, `codex_config` or `claude_project`.
 - Source `state` is `ok`, `absent` or `refused`. `reason` is null unless
   refused: `relative_env`, `data_root_overlap`, `home_dir`, `shared_home`,
-  `not_owned`, `drifted`, `unsafe_path`, `too_many`, `too_large` or `invalid`.
+  `not_owned`, `drifted`, `unsafe_path`, `writable_by_others` (the file, or a
+  folder on the path, is group- or world-writable; the fix is
+  `chmod -R go-w <path>`), `too_many`, `too_large` or `invalid`.
   `path` is display data (the directory or file that is, or would be, read).
-- `SkillItem` is `{id,source,name,state,reason,sha256,files,bytes}`.
+- `SkillItem` is `{id,source,name,state,reason,sha256,files,bytes,skipped_entries,hidden_entry}`.
+  `skipped_entries` counts the `.DS_Store` files and `.git` entries the import
+  skips (null when unsupported); `hidden_entry` is the skill-relative path of
+  the first other dot entry in byte order when `reason` is `hidden_entry`,
+  else null.
 - `McpItem` is `{id,source,name,transport,state,reason,needs_setup,env_refs,header_refs,setup}`.
   `transport` is `stdio`, `http` or null when it cannot be determined.
   `env_refs` lists environment variable names; `header_refs` lists header
@@ -366,8 +372,17 @@ revision after the last item commits.
   order (opaque `~` IDs sort last).
 - Item `state` is `new`, `imported`, `changed` or `unsupported`. `reason` is
   null unless `unsupported`. Skill reasons: `name`, `collision`, `symlink`,
-  `not_directory`, `missing_skill_md`, `unsafe_path`, `too_large`,
-  `unreadable`. MCP reasons: `name`, `collision`, `transport`, `command_path`,
+  `not_directory`, `missing_skill_md`, `writable_by_others`, `not_owned`,
+  `acl`, `hidden_entry`, `unsafe_path`, `too_large`, `unreadable`. When the package reader
+  refuses a skill, the reason names the cause found in the skill folder, in
+  this order: `symlink` (the entry or something in it is a symbolic link),
+  `not_owned` (something belongs to another user), `writable_by_others`
+  (a folder or file is group- or world-writable; the fix is
+  `chmod -R go-w <path>`), `acl` (macOS: an access control list that cannot be
+  checked; the fix is `chmod -R -N <path>`); `unsafe_path` when none applies
+  (for example a hardlink). Before `acl`, `hidden_entry` reports a dot entry
+  other than the skipped `.DS_Store` files and `.git` entries; such skills are
+  imported by hand or after removing it. MCP reasons: `name`, `collision`, `transport`, `command_path`,
   `args`, `url`, `literal_header`, `bearer_token`, `option`, `env_name`,
   `secret_literal`, `too_many_refs`, `invalid`. `sha256`, `files` and `bytes`
   are null for unsupported skills.
@@ -523,14 +538,21 @@ was unchanged.
 
 A different existing binding without `--replace` is `conflict` (exit 2). It is
 returned before anything is downloaded. A release without a published digest
-is `unsupported` (exit 1). A run cancelled by SIGINT, SIGTERM or SIGHUP prints
-no envelope: it cleans up and exits by the signal.
+is `unsupported` (exit 1), and so is an archive with no regular executable
+under the expected member name. A run cancelled by SIGINT, SIGTERM or SIGHUP
+before the bind prints no envelope: it cleans up and exits by the signal, and
+the binding is unchanged. A signal ignored by the parent (`nohup`) stays
+ignored. Once the bind starts it completes, and the run reports as usual.
 
 With `--progress`, stderr carries NDJSON events:
 
 - `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
 - `{"event":"download","received":"<n>","total":"<n>"|null}`
 
+The stream is bounded. A phase event is sent once per phase change. While a
+download runs, a download event is sent at most once per second, and only when
+`received` changed. One final download event follows a successful transfer. A
+failed or cancelled transfer sends no final event.
 Stdout stays exactly one envelope.
 
 **`provider install PROVIDER --list-versions [--yes] --json`** returns
@@ -566,6 +588,55 @@ New error codes:
 
 These existing codes also apply: `usage` (an invalid version),
 `not_found` (a version or platform the vendor has not published),
-`too_large`, `busy` (another install of that provider is running) and `io`.
+`too_large`, `busy` (another install of that provider is running), `io`, and
+`unsupported`. For install, `unsupported` covers a release without a published
+digest, a release with no usable executable (for example a link member in the
+archive) and a missing system tool (`curl` or `tar`).
 For all three commands, `revision` is the registry revision that was observed,
 or null before a registry exists.
+
+## Unverified launch (stage 29, additive)
+
+Schema stays 1. See [Stage 29](../stages/29-unverified-launch.md).
+
+**`settings unverified-launch on --yes --json` / `settings unverified-launch off --json`**
+returns `settings.unverified-launch`. The data is the common mutation receipt
+(null `profile_id` and `name`) plus `unverified_launch`, the new value.
+`changed` is false when the value was already set. `on` without `--yes` is
+`usage` (exit 2). `--expected-revision` applies, and `--host` is refused.
+
+**`profile list --json`** data gains `unverified_launch: true` while the opt-in
+is on. It is absent while off, so older remote clients keep their exact shape;
+treat absent as false. The opt-in is Unix only.
+
+**`status NAME --json`** (`status.account`): `account` gains `unverified`
+(boolean). With the opt-in on and no qualification row, `state` is
+`signed_in`, `signed_out` or `unknown`, taken from the official status
+command's exit code only (0, 1, otherwise). In that case `email`, `plan` and
+`provider_version` are null and `unverified` is true. This is a third bounded
+exception next to stages 11 and 14. Output is captured under the stage 14
+bounds and dropped unread, and no account field is parsed from it.
+
+**`usage --json`**: LIVE rows gain `unverified` (boolean, optional; present on
+LIVE rows). With the opt-in on, `settings usage live on --acknowledge-risk`
+and `settings usage mode live` no longer return `live_disabled`.
+
+`run`, `login` and `logout` remain `json_native_io` with `--json`.
+
+**`shell-setup zsh --print --json` / `shell-setup zsh --apply --yes --json`**
+returns `shell-setup` with a null `revision`. The data has these fields:
+
+- `shell`: `"zsh"`;
+- `rc_path`: `$ZDOTDIR/.zshrc`, or `~/.zshrc` when `ZDOTDIR` is unset;
+- `block`: the exact three-line marked block;
+- `outcome`: `printed`, `applied` or `unchanged`;
+- `backup_path`: non-null only when `applied` changed an existing file.
+
+These errors apply:
+
+- `usage`: `--apply` without `--yes` (exit 2);
+- `unsafe_path`: an unsafe rc file, symlink target or directory, or a root
+  that cannot be quoted safely;
+- `conflict`: a different LarpCC block is present, or the file changed
+  during the update;
+- `unsupported`: Windows (exit 2).

@@ -508,6 +508,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "unverified": {
+              "type": "boolean",
+              "description": "Stage 29: true when the state came from the unverified plan (exit code only)."
             }
           },
           "required": [
@@ -533,6 +537,10 @@
             },
             "plan": {
               "type": "null"
+            },
+            "unverified": {
+              "type": "boolean",
+              "description": "Stage 29: true when the state came from the unverified plan (exit code only)."
             }
           },
           "required": [
@@ -1209,6 +1217,10 @@
           "items": {
             "$ref": "#/$defs/diagnostic"
           }
+        },
+        "unverified": {
+          "type": "boolean",
+          "description": "Stage 29: present on LIVE rows; true when read through the unverified plan."
         }
       },
       "required": [
@@ -2227,6 +2239,7 @@
                 "not_owned",
                 "drifted",
                 "unsafe_path",
+                "writable_by_others",
                 "too_many",
                 "too_large",
                 "invalid"
@@ -2285,6 +2298,7 @@
                 "not_owned",
                 "drifted",
                 "unsafe_path",
+                "writable_by_others",
                 "too_many",
                 "too_large",
                 "invalid"
@@ -2347,6 +2361,10 @@
                 "symlink",
                 "not_directory",
                 "missing_skill_md",
+                "writable_by_others",
+                "not_owned",
+                "acl",
+                "hidden_entry",
                 "unsafe_path",
                 "too_large",
                 "unreadable"
@@ -2391,6 +2409,30 @@
               "type": "null"
             }
           ]
+        },
+        "skipped_entries": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16777216
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hidden_entry": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -2401,7 +2443,9 @@
         "reason",
         "sha256",
         "files",
-        "bytes"
+        "bytes",
+        "skipped_entries",
+        "hidden_entry"
       ],
       "additionalProperties": false
     },
@@ -2716,6 +2760,10 @@
               "items": {
                 "$ref": "#/$defs/profile"
               }
+            },
+            "unverified_launch": {
+              "type": "boolean",
+              "description": "Stage 29 opt-in (Unix): run, sign-in, status and LIVE usage without a qualification row. Present only while it is on; treat absent as false."
             }
           },
           "required": [
@@ -4659,6 +4707,152 @@
           "const": 1
         },
         "command": {
+          "const": "settings.unverified-launch"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "changed": {
+              "type": "boolean"
+            },
+            "profile_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/name"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/diagnostic"
+              }
+            },
+            "unverified_launch": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "changed",
+            "profile_id",
+            "name",
+            "warnings",
+            "unverified_launch"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "shell-setup"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "null"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "shell": {
+              "const": "zsh"
+            },
+            "rc_path": {
+              "type": "string",
+              "pattern": "^/.*\\.zshrc$"
+            },
+            "block": {
+              "type": "string",
+              "pattern": "^# >>> larpcc >>>\\nexport PATH=\"/[^\"\\\\$`:\\n]*/bin:\\$PATH\"\\n# <<< larpcc <<<\\n$"
+            },
+            "outcome": {
+              "enum": [
+                "printed",
+                "applied",
+                "unchanged"
+              ]
+            },
+            "backup_path": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^/.*/\\.zshrc\\.larpcc-backup-[0-9]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "shell",
+            "rc_path",
+            "block",
+            "outcome",
+            "backup_path"
+          ],
+          "additionalProperties": false,
+          "description": "Stage 29 zsh PATH block; only `applied` ever has a backup_path."
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
           "const": "settings.usage.mode"
         },
         "ok": {
@@ -5219,7 +5413,9 @@
             "mcp.import",
             "provider.install",
             "provider.install.versions",
-            "provider.uninstall"
+            "provider.uninstall",
+            "settings.unverified-launch",
+            "shell-setup"
           ]
         },
         "ok": {
