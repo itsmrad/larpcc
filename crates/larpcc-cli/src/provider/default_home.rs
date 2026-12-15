@@ -3,14 +3,16 @@
 //! the data root's ancestors, `$HOME`, and Claude's `~/.claude.json` are used;
 //! nothing inside a home is opened, read, hashed or listed.
 use crate::registry::{Error, ProfileName, Provider, Registry};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 pub(crate) const SUPPORTED: bool = cfg!(unix);
 pub(crate) const UNSUPPORTED_MESSAGE: &str = "Profile adoption is supported on macOS and Linux.";
 
 /// Why a located home may not be adopted. The wire names are fixed.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(unix), allow(dead_code, reason = "adoption is macOS/Linux only"))]
 pub(crate) enum Refusal {
     /// The override variable is set but not an absolute path.
     RelativeEnv,
@@ -23,6 +25,7 @@ pub(crate) enum Refusal {
     /// Another user owns the home.
     NotOwned,
 }
+#[cfg(unix)]
 impl Refusal {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -35,7 +38,7 @@ impl Refusal {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code, reason = "adoption is macOS/Linux only"))]
+#[cfg(unix)]
 pub(crate) fn default_name(provider: Provider) -> ProfileName {
     ProfileName::parse(match provider {
         Provider::Claude => "claude-default",
