@@ -610,7 +610,7 @@ fn stage26_duplicates_limits_permissions_and_urls() {
         f.command_for(&f.install_larp(), &["cc", "mcp", "import", "--scan"]),
         0,
     );
-    assert!(common::stdout(&human).contains(&format!("chmod -R go-w {}", config.display())));
+    assert!(common::stdout(&human).contains(&format!("chmod -R go-w '{}'", config.display())));
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
 
     // A wrong URL path is `url`; `/w/app/` and `/w/app` are one project.
@@ -707,11 +707,11 @@ fn stage26_skill_items_name_the_permission_problem() {
     ))
     .to_owned();
     assert!(
-        human.contains(&format!("chmod -R go-w {}", loose.display())),
+        human.contains(&format!("chmod -R go-w '{}'", loose.display())),
         "{human}"
     );
     assert!(
-        human.contains(&format!("chmod -R go-w {}", deep.display())),
+        human.contains(&format!("chmod -R go-w '{}'", deep.display())),
         "{human}"
     );
     assert!(human.contains("is a symbolic link"), "{human}");
@@ -749,6 +749,14 @@ fn stage26_import_skips_ds_store_and_git() {
     let linked = agents(&f).join("linked-git");
     skill(&linked, "linked\n");
     std::os::unix::fs::symlink(&outside, linked.join(".git")).unwrap();
+    // A `.git` regular file (a submodule or worktree pointer) is skipped unread.
+    let pointer = agents(&f).join("submodule");
+    skill(&pointer, "submodule\n");
+    create_file(&pointer.join(".git"), b"gitdir: ../x GITFILE-SENTINEL\n");
+    // A `.git` FIFO is neither skipped nor opened: it is a hidden entry.
+    let odd = agents(&f).join("odd-git");
+    skill(&odd, "odd\n");
+    fifo(&odd.join(".git"));
     // Any other dot entry is `hidden_entry`, named in JSON and human output.
     let env = agents(&f).join("with-env");
     skill(&env, "env\n");
@@ -761,6 +769,12 @@ fn stage26_import_skips_ds_store_and_git() {
     assert_eq!(repo_item["files"], 2);
     assert_eq!(repo_item["skipped_entries"], 3);
     assert_eq!(repo_item["hidden_entry"], Value::Null);
+    let pointer_item = by_id(&scan, "agents:submodule");
+    assert_eq!(pointer_item["state"], "new", "{scan}");
+    assert_eq!(pointer_item["files"], 1);
+    assert_eq!(pointer_item["skipped_entries"], 1);
+    assert_eq!(by_id(&scan, "agents:odd-git")["reason"], "hidden_entry");
+    assert_eq!(by_id(&scan, "agents:odd-git")["hidden_entry"], ".git");
     let linked_item = by_id(&scan, "agents:linked-git");
     assert_eq!(linked_item["state"], "new", "{scan}");
     assert_eq!(linked_item["skipped_entries"], 1);
@@ -786,15 +800,21 @@ fn stage26_import_skips_ds_store_and_git() {
             "import",
             "agents:repo",
             "agents:linked-git",
+            "agents:submodule",
             "--expected-revision",
             "0",
         ],
         0,
     );
-    assert_eq!(imported["data"]["imported"].as_array().unwrap().len(), 2);
+    assert_eq!(imported["data"]["imported"].as_array().unwrap().len(), 3);
     let stored = root_bytes(&f);
     assert!(contains(&stored, "guide\n"));
-    for sentinel in ["DSSTORE-SENTINEL", "GIT-SENTINEL", "ENV-SENTINEL"] {
+    for sentinel in [
+        "DSSTORE-SENTINEL",
+        "GIT-SENTINEL",
+        "GITFILE-SENTINEL",
+        "ENV-SENTINEL",
+    ] {
         assert!(!contains(&stored, sentinel), "{sentinel} copied");
     }
     let rescan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
@@ -815,4 +835,42 @@ fn stage26_import_skips_ds_store_and_git() {
         1,
     );
     assert_eq!(add["ok"], false, "{add}");
+}
+
+#[test]
+fn stage26_hint_paths_use_the_folder_name_and_are_quoted() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = prepared();
+    // A HOME with a space and a quote, and a folder name in uppercase.
+    let home = f.temp.path().join("Bob's home");
+    mkdirs(&home);
+    let loose = home.join(".agents/skills/Loose");
+    skill(&loose, "loose\n");
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o775)).unwrap();
+    let mut command = f.command_for(&f.install_larp(), &["cc", "skills", "import", "--scan"]);
+    command.env("HOME", &home);
+    let human = common::stdout(&common::exec(command, 0));
+    let quoted = format!("'{}'", loose.display().to_string().replace('\'', r"'\''"));
+    assert!(
+        quoted.contains(r"Bob'\''s home/.agents/skills/Loose'"),
+        "{quoted}"
+    );
+    assert!(
+        human.contains("agents:loose  unsupported (writable_by_others)"),
+        "{human}"
+    );
+    assert!(
+        human.contains(&format!("chmod -R go-w {quoted} ")),
+        "{human}"
+    );
+    // The JSON is unchanged: no path field on items.
+    let mut command = f.command_for(
+        &f.install_larp(),
+        &["cc", "skills", "import", "--scan", "--json"],
+    );
+    command.env("HOME", &home);
+    let json: Value = serde_json::from_slice(&common::exec(command, 0).stdout).unwrap();
+    let item = by_id(&json, "agents:loose");
+    assert_eq!(item["reason"], "writable_by_others");
+    assert!(item.get("path").is_none());
 }
