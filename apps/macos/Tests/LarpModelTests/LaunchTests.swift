@@ -81,7 +81,7 @@ final class LaunchTests: XCTestCase {
         }
         func result(_ outcome: String, backup: String?) throws -> ShellSetupResult {
             let object: [String: Any] = ["shell": "zsh", "rc_path": "/Users/me/.zshrc", "outcome": outcome,
-                                         "block": "", "backup_path": backup ?? NSNull()]
+                                         "block": "", "backup_path": backup.map { $0 as Any } ?? NSNull()]
             return try JSONDecoder().decode(ShellSetupResult.self, from: JSONSerialization.data(withJSONObject: object))
         }
         XCTAssertEqual(try result("applied", backup: nil).message, "LarpCC created /Users/me/.zshrc with its commands.")
