@@ -203,6 +203,7 @@ final class AppStore: ObservableObject {
                 let loaded = try await Task.detached { try await load() }.value
                 guard generation == token, !Task.isCancelled else { return }
                 client = loaded.client
+                isFixture = false
                 // Selected from here on: a failed first read is retried by an ordinary Refresh.
                 selectedPath = loaded.path
                 larpVersion = loaded.version

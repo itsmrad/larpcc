@@ -68,9 +68,10 @@ enum SettingsSnapshot {
             ("taller", NSSize(width: narrow, height: high)),
             ("wider and shorter", NSSize(width: wide, height: low)),
             ("narrower and taller", NSSize(width: narrow, height: high)),
-        ].filter { _, size in
+        ].filter { target in
             // A size that can't fit between the minimum and the screen proves nothing.
-            size.width >= minimum.width && size.width <= visible.width && size.height >= minimum.height
+            let size = target.1
+            return size.width >= minimum.width && size.width <= visible.width && size.height >= minimum.height
                 && size.height <= visible.height
         }
         if high - low < 20 { log("resize: screen too small to test height"); return false }
