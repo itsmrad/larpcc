@@ -55,3 +55,17 @@ jobs:
           test "$(stat -f '%Lp' dist/LarpCC.app/Contents/Helpers/larp)" = 755
           dist/LarpCC.app/Contents/Helpers/larp --version --json
           plutil -extract LarpCCLarpVersion raw dist/LarpCC.app/Contents/Info.plist
+      - name: Zip unsigned app
+        id: zip
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          ditto -c -k --keepParent dist/LarpCC.app LarpCC-unsigned.zip
+          echo "short=${HEAD_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Upload unsigned app
+        uses: actions/upload-artifact@v4
+        with:
+          name: LarpCC-unsigned-${{ steps.zip.outputs.short }}
+          path: apps/macos/LarpCC-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7
