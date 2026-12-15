@@ -3,20 +3,21 @@ Manage Claude Code and Codex profiles
 Usage: larp cc [OPTIONS] <COMMAND>
 
 Commands:
-  host      Manage SSH hosts and machine catalogs
-  usage     Read LOCAL usage for one or all active profiles
-  settings  Read or change usage settings
-  app       Bind or open a verified desktop app (ChatGPT on macOS; Claude closed)
-  skills    Manage explicit skill packages and per-profile sharing
-  mcp       Manage reference-only MCP definitions and per-profile switches
-  provider  Manage native provider bindings
-  run       Launch a profile (qualification pending; disabled in this build)
-  login     Authenticate a profile
-  status    Show profile account status
-  logout    Log out a profile
-  profile   Manage profile records (no login, no provider launch)
-  alias     Manage root-bound alias commands (no PATH or shell edits)
-  doctor    Report local metadata; --detect-versions runs a reviewed version-only probe
+  host         Manage SSH hosts and machine catalogs
+  usage        Read LOCAL usage for one or all active profiles
+  settings     Read or change usage and unverified-launch settings
+  app          Bind or open a verified desktop app (ChatGPT on macOS; Claude closed)
+  skills       Manage explicit skill packages and per-profile sharing
+  mcp          Manage reference-only MCP definitions and per-profile switches
+  provider     Manage native provider bindings
+  run          Launch a profile (needs a qualification row or unverified launch)
+  login        Authenticate a profile
+  status       Show profile account status
+  logout       Log out a profile
+  profile      Manage profile records (no login, no provider launch)
+  alias        Manage root-bound alias commands (see shell-setup for PATH)
+  shell-setup  Add the alias commands folder to zsh's PATH
+  doctor       Report local metadata; --detect-versions runs a reviewed version-only probe
 
 Options:
       --json                                   Emit one local metadata JSON envelope

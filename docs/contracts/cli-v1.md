@@ -512,3 +512,47 @@ These existing codes also apply: `usage` (an invalid version),
 `too_large`, `busy` (another install of that provider is running) and `io`.
 For all three commands, `revision` is the registry revision that was observed,
 or null before a registry exists.
+
+## Unverified launch (stage 29, additive)
+
+Schema stays 1. See [Stage 29](../stages/29-unverified-launch.md).
+
+**`settings unverified-launch on --yes --json` / `settings unverified-launch off --json`**
+returns `settings.unverified-launch`. The data is the common mutation receipt
+(null `profile_id` and `name`) plus `unverified_launch`, the new value.
+`changed` is false when the value was already set. `on` without `--yes` is
+`usage` (exit 2). `--expected-revision` applies, and `--host` is refused.
+
+**`profile list --json`** data gains `unverified_launch` (boolean). Older producers, including older remote receivers, omit it; treat that as false.
+
+**`status NAME --json`** (`status.account`): `account` gains `unverified`
+(boolean). With the opt-in on and no qualification row, `state` is
+`signed_in`, `signed_out` or `unknown`, taken from the official status
+command's exit code only (0, 1, otherwise). In that case `email`, `plan` and
+`provider_version` are null and `unverified` is true. This is a third bounded
+exception next to stages 11 and 14. Output is captured under the stage 14
+bounds and dropped unread, and no account field is parsed from it.
+
+**`usage --json`**: LIVE rows gain `unverified` (boolean, optional; present on
+LIVE rows). With the opt-in on, `settings usage live on --acknowledge-risk`
+and `settings usage mode live` no longer return `live_disabled`.
+
+`run`, `login` and `logout` remain `json_native_io` with `--json`.
+
+**`shell-setup zsh --print --json` / `shell-setup zsh --apply --yes --json`**
+returns `shell-setup` with a null `revision`. The data has these fields:
+
+- `shell`: `"zsh"`;
+- `rc_path`: `$ZDOTDIR/.zshrc`, or `~/.zshrc` when `ZDOTDIR` is unset;
+- `block`: the exact three-line marked block;
+- `outcome`: `printed`, `applied` or `unchanged`;
+- `backup_path`: non-null only when `applied` changed an existing file.
+
+These errors apply:
+
+- `usage`: `--apply` without `--yes` (exit 2);
+- `unsafe_path`: an unsafe rc file, symlink target or directory, or a root
+  that cannot be quoted safely;
+- `conflict`: a different LarpCC block is present, or the file changed
+  during the update;
+- `unsupported`: Windows (exit 2).

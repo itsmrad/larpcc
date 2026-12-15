@@ -139,7 +139,7 @@ fn main() -> std::process::ExitCode {
         None
     };
     let result = registry::Registry::locate()
-        .and_then(|r| r.admission_snapshot(&name, |_| true).map(|s| s.target))
+        .and_then(|r| r.admission_snapshot(&name, |_, _| true).map(|s| s.target))
         .and_then(|t| legacy::plan(&t, args, &std::env::vars_os().collect::<Vec<_>>()))
         .and_then(|p| legacy::execute(&p));
     match result {

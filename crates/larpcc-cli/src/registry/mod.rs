@@ -139,12 +139,22 @@ impl Registry {
         &self,
         name: &ProfileName,
     ) -> Result<crate::launch::admission::AdmissionSnapshot, Error> {
-        self.admission_snapshot(name, |_| true)
+        self.admission_snapshot(name, |_, _| true)
+    }
+    /// Stage 29 opt-in from one read-only registry load; never creates the root.
+    pub(crate) fn unverified_launch(&self) -> Result<bool, Error> {
+        let _ancestors = crate::platform::anchor(self.root())?.ancestors;
+        Ok(store::load(self.root())?.unverified_launch)
+    }
+    pub(crate) fn set_unverified_launch(&self, on: bool) -> Result<bool, Error> {
+        let (changed, revision) = store::set_unverified_launch(self.root(), on, self.expected)?;
+        self.observed.set(Some(revision));
+        Ok(changed)
     }
     pub(crate) fn admission_snapshot(
         &self,
         name: &ProfileName,
-        candidate: impl Fn(Provider) -> bool,
+        candidate: impl Fn(Provider, bool) -> bool,
     ) -> Result<crate::launch::admission::AdmissionSnapshot, Error> {
         let _ancestors = crate::platform::anchor(self.root())?.ancestors;
         let mut held = store::fixed(self.root())?;
@@ -172,7 +182,7 @@ impl Registry {
                     .map_err(|_| Error::AdmissionChanged)?,
             );
         }
-        if !candidate(profile.provider) {
+        if !candidate(profile.provider, data.unverified_launch) {
             return Err(Error::QualificationPending);
         }
         store::require_current_layout(&data)?;
@@ -223,6 +233,7 @@ impl Registry {
             crate::provider::validate(profile.provider, &binding.executable, self.root())?;
         Ok(crate::launch::admission::AdmissionSnapshot {
             revision: data.revision,
+            unverified_launch: data.unverified_launch,
             homes,
             held,
             target: LaunchTarget {

@@ -15,6 +15,63 @@ pub(crate) const ROUTING_NOTICE: &str = "Profiles select native state, not a ver
 pub(crate) const AUTH_NOTICE: &str = "Quiesce relevant sessions before authentication changes. Refresh and logout may affect grants and integrations.";
 pub(crate) const AUTH_HELP: &str = "Profiles select native state, not a verified account, model or endpoint. Native project, configuration and administrator policy still apply. Provider restrictions remain possible.\nQuiesce relevant sessions before authentication changes. Refresh and logout may affect grants and integrations.";
 pub(crate) const ROWS: &[ArtifactRow] = &[];
+pub(crate) const UNVERIFIED_NOTICE: &str =
+    "Isolation for this version is not verified yet (unverified launch is on).";
+// Stage 29: built-in command vectors used only when no qualification row exists for the
+// operation and provider and the user turned unverified launch on. Confirmed against
+// the official CLI help (docs/stages/29-unverified-launch.md); every other check stays.
+const fn unverified(
+    provider: Provider,
+    operation: Operation,
+    argv: &'static [&'static str],
+) -> ArtifactRow {
+    ArtifactRow {
+        provider,
+        release: "unverified",
+        sha256: [0; 32],
+        install_kind: "unverified",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        operation,
+        interface: "unverified",
+        backend: "unverified",
+        policy_revision: 0,
+        argv,
+        run_arg_vectors: &[],
+        denied_env: &[],
+        paths: &[],
+        evidence: "docs/stages/29-unverified-launch.md",
+    }
+}
+// Usage vectors equal `usage_argv`, which admission still enforces for Usage.
+static UNVERIFIED_ROWS: [ArtifactRow; 10] = [
+    unverified(Provider::Claude, Operation::Run, &[]),
+    unverified(Provider::Claude, Operation::Login, &["auth", "login"]),
+    unverified(Provider::Claude, Operation::Status, &["auth", "status"]),
+    unverified(Provider::Claude, Operation::Logout, &["auth", "logout"]),
+    unverified(Provider::Codex, Operation::Run, &[]),
+    unverified(Provider::Codex, Operation::Login, &["login"]),
+    unverified(Provider::Codex, Operation::Status, &["login", "status"]),
+    unverified(Provider::Codex, Operation::Logout, &["logout"]),
+    unverified(Provider::Codex, Operation::Usage, &["app-server"]),
+    unverified(
+        Provider::Claude,
+        Operation::Usage,
+        &[
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    ),
+];
+fn unverified_row(provider: Provider, op: Operation) -> Option<&'static ArtifactRow> {
+    UNVERIFIED_ROWS
+        .iter()
+        .find(|r| r.provider == provider && r.operation == op)
+}
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +121,7 @@ pub(crate) struct NativePath {
 }
 pub(crate) struct AdmissionSnapshot {
     pub revision: u64,
+    pub unverified_launch: bool,
     pub target: LaunchTarget,
     pub homes: Vec<(ProfileId, FileIdentity)>,
     pub held: Vec<CheckedObject>,
@@ -81,6 +139,8 @@ pub(crate) struct Admitted<'a> {
     pub row: &'a ArtifactRow,
     pub artifact: CheckedArtifact,
     pub plan: LaunchPlan,
+    /// The row is a Stage 29 unverified plan, not a qualification row.
+    pub unverified: bool,
 }
 pub(crate) struct AuthGuard {
     file: File,
@@ -108,6 +168,11 @@ pub(crate) fn usage_rows() -> &'static [ArtifactRow] {
         return rows;
     }
     ROWS
+}
+
+/// LIVE usage is admissible: a reviewed Usage row, or the Stage 29 opt-in (Unix only).
+pub(crate) fn usage_admissible(unverified_launch: bool) -> bool {
+    usage_qualified() || (cfg!(unix) && unverified_launch)
 }
 
 pub(crate) fn usage_qualified() -> bool {
@@ -193,9 +258,13 @@ pub(crate) fn invoke(
     yes: bool,
     rows: &[ArtifactRow],
 ) -> Result<u32, Error> {
-    // This check precedes even root/environment discovery.
+    // Without a reviewed candidate, only a read-only opt-in check precedes refusal.
     if !rows.iter().any(|r| candidate(r, op)) {
-        return Err(Error::QualificationPending);
+        let registry = Registry::locate().map_err(|_| Error::QualificationPending)?;
+        if !registry.unverified_launch().unwrap_or(false) {
+            return Err(Error::QualificationPending);
+        }
+        return invoke_with(registry, op, name, args, yes, rows);
     }
     invoke_with(Registry::locate()?, op, name, args, yes, rows)
 }
@@ -208,7 +277,9 @@ pub(crate) fn invoke_pinned(
     args: Vec<OsString>,
     rows: &[ArtifactRow],
 ) -> Result<u32, Error> {
-    if !rows.iter().any(|r| candidate(r, Operation::Run)) {
+    if !rows.iter().any(|r| candidate(r, Operation::Run))
+        && !registry.unverified_launch().unwrap_or(false)
+    {
         return Err(Error::QualificationPending);
     }
     invoke_with(registry, Operation::Run, name, Some(args), false, rows)
@@ -268,7 +339,10 @@ fn invoke_with(
     #[cfg(unix)]
     let admitted = {
         let mut admitted = admitted;
-        if admitted.row.operation == Operation::Run && admitted.row.provider == Provider::Claude {
+        if admitted.row.operation == Operation::Run
+            && admitted.row.provider == Provider::Claude
+            && !admitted.unverified
+        {
             crate::registry::usage::data::hook::attach_to_launch(&registry, &mut admitted)?;
         }
         admitted
@@ -294,15 +368,27 @@ fn admit_with_defaults<'a>(
     rows: &'a [ArtifactRow],
     env: &[OsString],
 ) -> Result<Admitted<'a>, Error> {
-    if !rows.iter().any(|r| candidate(r, op)) {
+    let reviewed = |p: Provider| rows.iter().any(|r| candidate(r, op) && r.provider == p);
+    if !rows.iter().any(|r| candidate(r, op)) && !registry.unverified_launch().unwrap_or(false) {
         return Err(Error::QualificationPending);
     }
-    let mut snapshot = registry.admission_snapshot(name, |p| {
-        rows.iter().any(|r| candidate(r, op) && r.provider == p)
-    })?;
+    // The opt-in is re-read from the same snapshot that admission revalidates.
+    let mut snapshot =
+        registry.admission_snapshot(name, |p, unverified| reviewed(p) || unverified)?;
     let t = &snapshot.target;
     let artifact = checked_artifact(&t.resolved_executable, registry.root())?;
-    let row = select_row(rows, op, t.profile.provider, artifact.sha256)?;
+    // Only a missing qualification row is replaced; a reviewed row still requires its digest.
+    let (row, unverified) = if reviewed(t.profile.provider) {
+        (
+            select_row(rows, op, t.profile.provider, artifact.sha256)?,
+            false,
+        )
+    } else {
+        let row = unverified_row(t.profile.provider, op)
+            .filter(|_| snapshot.unverified_launch)
+            .ok_or(Error::QualificationPending)?;
+        (row, true)
+    };
     let variable = match t.profile.provider {
         Provider::Claude => "CLAUDE_CONFIG_DIR",
         Provider::Codex => "CODEX_HOME",
@@ -330,7 +416,17 @@ fn admit_with_defaults<'a>(
         label: "argument syntax",
     };
     let mut argv: Vec<_> = row.argv.iter().map(OsString::from).collect();
-    if op == Operation::Run && registry.alias_pin.is_none() {
+    if unverified && op == Operation::Run {
+        // Unverified run and alias dispatch forward every argument unchanged, never logged.
+        argv.extend(args.unwrap_or_else(|| {
+            t.profile
+                .launch_args
+                .iter()
+                .flatten()
+                .map(OsString::from)
+                .collect()
+        }));
+    } else if op == Operation::Run && registry.alias_pin.is_none() {
         let args = args.unwrap_or_else(|| {
             t.profile
                 .launch_args
@@ -379,6 +475,7 @@ fn admit_with_defaults<'a>(
         row,
         artifact,
         plan,
+        unverified,
     })
 }
 fn env_equal(a: &[u8], b: &[u8]) -> bool {
@@ -625,6 +722,9 @@ pub(crate) fn revalidate_guard(root: &Path, id: ProfileId, guard: &AuthGuard) ->
 pub(crate) fn dispatch(a: Admitted<'_>, _guard: Option<AuthGuard>) -> Result<u32, Error> {
     // Admitted and AuthGuard own their path handles until the explicit drops after reap.
     eprintln!("{ROUTING_NOTICE}");
+    if a.unverified {
+        eprintln!("{UNVERIFIED_NOTICE}");
+    }
     if a.row.operation != Operation::Run {
         eprintln!("{AUTH_NOTICE}");
     }

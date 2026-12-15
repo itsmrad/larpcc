@@ -438,7 +438,10 @@ fn profile(value: &Value) -> bool {
 
 fn profile_list(value: &Value) -> bool {
     let mut aliases = HashSet::new();
-    fields(value, &["profiles"])
+    // Stage 29 receivers add the opt-in; older receivers omit it.
+    (fields(value, &["profiles"])
+        || (fields(value, &["profiles", "unverified_launch"])
+            && value["unverified_launch"].is_boolean()))
         && named_rows(&value["profiles"], profile)
         && unique_ids(&value["profiles"])
         && array(&value["profiles"], |p| {
