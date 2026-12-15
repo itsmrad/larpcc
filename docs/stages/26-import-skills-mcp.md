@@ -70,7 +70,11 @@ with `too_many`.
   stops and reports what it found, else `unsafe_path`. Human output prints the
   fix under the item, using the folder's real name (or only the source path
   when that name is not printable ASCII), with every path single-quoted for
-  the shell (`'` becomes `'\''`). The JSON carries no paths for items.
+  the shell (`'` becomes `'\''`). The JSON carries no paths for items. Human
+  output prints a path (on `Source` lines, in hints and in fix commands) only
+  when it is entirely printable ASCII (0x20-0x7e); otherwise it prints
+  `<path with unprintable characters>` and leaves the command out, so control
+  characters in a home or project path never reach the terminal.
 - Import only (plain `skills add` is unchanged): inside a skill, exactly
   `.DS_Store` regular files and `.git` folders, regular files (submodule or
   worktree pointers) or symlinks are skipped. The name is checked first, and

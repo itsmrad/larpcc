@@ -133,21 +133,49 @@ fn quote(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
-/// The fix shown under a refused source or skill, for reasons the user can fix.
+/// Shown instead of a path that is not entirely printable ASCII.
+const UNPRINTABLE: &str = "<path with unprintable characters>";
+
+/// The path if every byte is printable ASCII (0x20-0x7e), so terminal
+/// control characters in a home or project path are never printed.
+fn printable(path: &str) -> Option<&str> {
+    path.bytes()
+        .all(|b| (0x20..=0x7e).contains(&b))
+        .then_some(path)
+}
+
+/// Every path the import's human output prints goes through here.
+fn shown(path: &str) -> &str {
+    printable(path).unwrap_or(UNPRINTABLE)
+}
+
+/// The fix shown under a refused source or skill, for reasons the user can
+/// fix. The command is left out when the path is not printable.
 fn reason_hint(reason: &str, path: &str) -> Option<String> {
-    let path = quote(path);
-    Some(match reason {
-        "writable_by_others" => format!(
-            "Other users can write to it. Fix the permissions, then scan again: chmod -R go-w {path} (and any group-writable parent folder)"
+    let (advice, command, tail) = match reason {
+        "writable_by_others" => (
+            "Other users can write to it. Fix the permissions, then scan again",
+            "chmod -R go-w",
+            " (and any group-writable parent folder)",
         ),
-        "not_owned" => format!(
-            "It, or something in it, belongs to another user. Make it yours, then scan again: sudo chown -R \"$(id -un)\" {path}"
+        "not_owned" => (
+            "It, or something in it, belongs to another user. Make it yours, then scan again",
+            "sudo chown -R \"$(id -un)\"",
+            "",
         ),
-        "symlink" => "It, or something in it, is a symbolic link, which Larp CC never follows. If it points into another folder listed here, import it from there.".to_owned(),
-        "acl" => format!(
-            "It, or something in it, has an access control list Larp CC cannot check. Remove it, then scan again: chmod -R -N {path}"
+        "symlink" => {
+            return Some("It, or something in it, is a symbolic link, which Larp CC never follows. If it points into another folder listed here, import it from there.".to_owned());
+        }
+        "acl" => (
+            "It, or something in it, has an access control list Larp CC cannot check. Remove it, then scan again",
+            "chmod -R -N",
+            "",
         ),
         _ => return None,
+    };
+    Some(match printable(path) {
+        Some(path) => format!("{advice}: {command} {}{tail}", quote(path)),
+        None => format!("{advice}. Path: {UNPRINTABLE}"),
     })
 }
 
@@ -167,7 +195,7 @@ pub(crate) fn human(data: &Value, paths: &BTreeMap<String, String>) -> String {
                 out,
                 "Source {}: {} [{}]",
                 text(&s["id"]),
-                text(&s["path"]),
+                shown(&text(&s["path"])),
                 state
             );
             if s["reason"] == "writable_by_others" {
@@ -416,8 +444,9 @@ mod unix {
     }
 
     /// `package_cause` with `left` listed entries in all; once they are spent
-    /// the walk stops, and `acl` is not tried.
+    /// the walk stops (`truncated`), and `acl` is not tried.
     fn package_cause_within(dir: &Path, mut left: usize) -> (&'static str, Option<String>) {
+        let mut truncated = false;
         // SAFETY: geteuid takes no arguments and has no memory safety preconditions.
         let me = unsafe { libc::geteuid() };
         let mut paths = Vec::new();
@@ -426,6 +455,7 @@ mod unix {
         let mut hidden: Option<String> = None;
         while let Some((path, depth)) = stack.pop() {
             if left == 0 {
+                truncated = true;
                 break;
             }
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -446,6 +476,7 @@ mod unix {
             if meta.is_dir() && !meta.file_type().is_symlink() && depth < pkg::MAX_DEPTH {
                 for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
                     if left == 0 {
+                        truncated = true;
                         break;
                     }
                     left -= 1;
@@ -476,7 +507,7 @@ mod unix {
             (Some(1), _) => ("not_owned", None),
             (Some(_), _) => ("writable_by_others", None),
             (None, Some(name)) => ("hidden_entry", Some(name)),
-            (None, None) if left > 0 && paths.iter().any(|p| crate::platform::acl_refused(p)) => {
+            (None, None) if !truncated && paths.iter().any(|p| crate::platform::acl_refused(p)) => {
                 ("acl", None)
             }
             (None, None) => ("unsafe_path", None),
@@ -1474,6 +1505,32 @@ mod unix {
             assert_eq!(package_cause_within(&skill, 2).0, "unsafe_path");
             assert_eq!(package_cause_within(&skill, 3).0, "writable_by_others");
             assert_eq!(package_cause(&skill).0, "writable_by_others");
+        }
+
+        #[test]
+        fn stage26_unprintable_paths_are_never_printed() {
+            use super::super::{UNPRINTABLE, human, reason_hint};
+            for bad in ["/h\x1b]0;x\x07/a", "/h\nb", "/h\u{e9}"] {
+                for reason in ["writable_by_others", "not_owned", "acl"] {
+                    let hint = reason_hint(reason, bad).unwrap();
+                    assert!(hint.ends_with(&format!(". Path: {UNPRINTABLE}")), "{hint}");
+                    assert!(!hint.contains("chmod") && !hint.contains("chown"), "{hint}");
+                }
+                let data = serde_json::json!({
+                    "sources": [{"id": "agents", "path": bad, "state": "refused", "reason": "writable_by_others"}],
+                    "items": [{"id": "agents:x", "source": "agents", "name": "x", "state": "unsupported",
+                               "reason": "writable_by_others", "files": null, "hidden_entry": null}],
+                });
+                let paths = [("agents:x".to_owned(), format!("{bad}/x"))].into();
+                let out = human(&data, &paths);
+                assert!(
+                    out.bytes()
+                        .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)),
+                    "{out:?}"
+                );
+                assert_eq!(out.matches(UNPRINTABLE).count(), 3, "{out}");
+                assert_eq!(out.lines().count(), 4, "{out}");
+            }
         }
 
         #[test]
