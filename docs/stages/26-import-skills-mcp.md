@@ -61,7 +61,8 @@ with `too_many`.
   `invalid`.
 - Skills are read through the `skills add` package reader: no-follow,
   regular files only, no symlinks or hardlinks, no dot or credential names,
-  1,000 files / 16 MiB / 16 levels, portable names. The bytes are hashed and
+  1,000 files / 16 MiB / 16 levels, portable names; one scan holds at most 256 MiB of
+  package bytes in all, and later skills are `too_large`. The bytes are hashed and
   **copied** into the managed store; the source is never linked.
 - MCP: only the command path, arguments, environment variable **names** and
   `env_http_headers` / `${VAR}` header references are kept. Environment

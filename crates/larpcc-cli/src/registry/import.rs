@@ -190,6 +190,8 @@ mod unix {
 
     const MAX_ENTRIES: usize = 256;
     const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+    /// Packages held in memory by one scan, across all sources.
+    const MAX_SCAN_BYTES: u64 = 256 * 1024 * 1024;
 
     enum Home {
         Ok(PathBuf),
@@ -338,6 +340,7 @@ mod unix {
         root: &Path,
         provider: Option<Provider>,
         items: &mut Vec<Item>,
+        budget: &mut u64,
     ) -> Source {
         let source = |path: PathBuf, state, reason| Source {
             id: id.into(),
@@ -401,7 +404,13 @@ mod unix {
                         match pkg::source_directory(&path)
                             .and_then(|(object, _held)| Package::source(&path, &object.identity))
                         {
-                            Ok(package) => (None, Payload::Skill(package)),
+                            Ok(package) if package.stats().1 > *budget => {
+                                (Some("too_large"), Payload::None)
+                            }
+                            Ok(package) => {
+                                *budget -= package.stats().1;
+                                (None, Payload::Skill(package))
+                            }
                             Err(error) => (Some(package_reason(error)), Payload::None),
                         }
                     }
@@ -881,6 +890,7 @@ mod unix {
         };
         match request.kind {
             Kind::Skills => {
+                let mut budget = MAX_SCAN_BYTES;
                 sources.push(scan_skills(
                     "claude",
                     0,
@@ -888,6 +898,7 @@ mod unix {
                     root,
                     Some(Provider::Claude),
                     &mut items,
+                    &mut budget,
                 ));
                 sources.push(scan_skills(
                     "codex",
@@ -896,12 +907,21 @@ mod unix {
                     root,
                     Some(Provider::Codex),
                     &mut items,
+                    &mut budget,
                 ));
                 let agents = match &user {
                     Some(h) => Home::Ok(h.join(".agents").join("skills")),
                     None => Home::Refused(PathBuf::new(), "unsafe_path"),
                 };
-                sources.push(scan_skills("agents", 2, agents, root, None, &mut items));
+                sources.push(scan_skills(
+                    "agents",
+                    2,
+                    agents,
+                    root,
+                    None,
+                    &mut items,
+                    &mut budget,
+                ));
                 let (_, catalog) = skills::catalog_entries(root, &data)?;
                 for item in &mut items {
                     if let (Some(name), Payload::Skill(package)) = (&item.name, &item.payload) {
