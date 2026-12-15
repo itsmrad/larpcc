@@ -313,7 +313,8 @@ final class AppStore: ObservableObject {
                 self.message = "The terminal command “\(name)” couldn't be added. \(failure)"
                 return
             }
-            if !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
+            // Sample data never changes the user's shell or records the one-time question.
+            if !self.isFixture, !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
                 UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
                 self.terminalSetupOffer = name
             } else {
@@ -334,9 +335,36 @@ final class AppStore: ObservableObject {
             return
         }
         guard let old else { addTerminalCommand(new, profileID: profile.id); return }
+        replaceTerminalCommand(old, with: new, profileID: profile.id)
+    }
+
+    /// Removes a command, then adds `new` (if any). A failure is said plainly; the profile page
+    /// then shows the command larp really has.
+    private func replaceTerminalCommand(_ old: String, with new: String, profileID: String) {
         perform(.removeAlias(name: old)) { [weak self] failure in
-            guard failure == nil, !new.isEmpty else { return }
-            Task { @MainActor [weak self] in self?.addTerminalCommand(new, profileID: profile.id) }
+            guard let self else { return }
+            if let failure {
+                self.message = "The terminal command “\(old)” couldn't be changed. \(failure)"
+                return
+            }
+            guard !new.isEmpty else { self.message = "Terminal command “\(old)” removed."; return }
+            Task { @MainActor [weak self] in self?.addTerminalCommand(new, profileID: profileID) }
+        }
+    }
+
+    /// A fix button for a profile issue: sets the same command up again with this LarpCC.
+    func repair(_ issue: ProfileIssue, for profile: Profile) {
+        guard let name = issue.command, !busy else { return }
+        replaceTerminalCommand(name, with: name, profileID: profile.id)
+    }
+
+    /// After a profile rename: a command named after the old profile follows the new name.
+    func profileRenamed(from old: String, to new: String, profileID: String) {
+        Task { @MainActor [weak self] in
+            guard let self, let profile = self.snapshot?.profiles.first(where: { $0.id == profileID }),
+                  profile.aliases.contains(old), LarpNames.isValidAlias(new),
+                  self.snapshot?.profiles.contains(where: { $0.aliases.contains(new) }) != true else { return }
+            self.replaceTerminalCommand(old, with: new, profileID: profileID)
         }
     }
 

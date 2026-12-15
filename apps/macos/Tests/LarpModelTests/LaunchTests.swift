@@ -89,6 +89,29 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(try result("unchanged", backup: nil).message.contains("backup"))
     }
 
+    func testIssuesNameTheCauseAndNeverAskToTypeACommand() {
+        func wire(cli: String, aliases: [(String, String)]) throws -> WireProfile {
+            let object: [String: Any] = [
+                "id": "2", "name": "codex1", "provider": "codex", "state": "active",
+                "surfaces": ["cli": ["enabled": true, "path": "/r/profiles/2/cli", "state": cli],
+                             "desktop": ["enabled": false, "path": "/r/profiles/2/desktop", "state": "ok"]],
+                "aliases": aliases.map { ["name": $0.0, "profile_id": "2", "surface": "cli", "path": "/r/bin/\($0.0)", "state": $0.1] },
+                "desktop_binding": ["path": NSNull(), "recorded_version": NSNull(), "detected_version": NSNull(),
+                                    "state": "unbound", "qualified": false]
+            ]
+            return try JSONDecoder().decode(WireProfile.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let outdated = try! wire(cli: "ok", aliases: [("codex1", "incompatible")])
+        XCTAssertTrue(ProcessLarpClient.needsAttention(outdated))
+        XCTAssertEqual(ProcessLarpClient.issues(outdated), [.commandOutdated("codex1")])
+        XCTAssertEqual(ProcessLarpClient.issues(try! wire(cli: "missing", aliases: [("codex1", "drift"), ("c1", "missing")])),
+                       [.folderMissing, .commandBroken("codex1"), .commandBroken("c1")])
+        XCTAssertTrue(ProcessLarpClient.issues(try! wire(cli: "ok", aliases: [("codex1", "ok")])).isEmpty)
+        for issue in [ProfileIssue.commandOutdated("x"), .commandBroken("x"), .folderMissing, .folderUnsafe] {
+            XCTAssertFalse(issue.text.contains("larp ") || issue.text.contains("--") || issue.text.contains("Terminal, run"))
+        }
+    }
+
     func testDesktopStateNeverMarksTheWholeProfile() throws {
         let example = try XCTUnwrap(ProcessBridgeTests.examples().first {
             $0["command"] as? String == "profile.list" && $0["ok"] as? Bool == true

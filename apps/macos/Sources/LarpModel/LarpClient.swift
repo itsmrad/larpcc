@@ -17,7 +17,7 @@ public struct Profile: Identifiable, Sendable, Equatable {
     public let provider: Provider
     public var cliEnabled: Bool
     public var desktopEnabled: Bool
-    public let needsAttention: Bool
+    public var needsAttention: Bool
     public var aliases: [String]
     public var readiness: Readiness {
         if !cliEnabled && !desktopEnabled { return .off }
@@ -31,6 +31,49 @@ public struct Profile: Identifiable, Sendable, Equatable {
     /// The desktop app side needs attention (e.g. no app chosen yet). Shown only on the
     /// desktop row; it never marks the whole profile.
     public var desktopNeedsAttention = false
+    /// What exactly needs attention, each with plain text and, where possible, a fix the app runs.
+    public var issues: [ProfileIssue] = []
+    /// The profile's terminal command (its first command alias); every mention in the app uses this.
+    public var terminalCommand: String? { aliases.first }
+}
+
+/// One thing about a profile that needs attention. Text is plain; no command to type.
+public enum ProfileIssue: Sendable, Equatable {
+    /// The command's launcher was made by an older LarpCC (larp changed with an app update).
+    case commandOutdated(String)
+    /// The command's file is missing or was changed outside LarpCC.
+    case commandBroken(String)
+    case folderMissing, folderUnsafe
+
+    public var text: String {
+        switch self {
+        case let .commandOutdated(name):
+            return "The terminal command “\(name)” was set up by an earlier LarpCC version. Update it so it uses this version."
+        case let .commandBroken(name):
+            return "The terminal command “\(name)” is missing or was changed outside LarpCC. Set it up again."
+        case .folderMissing:
+            return "This profile's folder is missing. Its sign-in and settings can't be used until it's back."
+        case .folderUnsafe:
+            return "This profile's folder can't be used safely: its owner or permissions changed."
+        }
+    }
+
+    /// The fix the app runs, or nil when the user has to act outside LarpCC.
+    public var fixTitle: String? {
+        switch self {
+        case .commandOutdated: return "Update Command"
+        case .commandBroken: return "Set Up Again"
+        case .folderMissing, .folderUnsafe: return nil
+        }
+    }
+
+    /// The command a fix re-creates.
+    public var command: String? {
+        switch self {
+        case let .commandOutdated(name), let .commandBroken(name): return name
+        default: return nil
+        }
+    }
 }
 
 // Display-only desktop app binding metadata reported by Larp. Never a launch path.
@@ -449,7 +492,8 @@ public actor FixtureLarpClient: LarpClient {
             Profile(id: "1", name: "personal", provider: .claude, cliEnabled: true, desktopEnabled: true,
                     needsAttention: false, aliases: ["claude-personal"], desktopBinding: Self.claudeApp),
             Profile(id: "2", name: "work", provider: .claude, cliEnabled: true, desktopEnabled: false,
-                    needsAttention: true, aliases: ["work-agent", "review"], desktopBinding: Self.claudeApp),
+                    needsAttention: true, aliases: ["work-agent", "review"], desktopBinding: Self.claudeApp,
+                    issues: [.commandOutdated("work-agent")]),
             Profile(id: "3", name: "studio", provider: .codex, cliEnabled: true, desktopEnabled: true,
                     needsAttention: false, aliases: ["studio"], desktopBinding: Self.chatGPTApp),
             Profile(id: "4", name: "research", provider: .codex, cliEnabled: true, desktopEnabled: false,
@@ -675,6 +719,9 @@ public actor FixtureLarpClient: LarpClient {
             let i = try index(id)
             guard !state.profiles.contains(where: { $0.aliases.contains(name) }) else { throw ClientError.operationRefused }
             state.profiles[i].aliases = (state.profiles[i].aliases + [name]).sorted()
+            // A command set up again is current, like the CLI reports after `alias add`.
+            state.profiles[i].issues.removeAll { $0.command == name }
+            if state.profiles[i].issues.isEmpty { state.profiles[i].needsAttention = false }
         case let .removeAlias(name):
             guard let i = state.profiles.firstIndex(where: { $0.aliases.contains(name) }) else { throw ClientError.staleSelection }
             state.profiles[i].aliases.removeAll { $0 == name }

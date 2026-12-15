@@ -70,7 +70,14 @@ struct RenameProfileSheet: View {
 
     var body: some View {
         EditSheet(title: "Rename Profile", confirm: "Rename", canConfirm: valid && !store.busy, error: $error) {
-            submit(store, .renameProfile(profileID: profile.id, newName: trimmed(name)), error: $error, dismiss: dismiss)
+            let (id, old, new) = (profile.id, profile.name, trimmed(name))
+            error = nil
+            store.perform(.renameProfile(profileID: id, newName: new)) { failure in
+                if let failure { error = failure; return }
+                dismiss()
+                // The profile's own terminal command keeps matching its name.
+                store.profileRenamed(from: old, to: new, profileID: id)
+            }
         } content: {
             Section {
                 TextField("New name", text: $name)
@@ -78,7 +85,7 @@ struct RenameProfileSheet: View {
             } header: {
                 Text("Rename “\(profile.name)”")
             } footer: {
-                Text(taken ? "A profile with that name already exists." : "\(nameRule) Existing aliases stay with this profile.")
+                Text(taken ? "A profile with that name already exists." : "\(nameRule) A terminal command named after the profile is renamed too.")
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
         }

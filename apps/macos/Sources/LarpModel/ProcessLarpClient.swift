@@ -220,7 +220,8 @@ public actor ProcessLarpClient: LarpClient {
                     desktopBinding: DesktopBinding(state: DesktopBinding.State(rawValue: $0.desktop_binding.state) ?? .invalid, displayPath: $0.desktop_binding.path,
                                                    detectedVersion: $0.desktop_binding.detected_version, recordedVersion: $0.desktop_binding.recorded_version),
                     recoverable: $0.state == "deleting",
-                    desktopNeedsAttention: $0.surfaces.desktop.state != "ok" || $0.desktop_binding.state != "ok")
+                    desktopNeedsAttention: $0.surfaces.desktop.state != "ok" || $0.desktop_binding.state != "ok",
+                    issues: Self.issues($0))
         }, servers: catalog(mcp), skills: catalog(skill), syncNewServers: metadata.sync_all,
            dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) },
            externalProfiles: externals, unverifiedLaunch: unverifiedLaunch)
@@ -273,6 +274,24 @@ public actor ProcessLarpClient: LarpClient {
     /// qualified app) shows only on the desktop row, never here.
     static func needsAttention(_ p: WireProfile) -> Bool {
         p.state != "active" || p.surfaces.cli.state != "ok" || p.aliases.contains { $0.state != "ok" }
+    }
+
+    /// Why a profile needs attention, in fixed terms. An interrupted delete has its own row.
+    static func issues(_ p: WireProfile) -> [ProfileIssue] {
+        var issues: [ProfileIssue] = []
+        switch p.surfaces.cli.state {
+        case "missing": issues.append(.folderMissing)
+        case "unsafe": issues.append(.folderUnsafe)
+        default: break
+        }
+        for alias in p.aliases {
+            switch alias.state {
+            case "ok": break
+            case "incompatible": issues.append(.commandOutdated(alias.name))
+            default: issues.append(.commandBroken(alias.name))
+            }
+        }
+        return issues
     }
 
     /// `status NAME --json` (`status.account`) with both preconditions from the displayed snapshot.

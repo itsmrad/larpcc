@@ -37,15 +37,7 @@ struct ProfilePage: View {
                         }
                     }
                 } else if profile.needsAttention {
-                    Label {
-                        Text(attentionDetail)
-                            .font(SettingsTypography.supporting)
-                            .foregroundStyle(SettingsTypography.supportingInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
-                    }
+                    attentionRows
                 }
                 launchActions
                 signInRow
@@ -100,8 +92,10 @@ struct ProfilePage: View {
         }
         // Sign-in state is read when the page opens, after a change, and when LarpCC comes back to the front.
         .task(id: "\(profile.id)-\(snapshot.revision ?? "")-\(store.unverifiedLaunch)") { await loadSignIn() }
-        .onAppear { commandName = profile.aliases.first ?? "" }
-        .onChange(of: profile.aliases) { _, aliases in if !commandFocused { commandName = aliases.first ?? "" } }
+        .onAppear { commandName = profile.terminalCommand ?? "" }
+        .onChange(of: profile.aliases) { _, _ in if !commandFocused { commandName = profile.terminalCommand ?? "" } }
+        // After any change (or a failed one), the field shows the command larp really has.
+        .onChange(of: store.busy) { _, busy in if !busy && !commandFocused { commandName = profile.terminalCommand ?? "" } }
         .onChange(of: commandFocused) { _, focused in
             // Leaving the field saves it, like Return.
             if !focused { store.setTerminalCommand(commandName, for: profile) }
@@ -169,7 +163,12 @@ struct ProfilePage: View {
 
     private var header: some View {
         let status = profile.recoverable ? "Delete interrupted" : profile.readiness.title
-        let aliases = profile.aliases.joined(separator: ", ")
+        // Every mention comes from the profile's current terminal command.
+        var commandText = "No terminal command"
+        if let command = profile.terminalCommand {
+            commandText = "Terminal command: \(command)"
+            if profile.aliases.count > 1 { commandText += " (+\(profile.aliases.count - 1) more)" }
+        }
         return HStack(spacing: SettingsSpacing.control) {
             ProviderTile(provider: profile.provider, size: 44)
             VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
@@ -184,13 +183,12 @@ struct ProfilePage: View {
                         .font(SettingsTypography.supporting)
                         .foregroundStyle(SettingsTypography.supportingInk)
                 }
-                Text(aliases.isEmpty ? "No command aliases" : aliases)
-                    .font(aliases.isEmpty ? SettingsTypography.supporting : SettingsTypography.supporting.monospaced())
+                Text(commandText)
+                    .font(SettingsTypography.supporting)
                     .foregroundStyle(SettingsTypography.supportingInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(aliases.isEmpty ? "No command aliases" : aliases)
-                    .accessibilityLabel(aliases.isEmpty ? "No command aliases" : "Command aliases: \(aliases)")
+                    .help(profile.aliases.joined(separator: ", "))
             }
             Spacer(minLength: SettingsSpacing.control)
             Button("Rename…") { renaming = true }
@@ -229,7 +227,7 @@ struct ProfilePage: View {
         if store.isFixture { return "Launching is unavailable in sample mode." }
         var parts: [String] = []
         if let reason = terminalUnavailableReason { parts.append(reason) }
-        else if !profile.aliases.isEmpty { parts.append("In a terminal, type \(profile.aliases[0]) to open \(profile.provider.toolName) in this profile.") }
+        else if let command = profile.terminalCommand { parts.append("In a terminal, type \(command) to open \(profile.provider.toolName) in this profile.") }
         if let reason = desktopLaunchReason { parts.append(reason) }
         if !store.unverifiedLaunch { parts.append("The first launch asks you to confirm once that isolation isn't verified yet.") }
         return parts.joined(separator: " ")
@@ -291,7 +289,7 @@ struct ProfilePage: View {
 
     private var unavailableReason: String {
         profile.cliEnabled
-            ? "Choose the \(profile.provider.toolName) copy in General › Provider Tools first."
+            ? "Choose the \(profile.provider.toolName) copy in General › Command-Line Tools first."
             : "Turn on Command line first."
     }
 
@@ -360,7 +358,9 @@ struct ProfilePage: View {
         if let desktopClosedReason { return desktopClosedReason }
         switch profile.desktopBinding?.state {
         case .ok:
-            return "App: " + [profile.desktopBinding?.displayPath, profile.desktopBinding.map(\.versionTitle)]
+            // A version shows only when one is known; ChatGPT.app often reports none.
+            let binding = profile.desktopBinding
+            return "App: " + [binding?.displayPath, binding?.detectedVersion ?? binding?.recordedVersion]
                 .compactMap { $0 }.joined(separator: " · ")
         case .invalid:
             return "The app needs attention. Choose it again."
@@ -370,9 +370,39 @@ struct ProfilePage: View {
         }
     }
 
-    private var attentionDetail: String {
-        if store.isFixture { return "This sample profile has a configuration warning." }
-        return "In Terminal, run larp cc profile show \(profile.name) --json to check the folder and command aliases."
+    /// Each issue in plain words, with the fix LarpCC runs itself. Never a command to type.
+    @ViewBuilder private var attentionRows: some View {
+        if profile.issues.isEmpty {
+            LabeledContent {
+                Button("Check Again") { store.startRefresh(rescan: true) }
+                    .disabled(store.busy)
+            } label: {
+                attentionLabel(store.isFixture ? "This sample profile has a configuration warning."
+                               : "Something about this profile needs attention. LarpCC checks it again on refresh.")
+            }
+        }
+        ForEach(Array(profile.issues.enumerated()), id: \.offset) { _, issue in
+            LabeledContent {
+                if let fix = issue.fixTitle {
+                    Button(fix) { store.repair(issue, for: profile) }
+                        .disabled(store.busy)
+                }
+            } label: {
+                attentionLabel(issue.text)
+            }
+        }
+    }
+
+    private func attentionLabel(_ text: String) -> some View {
+        Label {
+            Text(text)
+                .font(SettingsTypography.supporting)
+                .foregroundStyle(SettingsTypography.supportingInk)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+        }
     }
 
     private func catalogSection(_ title: String, items: [CatalogItem], kind: CatalogKind, empty: String) -> some View {
