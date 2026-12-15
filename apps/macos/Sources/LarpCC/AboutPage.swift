@@ -27,7 +27,7 @@ struct AboutPage: View {
                         .textSelection(.enabled)
                 }
                 LabeledContent("Data source") {
-                    Text(store.isFixture ? "Sample data" : "Your larp executable")
+                    Text(store.isFixture ? "Sample data" : "Built-in larp" + (store.larpVersion.map { " \($0)" } ?? ""))
                         .foregroundStyle(SettingsTypography.supportingInk)
                 }
             }
@@ -38,8 +38,8 @@ struct AboutPage: View {
                            detail: "When enabled and used, Larp reads a profile's sign-in token in memory for one usage request to that provider's endpoint. It never stores the token.")
                 privacyRow("Live usage is not available in this build", symbol: "exclamationmark.triangle",
                            detail: "Unverified against real accounts. Live usage may violate provider terms and could lead to account restrictions.")
-                privacyRow("You choose the larp executable", symbol: "terminal",
-                           detail: "Profile operations run through your selected executable. Sample data stays in memory and resets on restart.")
+                privacyRow("larp is built into LarpCC", symbol: "terminal",
+                           detail: "Profile operations run through the larp inside this app, checked before every use. LarpCC never runs a larp found on your PATH.")
                 privacyRow("Menu bar activity", symbol: "menubar.rectangle",
                            detail: "LarpCC can stay active in the menu bar when Settings is closed. It does not install a login item.")
             }

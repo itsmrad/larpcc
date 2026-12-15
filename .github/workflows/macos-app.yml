@@ -4,12 +4,18 @@ on:
   pull_request:
     paths:
       - 'apps/macos/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'docs/contracts/**'
       - '.github/workflows/macos-app.yml'
   push:
     branches: [main]
     paths:
       - 'apps/macos/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'docs/contracts/**'
       - '.github/workflows/macos-app.yml'
   workflow_dispatch:
@@ -24,7 +30,7 @@ concurrency:
 jobs:
   native-app:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/macos
@@ -36,9 +42,16 @@ jobs:
           cmp ../../docs/contracts/cli-v1.examples.json Tests/LarpModelTests/Resources/cli-v1.examples.json
       - name: Swift toolchain
         run: swift --version
+      - name: Rust toolchain (the app bundles larp)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Synthetic model tests and debug build
         run: swift test
       - name: Unsigned release bundle
         run: ./scripts/bundle.sh
       - name: Validate bundle executable
-        run: test -x dist/LarpCC.app/Contents/MacOS/LarpCC
+        run: |
+          test -x dist/LarpCC.app/Contents/MacOS/LarpCC
+          test -x dist/LarpCC.app/Contents/Helpers/larp
+          test "$(stat -f '%Lp' dist/LarpCC.app/Contents/Helpers/larp)" = 755
+          dist/LarpCC.app/Contents/Helpers/larp --version --json
+          plutil -extract LarpCCLarpVersion raw dist/LarpCC.app/Contents/Info.plist

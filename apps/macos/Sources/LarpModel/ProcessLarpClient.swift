@@ -11,6 +11,19 @@ public actor ProcessLarpClient: LarpClient {
         _ = try CLIContract.decode(bytes, exit: 0)
     }
     public init(selected: SelectedLarp) { transport = ProcessTransport(selected: selected) }
+
+    /// The handshake for the larp built into the app: it must speak this contract and report
+    /// exactly the version the bundle recorded when it was built.
+    public func verifyVersion(_ expected: String) async throws {
+        do {
+            let output = try await transport.run(["--version", "--json"], mutation: false)
+            let envelope = try CLIContract.decode(output.stdout, exit: output.status)
+            guard envelope.ok, envelope.command == "version", case let .version(version) = envelope.data,
+                  version == expected else { throw ClientError.embeddedLarpInvalid }
+        } catch {
+            throw ClientError.embeddedLarpInvalid
+        }
+    }
     init(transport: any CLITransport) { self.transport = transport }
 
     private func request(_ path: [String], revision: String? = nil, mutation: Bool = false) async throws -> CLIEnvelope {

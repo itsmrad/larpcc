@@ -16,13 +16,43 @@ protocol CLITransport: Sendable {
 public struct SelectedLarp: Sendable {
     let url: URL
     private let identity: FileIdentity
+    public var path: String { url.path }
     public init(url: URL) throws {
         guard url.isFileURL, url.path.hasPrefix("/"), url.lastPathComponent == "larp",
-              url.standardizedFileURL == url, url.resolvingSymlinksInPath() == url else { throw ClientError.invalidExecutable }
+              url.standardizedFileURL == url, Self.isCanonical(url) else { throw ClientError.invalidExecutable }
         self.url = url
         identity = try FileIdentity(url)
     }
-    func recheck() throws { guard url.resolvingSymlinksInPath() == url, try FileIdentity(url) == identity else { throw ClientError.invalidExecutable } }
+    func recheck() throws { guard Self.isCanonical(url), try FileIdentity(url) == identity else { throw ClientError.invalidExecutable } }
+
+    /// The larp built into an app bundle, at `Contents/Helpers/larp`. The bundle, its folders on
+    /// the way and the file must be owned by this user or root and not writable by group or others.
+    public static func embedded(in appBundle: URL) throws -> SelectedLarp {
+        guard let bundle = realPath(appBundle) else { throw ClientError.embeddedLarpInvalid }
+        let root = URL(fileURLWithPath: bundle, isDirectory: true)
+        let contents = root.appendingPathComponent("Contents", isDirectory: true)
+        let helpers = contents.appendingPathComponent("Helpers", isDirectory: true)
+        let larp = helpers.appendingPathComponent("larp", isDirectory: false)
+        for item in [root, contents, helpers, larp] {
+            var info = stat()
+            guard lstat(item.path, &info) == 0, info.st_uid == getuid() || info.st_uid == 0,
+                  info.st_mode & (S_IWGRP | S_IWOTH) == 0 else { throw ClientError.embeddedLarpInvalid }
+        }
+        do { return try SelectedLarp(url: larp) } catch { throw ClientError.embeddedLarpInvalid }
+    }
+
+    /// No symlinks on the way, apart from the system's `/var` → `/private/var` and the like.
+    static func isCanonical(_ url: URL) -> Bool {
+        realPath(url) == url.path || url.resolvingSymlinksInPath() == url
+    }
+
+    /// The canonical path with every symlink resolved. Unlike `resolvingSymlinksInPath()`, it
+    /// keeps `/private`, so apps in `/private/var` (e.g. a translocated download) still match.
+    static func realPath(_ url: URL) -> String? {
+        guard let resolved = realpath(url.path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
 }
 private struct FileIdentity: Equatable, Sendable {
     let digest: Data

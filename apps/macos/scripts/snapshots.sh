@@ -31,7 +31,7 @@ swift build --product LarpCC \
 bin="$(swift build --show-bin-path)/LarpCC"
 
 pages=(general mcp skills aliases desktop about)
-onboarding_steps=(welcome larp providers desktop profile done)
+onboarding_steps=(welcome providers desktop profile done)
 # Every profile in the sample data, so new sample profiles are picked up automatically.
 if ! profile_ids="$(perl -e 'alarm shift; exec @ARGV' 30 "$bin" --sample-profile-ids)" || [[ -z "$profile_ids" ]]; then
   echo 'Could not list sample profiles.' >&2

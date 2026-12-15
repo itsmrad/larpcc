@@ -160,7 +160,7 @@ public enum LarpAction: Sendable {
 
 public enum ClientError: Error, LocalizedError, Sendable, Equatable {
     case staleSelection, commandUnavailable, qualificationPending, invalidResponse, invalidExecutable, timedOut, outputLimit, conflict, operationRefused, invalidName
-    case invalidInput, unsupportedCommand, alreadyBound, skillInUse, outcomeUnknown
+    case invalidInput, unsupportedCommand, alreadyBound, skillInUse, outcomeUnknown, embeddedLarpInvalid
     /// A `conflict` with an unchanged revision: the registry state blocks the command.
     case blocked(command: String)
     /// A CLI error envelope, described by its stable code (the message is never shown).
@@ -199,6 +199,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
         case .invalidName: return "Use a new lowercase name: letters, digits, - or _, up to 32 characters."
         case .invalidResponse: return "Larp returned an unsupported or invalid response."
         case .invalidExecutable: return "Select a local executable named larp. The selected file must remain unchanged."
+        case .embeddedLarpInvalid: return "LarpCC's built-in larp is missing or was changed. Reinstall LarpCC to fix it."
         case .timedOut: return "Larp timed out. Refresh before trying again."
         case .outputLimit: return "Larp exceeded the safe output limit."
         case .conflict: return "Registry changed. Review the refreshed snapshot and choose the action again."
@@ -260,7 +261,9 @@ public protocol LarpClient: Sendable {
     func usage(source: UsageSource) async throws -> [String: UsageReport]
 }
 
-// Sample mode has no filesystem, process, provider or network access.
+#if DEBUG
+// Sample mode has no filesystem, process, provider or network access. Debug builds only:
+// release builds always use the larp built into the app.
 public actor FixtureLarpClient: LarpClient {
     private var state: Snapshot
     private var providerPaths: [Provider: String] = [:]
@@ -432,3 +435,4 @@ public actor FixtureLarpClient: LarpClient {
         return "Sample updated in memory. No files were changed."
     }
 }
+#endif

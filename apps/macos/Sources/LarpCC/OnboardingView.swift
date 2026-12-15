@@ -2,12 +2,11 @@ import SwiftUI
 import LarpModel
 
 enum OnboardingStep: String, CaseIterable {
-    case welcome, larp, providers, desktop, profile, done
+    case welcome, providers, desktop, profile, done
 
     var title: String {
         switch self {
         case .welcome: return "Welcome to LarpCC"
-        case .larp: return "Choose larp"
         case .providers: return "Command-line tools"
         case .desktop: return "Desktop apps"
         case .profile: return "Create a profile"
@@ -131,18 +130,7 @@ struct OnboardingView: View {
     @ViewBuilder private var content: some View {
         switch step {
         case .welcome:
-            supporting("LarpCC organizes your Claude Code and Codex profiles. Choose your local larp tool, then find installations you can connect.")
-        case .larp:
-            supporting("Choose a trusted larp build. LarpCC uses it to manage profiles and find installed tools.")
-            if let path = store.selectedPath {
-                pathLabel(path)
-                Button("Choose another…") { store.chooseExecutable() }.disabled(store.busy)
-            }
-            if store.busy {
-                ProgressView("Checking larp…").controlSize(.small)
-            } else if store.selectedPath == nil, !store.isFixture, let message = store.message {
-                supporting(message)
-            }
+            supporting("LarpCC organizes your Claude Code and Codex profiles. Next, it finds the installations on this Mac that you can connect.")
         case .providers, .desktop:
             detectionContent
         case .profile:
@@ -317,7 +305,6 @@ struct OnboardingView: View {
 
     private var primaryTitle: String {
         switch step {
-        case .larp: return store.selectedPath == nil ? "Choose…" : "Continue"
         case .profile: return "Add Profile…"
         case .done: return "Close"
         default: return "Continue"
@@ -330,10 +317,7 @@ struct OnboardingView: View {
 
     private func advance() {
         switch step {
-        case .welcome: step = .larp
-        case .larp:
-            if store.selectedPath == nil { store.chooseExecutable() }
-            else { step = .providers }
+        case .welcome: step = .providers
         case .providers: step = .desktop
         case .desktop: step = .profile
         case .profile: addingProfile = true
@@ -344,8 +328,7 @@ struct OnboardingView: View {
     private func back() {
         switch step {
         case .welcome: dismiss()
-        case .larp: step = .welcome
-        case .providers: step = .larp
+        case .providers: step = .welcome
         case .desktop: step = .providers
         case .profile: step = .desktop
         case .done: step = .profile

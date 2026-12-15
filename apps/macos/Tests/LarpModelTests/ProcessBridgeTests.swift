@@ -213,6 +213,42 @@ final class ProcessBridgeTests: XCTestCase {
         try data.write(to: url)
         XCTAssertThrowsError(try selected.recheck())
     }
+    private func appBundle() throws -> (bundle: URL, larp: URL) {
+        let bundle = try script("exit 0\n").deletingLastPathComponent().appendingPathComponent("LarpCC.app")
+        let helpers = bundle.appendingPathComponent("Contents/Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o755])
+        for url in [bundle, bundle.appendingPathComponent("Contents")] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let larp = helpers.appendingPathComponent("larp")
+        try Data([0xcf, 0xfa, 0xed, 0xfe]).write(to: larp)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: larp.path)
+        return (bundle, larp)
+    }
+    func testEmbeddedLarpIsTheBundleHelperWithSafeOwnershipAndModes() throws {
+        let (bundle, larp) = try appBundle()
+        XCTAssertTrue(try SelectedLarp.embedded(in: bundle).path.hasSuffix("/LarpCC.app/Contents/Helpers/larp"))
+        for (url, mode) in [(larp, 0o775), (larp, 0o757), (larp.deletingLastPathComponent(), 0o775),
+                            (bundle, 0o777)] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle)) { XCTAssertEqual($0 as? ClientError, .embeddedLarpInvalid) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        XCTAssertNoThrow(try SelectedLarp.embedded(in: bundle))
+        let elsewhere = bundle.deletingLastPathComponent().appendingPathComponent("larp")
+        try FileManager.default.moveItem(at: larp, to: elsewhere)
+        XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle))
+        try FileManager.default.createSymbolicLink(at: larp, withDestinationURL: elsewhere)
+        XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle))
+    }
+    func testEmbeddedLarpVersionHandshake() async throws {
+        let match = ProcessLarpClient(transport: VersionTransport(version: "0.1.1"))
+        try await match.verifyVersion("0.1.1")
+        do { try await match.verifyVersion("0.1.2"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
+        let broken = ProcessLarpClient(transport: VersionTransport(version: nil))
+        do { try await broken.verifyVersion("0.1.1"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
+    }
     func testProductionSelectionRejectsScriptsDirectoriesAndWrongNames() throws {
         let url = try script("exit 0\n")
         XCTAssertThrowsError(try SelectedLarp(url: url))
@@ -273,5 +309,15 @@ private actor RecordingTransport: CLITransport {
             bytes = Data(String(data: bytes, encoding: .utf8)!.replacingOccurrences(of: "\"2\"", with: "\"3\"").utf8)
         }
         return ProcessOutput(stdout: bytes, status: 0)
+    }
+}
+
+private struct VersionTransport: CLITransport {
+    let version: String?
+    func run(_ argv: [String], mutation: Bool) async throws -> ProcessOutput {
+        XCTAssertEqual(argv, ["--version", "--json"])
+        guard let version else { return ProcessOutput(stdout: Data("not json\n".utf8), status: 0) }
+        let json = #"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"\#(version)"}}"#
+        return ProcessOutput(stdout: Data((json + "\n").utf8), status: 0)
     }
 }

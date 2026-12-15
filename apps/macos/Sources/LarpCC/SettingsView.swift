@@ -142,7 +142,8 @@ struct SettingsView: View {
         detail
             // Minimum on the detail column, not the split view: a split-view
             // minimum makes the detail snap instead of resizing as the sidebar slides in.
-            .frame(minWidth: 460, minHeight: 480)
+            // No maximum: the window resizes freely in both directions above the minimum.
+            .frame(minWidth: 460, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
             .navigationTitle(title)
             .toolbar { toolbar }
             .safeAreaInset(edge: .bottom, spacing: 0) { messageBar }
@@ -217,8 +218,8 @@ struct SettingsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if !theme.tokens.floatingSidebar { Divider() }
-                Label(store.isFixture ? "Sample data" : "Your larp executable",
-                      systemImage: store.isFixture ? "testtube.2" : "terminal")
+                Label(store.isFixture ? "Sample data" : store.larpProblem == nil ? "Built-in larp" : "larp unavailable",
+                      systemImage: store.isFixture ? "testtube.2" : store.larpProblem == nil ? "terminal" : "exclamationmark.triangle")
                     .font(SettingsTypography.caption)
                     .foregroundStyle(Color(nsColor: .labelColor))
                     .lineLimit(1)
@@ -226,7 +227,8 @@ struct SettingsView: View {
                     .padding(.horizontal, SettingsSpacing.inset)
                     .padding(.vertical, SettingsSpacing.inline)
             }
-            .help(store.isFixture ? "Sample data: changes stay in memory and reset on restart." : "Using your larp executable")
+            .help(store.isFixture ? "Sample data: changes stay in memory and reset on restart."
+                  : store.larpProblem ?? "Using the larp built into LarpCC")
         }
     }
 
@@ -277,13 +279,12 @@ struct SettingsView: View {
             if store.busy {
                 LoadingPane(title: "Loading local metadata…")
                     .transition(.opacity)
-            } else if store.isFixture || store.selectedPath != nil {
-                UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",
-                                message: "Refresh to try loading it again.", retry: store.startRefresh)
+            } else if let problem = store.larpProblem {
+                UnavailablePane(title: "larp unavailable", symbol: "exclamationmark.triangle", message: problem)
                     .transition(.opacity)
             } else {
                 UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",
-                                message: "Choose a trusted larp executable or use sample data in General.")
+                                message: "Refresh to try loading it again.", retry: store.startRefresh)
                     .transition(.opacity)
             }
         }

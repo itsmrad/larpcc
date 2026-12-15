@@ -128,6 +128,7 @@ public struct UsageReport: Sendable, Equatable {
     }
 }
 
+#if DEBUG
 extension FixtureLarpClient {
     /// Sample usage keyed by profile ID. Profiles without saved data are absent.
     public func usage(source: UsageSource) async throws -> [String: UsageReport] {
@@ -168,3 +169,4 @@ extension FixtureLarpClient {
         return sample.filter { ids.contains($0.key) }
     }
 }
+#endif

@@ -1,22 +1,31 @@
 # LarpCC for macOS
 
-Native SwiftUI settings window, macOS 14+, Swift 5.9+. It starts in explicitly
-labelled **sample data** mode: changes stay in memory and reset on restart. This
-preserves fixture screenshots (`--appearance=light` / `--appearance=dark`, plus
+Native SwiftUI settings window, macOS 14+, Swift 5.9+. The app ships its own
+`larp` and uses it automatically. Debug builds start in explicitly labelled
+**sample data** mode instead (changes stay in memory and reset on restart), for
+fixture screenshots (`--appearance=light` / `--appearance=dark`, plus
 `--page=general|mcp|skills|aliases|desktop|about|profile-<id>` to open a page).
+Release builds contain no sample data.
 Pages are grouped forms: General, MCP Servers, Skills, Aliases, Desktop Apps,
 About, then one page per profile. The appearance is a local view preference in
 UserDefaults; nothing else is persisted.
 
-**General › larp executable › Choose…** explicitly selects a trusted local native executable named `larp`.
-Live mode clears the samples immediately; failed operations never simulate success.
-Selection rejects scripts, symlinks, directories, non-executables and non-Mach-O
-files. A bounded SHA-256 fingerprint, file identity and resolved path are rechecked
-before every invocation. A schema-1 JSON help response must identify `larp cc`.
-These checks detect accidental replacement, not a malicious executable: the user
-must trust the selected build. There remains a path replacement race between
-recheck and Foundation Process execution; the app does not claim adversarial
-filesystem isolation. Selection is session-only and is never discovered via PATH.
+`scripts/bundle.sh` builds `larp` from this tree (release) into
+`LarpCC.app/Contents/Helpers/larp` (0755) and records its version in Info.plist
+(`LarpCCLarpVersion`). At launch the app selects that file without asking, after
+these checks: it sits at that path inside the running bundle, the bundle and its
+folders on the way are owned by the user or root and not writable by group or
+others, it is a regular native Mach-O file named `larp` with no symlinks, and
+`larp --version --json` reports exactly the recorded version. If any check fails,
+General and every page say to reinstall LarpCC; there is no file chooser. A
+bounded SHA-256 fingerprint, file identity and resolved path are rechecked before
+every invocation, and a schema-1 JSON help response must identify `larp cc`.
+These checks detect accidental replacement, not a malicious executable. There
+remains a path replacement race between recheck and Foundation Process
+execution; the app does not claim adversarial filesystem isolation. `larp` is
+never discovered via PATH. Debug builds can test the built-in path with
+`--embedded-larp`, and `--developer-larp` shows a hidden “Use Sample Data” /
+“Choose…” override in General.
 
 The merged CLI contract is prospective: most commands are not implemented yet.
 Contract examples and synthetic CLI tests demonstrate the bridge, **not real CLI
@@ -58,7 +67,7 @@ decoding; the workflow checks its bytes against the merged source contract.
 
 ## Onboarding
 
-On first run, choose a trusted `larp` executable to find local Claude Code, Codex and desktop installations. Detection uses `larp cc provider detect --json`. Review each candidate and confirm any binding or replacement. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
+On first run, once the built-in `larp` has loaded local metadata, the setup wizard opens once and finds local Claude Code, Codex and desktop installations. Detection uses `larp cc provider detect --json`. Review each candidate and confirm any binding or replacement. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
 
 ## Themes
 

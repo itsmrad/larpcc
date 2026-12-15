@@ -3,7 +3,7 @@ import LarpModel
 
 @main
 struct LarpCCApp: App {
-    @StateObject private var store = AppStore(client: FixtureLarpClient())
+    @StateObject private var store = AppStore.launch()
     @AppStorage(MenuBarPreferences.shownKey) private var menuBarShown = true
     @NSApplicationDelegateAdaptor(MenuBarAppDelegate.self) private var menuBarDelegate
     init() {
@@ -39,6 +39,8 @@ struct LarpCCApp: App {
                 .background { UsageWindowVisibility(store: store, usageView: .settings) }
         }
         .defaultSize(width: 900, height: 680)
+        // Only a minimum comes from the content, so height and diagonal drags work as well as width.
+        .windowResizability(.contentMinSize)
         .defaultPosition(.center)
         .windowToolbarStyle(.unified)
         .commands {
@@ -109,14 +111,16 @@ enum AppSheet: String, Identifiable {
 @MainActor
 final class AppStore: ObservableObject {
     @Published var sheet: AppSheet?
-    private var offeredSetup = false
+    private static let setupOfferedKey = "setupOffered"
 
+    /// Offers setup once, the first time the built-in larp has loaded local metadata.
     func offerSetup() {
         #if DEBUG
         guard !CommandLine.arguments.contains(where: { $0.hasPrefix("--settings-snapshot=") }) else { return }
         #endif
-        guard !offeredSetup, selectedPath == nil, sheet == nil else { return }
-        offeredSetup = true
+        guard !isFixture, snapshot != nil, sheet == nil,
+              !UserDefaults.standard.bool(forKey: Self.setupOfferedKey) else { return }
+        UserDefaults.standard.set(true, forKey: Self.setupOfferedKey)
         sheet = .onboarding
     }
 
@@ -132,8 +136,12 @@ final class AppStore: ObservableObject {
     @Published var message: String?
     /// A profile the menu bar asked Settings to show.
     @Published var requestedProfileID: String?
-    @Published private(set) var isFixture = true
+    @Published private(set) var isFixture = false
     @Published private(set) var selectedPath: String?
+    /// Why the larp built into LarpCC can't be used; the only fix is reinstalling the app.
+    @Published private(set) var larpProblem: String?
+    /// The version of the larp built into LarpCC, once it passed its checks.
+    @Published private(set) var larpVersion: String?
     /// Usage limits keyed by profile ID, from the last usage read.
     @Published private(set) var usage: [String: UsageReport] = [:]
     @Published private(set) var usageError: String?
@@ -143,15 +151,59 @@ final class AppStore: ObservableObject {
     private var liveRefresh: Task<Void, Never>?
     enum UsageView { case settings, menuBar }
     private var visibleUsageViews: Set<UsageView> = []
-    var modeTitle: String { isFixture ? "Sample mode" : "Local Larp CLI" }
     private var client: any LarpClient
     private var operation: Task<Void, Never>?
     private var generation = 0
-    init(client: any LarpClient) { self.client = client }
+    init(client: any LarpClient) {
+        self.client = client
+        #if DEBUG
+        isFixture = client is FixtureLarpClient
+        #endif
+    }
 
+    /// Release builds always start with the larp built into the app. Debug builds start with
+    /// sample data unless launched with `--embedded-larp`.
+    static func launch() -> AppStore {
+        #if DEBUG
+        if !CommandLine.arguments.contains("--embedded-larp") { return AppStore(client: FixtureLarpClient()) }
+        #endif
+        let store = AppStore(client: UnavailableLarpClient())
+        store.useEmbeddedLarp()
+        return store
+    }
+
+    /// Selects `Contents/Helpers/larp` after its file checks and version handshake. No prompt.
+    func useEmbeddedLarp() {
+        let token = generation
+        busy = true
+        operation = Task {
+            do {
+                let (selected, version) = try await Task.detached { () async throws -> (SelectedLarp, String) in
+                    guard let expected = Bundle.main.object(forInfoDictionaryKey: "LarpCCLarpVersion") as? String else {
+                        throw ClientError.embeddedLarpInvalid
+                    }
+                    let selected = try SelectedLarp.embedded(in: Bundle.main.bundleURL)
+                    try await ProcessLarpClient(selected: selected).verifyVersion(expected)
+                    return (selected, expected)
+                }.value
+                guard generation == token, !Task.isCancelled else { return }
+                client = ProcessLarpClient(selected: selected)
+                larpVersion = version
+                busy = false
+                await refresh(admitting: selected.path)
+            } catch {
+                guard generation == token else { return }
+                busy = false
+                larpProblem = ClientError.embeddedLarpInvalid.errorDescription
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Developer override (debug builds, `--developer-larp`): use another trusted larp build.
     func chooseExecutable() {
         let panel = NSOpenPanel()
-        panel.title = "Choose your local larp executable"
+        panel.title = "Choose a larp executable"
         panel.message = "Only choose a trusted Larp build. This executable can change managed profile folders."
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -160,6 +212,8 @@ final class AppStore: ObservableObject {
         isFixture = false
         snapshot = nil
         selectedPath = nil
+        larpVersion = nil
+        larpProblem = nil
         let token = generation
         busy = true
         operation = Task {
@@ -174,6 +228,7 @@ final class AppStore: ObservableObject {
             }
         }
     }
+    #endif
     /// Reads usage for every profile from the current source.
     func refreshUsage() {
         refreshUsage(scheduledInterval: nil)
@@ -192,12 +247,12 @@ final class AppStore: ObservableObject {
             }
             if let scheduledInterval, !canRefreshLive(every: scheduledInterval) { return }
             do {
-                let value = if let fixture = client as? FixtureLarpClient {
-                    // Exercise the LIVE report layout using synthetic data only.
-                    try await fixture.usage(source: .live)
-                } else {
-                    try await client.usage(source: source)
-                }
+                #if DEBUG
+                // Exercise the LIVE report layout using synthetic data only.
+                let value = try await client.usage(source: isFixture ? .live : source)
+                #else
+                let value = try await client.usage(source: source)
+                #endif
                 guard !Task.isCancelled else { return }
                 usage = value; usageError = nil
             } catch {
@@ -244,13 +299,15 @@ final class AppStore: ObservableObject {
             && UsagePreferences.source == .live && minutes > 0 && UsagePreferences.intervalMinutes == minutes
     }
 
+    #if DEBUG
     func useFixture() {
         cancel()
-        isFixture = true; selectedPath = nil; snapshot = nil
+        isFixture = true; selectedPath = nil; snapshot = nil; larpVersion = nil; larpProblem = nil
         client = FixtureLarpClient()
         scheduleLiveRefresh()
         operation = Task { await refresh() }
     }
+    #endif
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
@@ -276,6 +333,7 @@ final class AppStore: ObservableObject {
             let value = try await client.snapshot()
             guard generation == token, !Task.isCancelled else { return }
             snapshot = value
+            offerSetup()
             if let path {
                 selectedPath = path
                 scheduleLiveRefresh()
@@ -327,4 +385,12 @@ final class AppStore: ObservableObject {
             completion?(nil)
         }
     }
+}
+
+/// Stands in until the built-in larp passes its checks; every request is unavailable.
+private struct UnavailableLarpClient: LarpClient {
+    func detectProviders(revision: String?) async throws -> ProviderDetection { throw ClientError.commandUnavailable }
+    func snapshot() async throws -> Snapshot { throw ClientError.commandUnavailable }
+    func perform(_ action: LarpAction) async throws -> String { throw ClientError.commandUnavailable }
+    func usage(source: UsageSource) async throws -> [String: UsageReport] { throw ClientError.commandUnavailable }
 }
