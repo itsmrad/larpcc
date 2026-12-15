@@ -262,9 +262,20 @@ final class ProcessBridgeTests: XCTestCase {
         XCTAssertNoThrow(try SelectedLarp.embedded(in: bundle))
         let elsewhere = bundle.deletingLastPathComponent().appendingPathComponent("larp")
         try FileManager.default.moveItem(at: larp, to: elsewhere)
-        XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle))
+        XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle)) { XCTAssertEqual($0 as? ClientError, .embeddedLarpInvalid) }
         try FileManager.default.createSymbolicLink(at: larp, withDestinationURL: elsewhere)
-        XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle))
+        XCTAssertThrowsError(try SelectedLarp.embedded(in: bundle)) { XCTAssertEqual($0 as? ClientError, .embeddedLarpInvalid) }
+    }
+    func testEmbeddedLarpUnderPrivatePath() throws {
+        // Temporary folders live under /var, a link to /private/var, like a translocated app.
+        let (bundle, _) = try appBundle()
+        let real = try XCTUnwrap(SelectedLarp.realPath(bundle))
+        XCTAssertTrue(real.hasPrefix("/private/"), real)
+        let privateBundle = URL(fileURLWithPath: real, isDirectory: true)
+        let selected = try SelectedLarp.embedded(in: privateBundle)
+        XCTAssertEqual(selected.path, real + "/Contents/Helpers/larp")
+        XCTAssertNoThrow(try SelectedLarp(url: URL(fileURLWithPath: selected.path)))
+        XCTAssertNoThrow(try SelectedLarp.embedded(in: bundle))
     }
     func testEmbeddedLarpVersionHandshake() async throws {
         let match = ProcessLarpClient(transport: VersionTransport(version: "0.1.1"))
@@ -272,6 +283,13 @@ final class ProcessBridgeTests: XCTestCase {
         do { try await match.verifyVersion("0.1.2"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
         let broken = ProcessLarpClient(transport: VersionTransport(version: nil))
         do { try await broken.verifyVersion("0.1.1"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
+        // A slow or cancelled check stays retryable; it never says to reinstall.
+        let slow = ProcessLarpClient(transport: VersionTransport(version: "0.1.1", failure: ClientError.timedOut))
+        do { try await slow.verifyVersion("0.1.1"); XCTFail() } catch ClientError.timedOut {}
+        let cancelled = ProcessLarpClient(transport: VersionTransport(version: "0.1.1", failure: CancellationError()))
+        do { try await cancelled.verifyVersion("0.1.1"); XCTFail() } catch is CancellationError {}
+        let changed = ProcessLarpClient(transport: VersionTransport(version: "0.1.1", failure: ClientError.invalidExecutable))
+        do { try await changed.verifyVersion("0.1.1"); XCTFail() } catch ClientError.embeddedLarpInvalid {}
     }
     func testProductionSelectionRejectsScriptsDirectoriesAndWrongNames() throws {
         let url = try script("exit 0\n")
@@ -342,8 +360,10 @@ private actor RecordingTransport: CLITransport {
 
 private struct VersionTransport: CLITransport {
     let version: String?
+    var failure: (any Error & Sendable)? = nil
     func run(_ argv: [String], mutation: Bool) async throws -> ProcessOutput {
         XCTAssertEqual(argv, ["--version", "--json"])
+        if let failure { throw failure }
         guard let version else { return ProcessOutput(stdout: Data("not json\n".utf8), status: 0) }
         let json = #"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"\#(version)"}}"#
         return ProcessOutput(stdout: Data((json + "\n").utf8), status: 0)

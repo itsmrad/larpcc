@@ -154,8 +154,14 @@ final class AppStore: ObservableObject {
     private var client: any LarpClient
     private var operation: Task<Void, Never>?
     private var generation = 0
-    init(client: any LarpClient) {
+    /// Loads the built-in larp: its client, path and version. Tests replace it.
+    typealias EmbeddedLoader = @Sendable () async throws -> (client: any LarpClient, path: String, version: String)
+    private let loadEmbedded: EmbeddedLoader
+    /// True while the store should use the built-in larp; Refresh retries it until it is selected.
+    private var usesEmbeddedLarp = false
+    init(client: any LarpClient, loadEmbedded: @escaping EmbeddedLoader = { try await AppStore.loadBundledLarp() }) {
         self.client = client
+        self.loadEmbedded = loadEmbedded
         #if DEBUG
         isFixture = client is FixtureLarpClient
         #endif
@@ -172,31 +178,42 @@ final class AppStore: ObservableObject {
         return store
     }
 
-    /// Selects `Contents/Helpers/larp` after its file checks and version handshake. No prompt.
+    /// `Contents/Helpers/larp` in this app, after its file checks and version handshake.
+    nonisolated static func loadBundledLarp() async throws -> (client: any LarpClient, path: String, version: String) {
+        guard let expected = Bundle.main.object(forInfoDictionaryKey: "LarpCCLarpVersion") as? String else {
+            throw ClientError.embeddedLarpInvalid
+        }
+        let selected = try SelectedLarp.embedded(in: Bundle.main.bundleURL)
+        let client = ProcessLarpClient(selected: selected)
+        try await client.verifyVersion(expected)
+        return (client, selected.path, expected)
+    }
+
+    /// Selects the built-in larp without asking. Only failed file checks or a version mismatch
+    /// say to reinstall; a timeout or a cancelled check can be retried with Refresh.
     func useEmbeddedLarp() {
         guard !busy else { return }
+        usesEmbeddedLarp = true
         larpProblem = nil
         let token = generation
         busy = true
+        let load = loadEmbedded
         operation = Task {
             do {
-                let (selected, version) = try await Task.detached { () async throws -> (SelectedLarp, String) in
-                    guard let expected = Bundle.main.object(forInfoDictionaryKey: "LarpCCLarpVersion") as? String else {
-                        throw ClientError.embeddedLarpInvalid
-                    }
-                    let selected = try SelectedLarp.embedded(in: Bundle.main.bundleURL)
-                    try await ProcessLarpClient(selected: selected).verifyVersion(expected)
-                    return (selected, expected)
-                }.value
+                let loaded = try await Task.detached { try await load() }.value
                 guard generation == token, !Task.isCancelled else { return }
-                client = ProcessLarpClient(selected: selected)
-                larpVersion = version
+                client = loaded.client
+                // Selected from here on: a failed first read is retried by an ordinary Refresh.
+                selectedPath = loaded.path
+                larpVersion = loaded.version
                 busy = false
-                await refresh(admitting: selected.path)
+                await refresh(admitting: loaded.path)
             } catch {
                 guard generation == token else { return }
                 busy = false
-                larpProblem = ClientError.embeddedLarpInvalid.errorDescription
+                larpProblem = error as? ClientError == .embeddedLarpInvalid
+                    ? ClientError.embeddedLarpInvalid.errorDescription
+                    : "LarpCC couldn't start its built-in larp. Try again."
             }
         }
     }
@@ -212,6 +229,7 @@ final class AppStore: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         cancel()
         isFixture = false
+        usesEmbeddedLarp = false
         snapshot = nil
         selectedPath = nil
         larpVersion = nil
@@ -304,7 +322,7 @@ final class AppStore: ObservableObject {
     #if DEBUG
     func useFixture() {
         cancel()
-        isFixture = true; selectedPath = nil; snapshot = nil; larpVersion = nil; larpProblem = nil
+        isFixture = true; usesEmbeddedLarp = false; selectedPath = nil; snapshot = nil; larpVersion = nil; larpProblem = nil
         client = FixtureLarpClient()
         scheduleLiveRefresh()
         operation = Task { await refresh() }
@@ -326,7 +344,7 @@ final class AppStore: ObservableObject {
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
     func startRefresh() {
-        if larpProblem != nil, !isFixture, selectedPath == nil { useEmbeddedLarp(); return }
+        if usesEmbeddedLarp, selectedPath == nil { useEmbeddedLarp(); return }
         operation = Task { await refresh() }
     }
     func refresh(admitting path: String? = nil) async {
