@@ -45,6 +45,8 @@ pub enum InstallError {
     Io(&'static str),
     /// The release publishes no digest, so its bytes cannot be verified.
     NoDigest,
+    /// The verified archive holds no regular file under the expected member name.
+    BadArchive,
     /// SIGINT, SIGTERM or SIGHUP arrived; the process re-raises it after cleanup.
     Cancelled,
 }
@@ -68,7 +70,10 @@ impl fmt::Display for InstallError {
             Self::Tool(tool) => write!(f, "the system {tool} tool is unavailable"),
             Self::Io(action) => write!(f, "could not {action} in the managed install folder"),
             Self::NoDigest => f.write_str("this release publishes no SHA-256 digest, so LarpCC cannot verify it"),
-            Self::Cancelled => f.write_str("the operation was cancelled; nothing was installed"),
+            Self::BadArchive => f.write_str("the release archive holds no regular executable under the expected name; nothing was installed"),
+            // Cancel is checked only before the bind, so the binding never changed. A copy
+            // already moved into place stays installed and is reused by the next install.
+            Self::Cancelled => f.write_str("the operation was cancelled before the binding changed"),
         }
     }
 }
@@ -118,6 +123,11 @@ impl InstallError {
             Self::NoDigest => (
                 "unsupported",
                 "This release publishes no checksum LarpCC can verify.",
+                1,
+            ),
+            Self::BadArchive => (
+                "unsupported",
+                "The release archive has no usable executable; nothing was installed.",
                 1,
             ),
         }
@@ -457,28 +467,22 @@ pub(crate) fn install(
     {
         return Err(install_err(InstallError::InvalidVersion));
     }
-    platform_for(provider)?;
-    if !args.yes {
-        return Err(install_err(InstallError::Consent));
-    }
-    cancellable(|| install_inner(registry, args, progress))
-}
-
-fn install_inner(
-    registry: &Registry,
-    args: InstallArgs,
-    progress: &Progress,
-) -> Result<Outcome, Error> {
-    let provider = args.provider;
-    if let Some(v) = &args.version
-        && !channel::valid_version(v)
-    {
-        return Err(install_err(InstallError::InvalidVersion));
-    }
     let platform = platform_for(provider)?;
     if !args.yes {
         return Err(install_err(InstallError::Consent));
     }
+    cancellable(|| install_inner(registry, args, platform, progress))
+}
+
+/// Runs with the cancel guard held. Cancel is honoured only up to the bind: once the
+/// bind starts it completes, and the run reports its result as usual.
+fn install_inner(
+    registry: &Registry,
+    args: InstallArgs,
+    platform: String,
+    progress: &Progress,
+) -> Result<Outcome, Error> {
+    let provider = args.provider;
     registry.prepare_root()?;
     let root = registry.root().to_path_buf();
     let dir = provider_dir(&root, provider)?;
@@ -548,7 +552,7 @@ fn stage(
     pinned: Option<[u8; 32]>,
     progress: &Progress,
 ) -> Result<Installed, Error> {
-    if release.size.is_some_and(|s| s > fetch::ARTIFACT_CAP) {
+    if release.size.is_some_and(|s| s > fetch::artifact_cap()) {
         return Err(install_err(InstallError::TooLarge));
     }
     let staging = dir.join(format!(
@@ -560,7 +564,7 @@ fn stage(
     let result = (|| {
         progress.phase("download");
         let download = staging.join("download.part");
-        let received = fetch::download(&release.url, &download, &fetch::ARTIFACT, |n| {
+        let received = fetch::download(&release.url, &download, &fetch::artifact(), |n| {
             progress.download(n, release.size)
         })
         .map_err(install_err)?;
@@ -581,8 +585,8 @@ fn stage(
         }
         let meta = fs::symlink_metadata(&exe)
             .map_err(|_| install_err(InstallError::Io("inspect the executable")))?;
-        if !meta.is_file() || meta.len() > fetch::ARTIFACT_CAP {
-            return Err(install_err(InstallError::BadMetadata));
+        if !meta.is_file() || meta.len() > fetch::artifact_cap() {
+            return Err(install_err(InstallError::BadArchive));
         }
         let (exe_sha, exe_size) = sha256_file(&exe).map_err(install_err)?;
         if pinned.is_some_and(|p| p != exe_sha) {
@@ -660,14 +664,16 @@ fn stage(
 }
 
 /// Extracts one named member with the system tar, after the archive was verified.
-/// tar writes the member's bytes to a pipe (`-O`) and LarpCC creates the file itself,
-/// so a symlink or hardlink member can never place anything; it yields no bytes and
-/// is refused. The size cap applies while streaming.
+/// tar writes the member's bytes to a pipe (`-O`) and LarpCC writes them into a file
+/// it created itself, so a symlink or hardlink member can never place anything; it
+/// yields no bytes and is refused. The size cap and cancel apply while streaming.
 fn extract(archive: &Path, member: &str, exe: &Path) -> Result<(), Error> {
     let tar = ["/usr/bin/tar", "/bin/tar"]
         .into_iter()
         .find(|p| Path::new(p).is_file())
         .ok_or(install_err(InstallError::Tool("tar")))?;
+    // Created before tar starts, so a failure here leaves no helper running.
+    let mut file = crate::platform::create_file(exe)?.file;
     let mut command = std::process::Command::new(tar);
     command
         .env_clear()
@@ -682,28 +688,45 @@ fn extract(archive: &Path, member: &str, exe: &Path) -> Result<(), Error> {
     let mut child = command
         .spawn()
         .map_err(|_| install_err(InstallError::Tool("tar")))?;
-    let mut file = crate::platform::create_file(exe)?.file;
-    let copied = child
-        .stdout
-        .take()
-        .map(|stdout| std::io::copy(&mut stdout.take(fetch::ARTIFACT_CAP + 1), &mut file));
-    let written = match copied {
-        Some(Ok(n)) => n,
-        _ => {
+    let streamed = (|| {
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or(InstallError::Io("extract the executable"))?;
+        let cap = fetch::artifact_cap();
+        let mut buffer = vec![0; 1 << 16];
+        let mut written = 0u64;
+        loop {
+            if fetch::cancelled() {
+                return Err(InstallError::Cancelled);
+            }
+            let n = match stdout.read(&mut buffer) {
+                Ok(0) => return Ok(written),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(InstallError::Io("extract the executable")),
+            };
+            written += n as u64;
+            if written > cap {
+                return Err(InstallError::TooLarge);
+            }
+            file.write_all(&buffer[..n])
+                .map_err(|_| InstallError::Io("extract the executable"))?;
+        }
+    })();
+    let written = match streamed {
+        Ok(n) => n,
+        Err(e) => {
             fetch::kill(&mut child);
-            return Err(install_err(InstallError::Io("extract the executable")));
+            return Err(install_err(e));
         }
     };
-    if written > fetch::ARTIFACT_CAP {
-        fetch::kill(&mut child);
-        return Err(install_err(InstallError::TooLarge));
-    }
     let status = child
         .wait()
         .map_err(|_| install_err(InstallError::Tool("tar")))?;
     check_cancel()?;
     if !status.success() || written == 0 {
-        return Err(install_err(InstallError::BadMetadata));
+        return Err(install_err(InstallError::BadArchive));
     }
     let _ = fs::remove_file(archive);
     Ok(())

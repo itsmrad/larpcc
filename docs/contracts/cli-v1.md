@@ -470,8 +470,11 @@ was unchanged.
 
 A different existing binding without `--replace` is `conflict` (exit 2). It is
 returned before anything is downloaded. A release without a published digest
-is `unsupported` (exit 1). A run cancelled by SIGINT, SIGTERM or SIGHUP prints
-no envelope: it cleans up and exits by the signal.
+is `unsupported` (exit 1), and so is an archive with no regular executable
+under the expected member name. A run cancelled by SIGINT, SIGTERM or SIGHUP
+before the bind prints no envelope: it cleans up and exits by the signal, and
+the binding is unchanged. A signal ignored by the parent (`nohup`) stays
+ignored. Once the bind starts it completes, and the run reports as usual.
 
 With `--progress`, stderr carries NDJSON events:
 
