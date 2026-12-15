@@ -1,7 +1,7 @@
 # Stage 25 — App-first setup, managed installs and quick onboarding (D63, D64)
 
-This is the umbrella design for D63 and D64. The CLI parts are **built** in
-two separate PRs, and this document describes them as built:
+This is the umbrella design for D63 and D64. The CLI parts are **built in
+#76/#77; this document merges after them**. It describes them as built:
 
 - [Stage 26](26-import-skills-mcp.md) (PR #76): importing existing skills and
   MCP servers.
@@ -117,7 +117,7 @@ There is never an automatic update.
 When a qualification row exists for the installed version, the executable
 must also match that row's SHA-256; otherwise the result is
 `checksum_mismatch`. A qualification row therefore already pins the exact
-bytes that were qualified. That is what makes G1 reproducible.
+bytes that were qualified.
 
 ### 3.3 Channels and verification
 
@@ -169,8 +169,9 @@ still applies.
 - The client is `/usr/bin/curl`, run with HTTPS-only redirects (at most 5),
   TLS 1.2 or later, and the system trust store.
 - The environment is cleared except for the proxy and CA variables. No
-  token, cookie, netrc or authorization header is ever sent, and the GitHub
-  API is called anonymously.
+  token, cookie, netrc or authorization header is ever sent (except
+  credentials in a user-configured proxy URL, sent only to that proxy), and
+  the GitHub API is called anonymously.
 - Fixed hosts: `downloads.claude.ai`, `api.github.com`, `github.com` and
   GitHub's release-asset host.
 - Size caps: 1 MiB for metadata and 512 MiB for artifacts.
@@ -200,7 +201,8 @@ larp cc mcp import ID... [--project DIR]... [--expected-revision R]
 | `mcp import --scan` | `mcp.import.scan` | Sources and items |
 | `mcp import ID...` | `mcp.import` | `imported` and `unchanged`; each imported server carries `needs_setup` and `setup` |
 
-Item IDs have the form `<source>:<name>`. Item states are `new`, `imported`,
+Item IDs have the form `<source id>:<name>`, or `<source id>:~<12 hex>` when
+the name is unusable (its `name` is then null). Item states are `new`, `imported`,
 `changed` and `unsupported`; an `unsupported` item carries a reason.
 
 `import ID...` runs a fresh scan first, then validates every selected ID
@@ -225,8 +227,8 @@ otherwise the default home. Stage 24's refusals apply.
 | --- | --- |
 | `claude` skills | `<claude home>/skills/<name>/` |
 | `codex` skills | `<codex home>/skills/<name>/` |
-| `agents` skills | `$HOME/.agents/skills/<name>/`. This is the Codex user location and the `skills` CLI's canonical store ([agents][sk-agents], [commands][sk-cmds]). |
-| `claude` MCP | The top-level `mcpServers` of `.claude.json`: `$HOME/.claude.json`, or `<home>/.claude.json` when the home is a `CLAUDE_CONFIG_DIR` home |
+| `agents` skills | `$HOME/.agents/skills/<name>/`. This is the Codex user location and the canonical global store of the [skills.sh][skills-sh] installer. |
+| `claude` MCP | The top-level `mcpServers` of `.claude.json`: `$HOME/.claude.json` when the home is `$HOME/.claude`, else `<home>/.claude.json` (a `CLAUDE_CONFIG_DIR` home). Per-project entries are never read. |
 | `codex` MCP | `[mcp_servers.<name>]` in `<codex home>/config.toml` |
 | `project-<12 hex>` MCP | `mcpServers` of `<DIR>/.mcp.json`, for each `--project DIR` |
 
@@ -235,19 +237,25 @@ Reading rules:
 - Skill symlinks are listed as `unsupported`/`symlink` and never followed. A
   skill that the `skills` CLI linked into `~/.claude/skills` therefore shows
   up under `agents`, where the real copy lives.
-- Config files must be regular, no-follow, owned by the user and at most
-  16 MiB. Everything except the MCP key is discarded while parsing.
+- Config files are opened no-follow and non-blocking, and must be regular,
+  owned by the user, not group- or world-writable and at most 16 MiB. Everything except the MCP key is discarded while parsing.
 - Skills are copied with the `skills add` package rules and never linked.
 
 ### 4.3 MCP mapping
 
 What is kept:
 
-- The absolute command;
-- arguments that pass the Stage 07 allowlist, which today is only `--stdio`
-  and `--transport=stdio`;
+- **stdio servers** (Claude `type` absent or `stdio`, Codex `command`): the
+  command, which must be absolute and an existing file, and arguments that
+  pass the Stage 07 allowlist, which today is only `--stdio` and
+  `--transport=stdio`;
+- **HTTP servers** (Claude `type` `http`, `streamable-http` or `sse`, Codex
+  `url`): the URL, under the Stage 07 URL rules (https, path exactly `/mcp` or
+  `/sse`);
 - environment variable names;
 - `${VAR}` header references, and Codex `env_http_headers`.
+
+An item's `transport` is `stdio`, `http` or null when it cannot be determined.
 
 How values are handled:
 
@@ -255,6 +263,11 @@ How values are handled:
   in `setup` (`needs_setup:true`).
 - A literal header or a bearer token makes the server `unsupported`.
 - Other fields are `unsupported` with reason `option` or `transport`.
+
+The MCP `unsupported` reasons are `name`, `collision`, `transport`,
+`command_path` (the command is not absolute or not an existing file), `args`,
+`url` (the URL breaks the Stage 07 rules), `literal_header`, `bearer_token`,
+`option`, `env_name`, `secret_literal`, `too_many_refs` and `invalid`.
 
 ## 5. App-first design (not built; app PRs after the lead asks the user)
 
@@ -272,7 +285,7 @@ How values are handled:
 ### 5.2 One choice-list pattern
 
 - Each row has a plain title (for example "Claude Code 2.1.345, installed by
-  Homebrew") and one state line: Recommended, In use, Qualified, Not
+  a package manager") and one state line: Recommended, In use, Qualified, Not
   qualified yet, or Can't be used plus the reason.
 - A **Details** disclosure shows the path and digest. A path is never needed
   to proceed.
@@ -296,7 +309,7 @@ background and caches each result by registry revision:
 **(a) Found on this Mac.** These are `provider detect` executables plus the
 installed rows from `--list-versions`, in this order:
 
-1. The current binding, if it is `ok`.
+1. The current binding, when its detect row has `bound && bindable`.
 2. Qualified bindable copies, managed copies first.
 3. The newest managed copy.
 4. Other bindable copies, in Stage 19 `install_kind` order.
@@ -316,7 +329,8 @@ Stage 19 `bind_reason` values map to fixed plain text. Examples:
 - "Another account on this Mac could change this copy, so LarpCC can't trust
   it."
 - "This is a launcher script, not the program itself."
-- "Managed copies are chosen from the list above."
+- App-only text, not a `bind_reason`: "Managed copies are chosen from the
+  list above."
 
 ### 5.5 Import step and consent
 
@@ -324,10 +338,10 @@ The import step is reachable from setup, the Skills page and the MCP Servers
 page. It opens on a card:
 
 > **Read your existing skills and MCP servers?** LarpCC will look in: *(the
-> §4.2 locations for the default and added homes)*. It reads only skill
-> folders and MCP server lists — never sign-ins, keys, chat history or
-> settings. MCP secret values are never copied. Nothing is imported until you
-> choose.
+> §4.2 locations for the default and added homes)*. It reads your skill
+> folders. It opens your Claude Code and Codex config files but keeps only the
+> MCP server list. It never opens sign-in files, keys or chat history, and
+> never copies MCP secret values. Nothing is imported until you choose.
 
 What happens after the user accepts:
 
@@ -407,8 +421,8 @@ or a schema change.
 | # | Follow-up | Rationale | Size |
 | --- | --- | --- | --- |
 | H1 | Compiled pin table and trust labels | Today a version without a qualification row is trusted only through the vendor's metadata. A reviewed table of version, platform and SHA-256 would let installs be labelled **pinned** or **vendor-verified, not reviewed**, and would allow revoking a bad version. Qualification rows already pin qualified versions; H1 covers reviewed but not yet qualified versions. | M |
-| H2 | Verify the OpenPGP signature on the Claude manifest | Anthropic signs `manifest.json` (2.1.89 and later) with the key whose fingerprint `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE` is published in the [setup docs][cc-setup]. Verifying it means a compromised download host can't also forge the checksums. It needs a verify-only OpenPGP dependency. | M |
-| H3 | macOS team-ID check | Check that the code signature is valid and that its team ID matches the one compiled in for Anthropic or OpenAI. This is an independent publisher check, especially for Codex, which has no signed checksum file. Uses the Security framework already linked; team IDs are recorded with H1. | S |
+| H2 | Verify the OpenPGP signature on the Claude manifest | The Claude Code publisher signs `manifest.json` (2.1.89 and later) with the key whose fingerprint `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE` is published in the [setup docs][cc-setup]. Verifying it means a compromised download host can't also forge the checksums. It needs a verify-only OpenPGP dependency. | M |
+| H3 | macOS team-ID check | Check that the code signature is valid and that its team ID matches the one compiled in for the Claude Code publisher or the Codex publisher. This is an independent publisher check, especially for Codex, which has no signed checksum file. Uses the Security framework already linked; team IDs are recorded with H1. | S |
 | H4 | Block vendor self-update | Bytes that change break the verified digest. Three parts: (a) make managed folders and files read-only (0500); (b) launch rows for managed copies set `DISABLE_UPDATES=1` for Claude ([env vars][cc-env]) and pass `-c check_for_update_on_startup=false` to Codex ([config reference][codex-config]); (c) keep the Stage 03 re-hash before every dispatch, which exists already. (b) lands with the first run row. | S |
 | H5 | `--from-file` offline install | For machines without network or behind strict proxies. Accept a file the user downloaded only if it matches a pinned digest. Needs H1. | S |
 | H6 | Keep the bound version plus one previous | Today copies pile up until `uninstall`. After a successful install and bind, prune older managed versions with the existing safe removal, and show "Free up space" in the app. | S |
@@ -416,13 +430,13 @@ or a schema change.
 | H8 | Progress on its own file descriptor | The contract keeps stderr empty in JSON mode, and the app fails closed on stderr. A `--progress-fd N` channel would keep both rules intact without the app special case in §5.7. | S |
 | H9 | Verify Codex sigstore bundles on Linux | Linux Codex has no second check beyond GitHub's digest. Needs a sigstore verifier dependency. | M |
 | H10 | Consent flag for import scans | `install` needs `--yes`, but `skills/mcp import --scan` reads provider homes without one. Requiring `--yes`, or asking on a terminal, makes the CLI match the app's consent card. | S |
-| H11 | MCP programs on `PATH`, and bare command names | Imported servers that name `npx` or `uvx` without a path are `unsupported`/`command_path`. Resolve them once with Stage 19's guarded `PATH` walk, show the result in the preview, and store the absolute path. Also list common launchers for F5. | S |
+| H11 | MCP programs on `PATH`, and bare command names | Imported servers that name package-runner launchers without a path are `unsupported`/`command_path`. Resolve them once with Stage 19's guarded `PATH` walk, show the result in the preview, and store the absolute path. Also list common launchers for F5. | S |
 
 ## 7. Decisions for the user
 
 | # | Decision | Status and recommendation |
 | --- | --- | --- |
-| U1 | The network is used only on an explicit install or version check, only to the vendor hosts in §3.5, and with no credentials | **Approved by the user (D63).** Built this way in #77. |
+| U1 | The network is used only on an explicit install or version check, only to the vendor hosts in §3.5, and with no credentials (except credentials in a user-configured proxy URL, sent only to that proxy) | **Approved by the user (D63).** Built this way in #77. |
 | U2 | Trust levels: pinned vs vendor-verified | **Recommend H1 + H2 + H3 before the app offers any non-qualified version as Recommended.** Until then the app labels such copies "checked against the vendor's checksum, not qualified". |
 | U3 | Default version | **Recommend keeping it as built:** newest qualified, otherwise the vendor's stable version, marked not qualified. Add the H1 pinned tier when H1 lands. |
 | U4 | How many versions to keep | **Recommend H6:** the bound version plus one previous, with older ones pruned after a successful install. As built, all copies are kept until `uninstall`. |
@@ -475,5 +489,4 @@ App tests use fixture envelopes and cover:
 [codex-readme]: https://github.com/openai/codex/blob/main/README.md
 [codex-install]: https://github.com/openai/codex/blob/main/docs/install.md
 [codex-config]: https://learn.chatgpt.com/docs/config-file/config-reference
-[sk-agents]: https://github.com/vercel-labs/skills/blob/main/docs/agents.md
-[sk-cmds]: https://github.com/vercel-labs/skills/blob/main/docs/commands.md
+[skills-sh]: https://skills.sh
