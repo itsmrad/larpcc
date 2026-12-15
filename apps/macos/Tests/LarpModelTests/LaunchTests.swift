@@ -48,6 +48,22 @@ final class LaunchTests: XCTestCase {
         XCTAssertThrowsError(try TerminalScript.write(larp: "relative/larp", arguments: ["cc"], in: folder))
     }
 
+    func testShellSetupGetsOnlyAValidZdotdirAndNoOtherVariable() async throws {
+        XCTAssertEqual(ShellEnvironment.valid("/Users/me/.config/zsh"), "/Users/me/.config/zsh")
+        for bad in ["", "relative/zsh", "/a\n/b", "/a\u{7}"] { XCTAssertNil(ShellEnvironment.valid(bad), bad) }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("synthetic-cli")
+        try Data("#!/bin/sh\nprintf '%s|%s\\n' \"$ZDOTDIR\" \"$PATH\"\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let with = try await ProcessRunner.run(url: script, arguments: [], environment: ["ZDOTDIR": "/Users/me/zdot", "PATH": "/evil"])
+        XCTAssertEqual(String(data: with.stdout, encoding: .utf8), "/Users/me/zdot|/usr/bin:/bin\n")
+        let without = try await ProcessRunner.run(url: script, arguments: [])
+        XCTAssertEqual(String(data: without.stdout, encoding: .utf8), "|/usr/bin:/bin\n")
+    }
+
     func testDesktopStateNeverMarksTheWholeProfile() throws {
         let example = try XCTUnwrap(ProcessBridgeTests.examples().first {
             $0["command"] as? String == "profile.list" && $0["ok"] as? Bool == true

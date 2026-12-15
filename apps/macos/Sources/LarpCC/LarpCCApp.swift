@@ -345,7 +345,11 @@ final class AppStore: ObservableObject {
         terminalSetupOffer = nil
         perform(.shellSetup) { [weak self] failure in
             guard let self else { return }
-            guard failure != nil else { self.message = "Open a new terminal window, then type \(name)."; return }
+            guard failure != nil else {
+                // larp's result names the file it used (it follows ZDOTDIR).
+                self.message = (self.message.map { $0 + " " } ?? "") + "Open a new terminal window, then type \(name)."
+                return
+            }
             switch self.lastError {
             case .refused(code: "unsafe_path")?:
                 self.message = "LarpCC can't safely change ~/.zshrc: it's a link or belongs to another user. Nothing was changed."

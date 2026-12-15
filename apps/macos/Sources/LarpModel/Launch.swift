@@ -34,6 +34,8 @@ public enum SignInState: Sendable, Equatable {
 /// `shell-setup zsh --apply` data. `revision` is null: the registry isn't touched.
 struct ShellSetupResult: Decodable {
     let shell: String
+    /// The startup file larp read or changed (it follows `ZDOTDIR`). Display only.
+    let rc_path: String
     /// `printed`, `applied` or `unchanged`.
     let outcome: String
 }

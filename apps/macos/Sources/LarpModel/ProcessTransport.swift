@@ -14,12 +14,39 @@ protocol CLITransport: Sendable {
     /// `progress`. Every other call fails on any stderr output.
     func run(_ arguments: [String], mutation: Bool,
              progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> ProcessOutput
+    /// Only for `shell-setup`: `ZDOTDIR`, so larp edits the zsh startup file zsh really reads.
+    func run(_ arguments: [String], mutation: Bool, zdotdir: String) async throws -> ProcessOutput
 }
 
 extension CLITransport {
     func run(_ arguments: [String], mutation: Bool,
              progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> ProcessOutput {
         try await run(arguments, mutation: mutation)
+    }
+    func run(_ arguments: [String], mutation: Bool, zdotdir: String) async throws -> ProcessOutput {
+        try await run(arguments, mutation: mutation)
+    }
+}
+
+/// Where the user's zsh looks for its startup files. Apps opened from the Dock or Finder don't
+/// inherit shell variables, and zsh can only learn `ZDOTDIR` from the launching environment,
+/// `/etc/zshenv` or `~/.zshenv`. So: the app's own environment first, else one bounded,
+/// non-interactive `zsh -c` (which reads only those zshenv files). Nil means `~`.
+enum ShellEnvironment {
+    static func zdotdir() async -> String? {
+        if let value = ProcessInfo.processInfo.environment["ZDOTDIR"] { return valid(value) }
+        guard let output = try? await ProcessRunner.run(url: URL(fileURLWithPath: "/bin/zsh"),
+                                                        arguments: ["-c", "print -r -- \"$ZDOTDIR\""], timeout: 3),
+              output.status == 0, output.stdout.count <= 1025,
+              let text = String(data: output.stdout, encoding: .utf8) else { return nil }
+        return valid(text.hasSuffix("\n") ? String(text.dropLast()) : text)
+    }
+
+    /// An absolute path with no control characters (which includes no second line), or nil.
+    static func valid(_ value: String) -> String? {
+        guard value.hasPrefix("/"), value.count <= 1024,
+              !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+        return value
     }
 }
 
@@ -101,6 +128,10 @@ struct ProcessTransport: CLITransport {
         try await ProcessRunner.run(url: selected.url, arguments: arguments, timeout: mutation ? nil : 15,
                                     recheck: { try selected.recheck() }, progress: progress)
     }
+    func run(_ arguments: [String], mutation: Bool, zdotdir: String) async throws -> ProcessOutput {
+        try await ProcessRunner.run(url: selected.url, arguments: arguments, timeout: mutation ? nil : 15,
+                                    recheck: { try selected.recheck() }, environment: ["ZDOTDIR": zdotdir])
+    }
 }
 
 // Internal runner permits synthetic executables in tests; production only constructs ProcessTransport.
@@ -109,12 +140,13 @@ enum ProcessRunner {
     /// failing the call; a malformed or oversized stream still fails it.
     static func run(url: URL, arguments: [String], timeout: TimeInterval? = 15,
                     recheck: @escaping @Sendable () throws -> Void = {},
-                    progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> ProcessOutput {
+                    progress: (@Sendable (InstallProgress) -> Void)? = nil,
+                    environment: [String: String] = [:]) async throws -> ProcessOutput {
         let cancellation = CancellationFlag()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    do { continuation.resume(returning: try execute(url, arguments, timeout, cancellation, recheck, progress)) }
+                    do { continuation.resume(returning: try execute(url, arguments, timeout, cancellation, recheck, progress, environment)) }
                     catch { continuation.resume(throwing: error) }
                 }
             }
@@ -122,14 +154,16 @@ enum ProcessRunner {
     }
     private static func execute(_ url: URL, _ arguments: [String], _ timeout: TimeInterval?,
                                 _ cancellation: CancellationFlag, _ recheck: () throws -> Void,
-                                _ progress: (@Sendable (InstallProgress) -> Void)?) throws -> ProcessOutput {
+                                _ progress: (@Sendable (InstallProgress) -> Void)?,
+                                _ extra: [String: String] = [:]) throws -> ProcessOutput {
         var stream = InstallProgressStream()
         var progressFailure: Error?
         let child = Process(), out = Pipe(), err = Pipe()
         child.executableURL = url; child.arguments = arguments
         child.standardOutput = out; child.standardError = err; child.standardInput = FileHandle.nullDevice
         // No inherited provider/account environment or user-controlled dynamic loader variables.
-        child.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8"]
+        // `extra` is only ever ZDOTDIR for shell-setup; it can't replace these three.
+        child.environment = extra.merging(["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8"]) { _, base in base }
         try recheck()
         if cancellation.cancelled { throw CancellationError() }
         do { try child.run() } catch { throw ClientError.commandUnavailable }

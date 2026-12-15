@@ -98,8 +98,9 @@ private struct TerminalSetupPrompt: ViewModifier {
                 store.message = "You can still run \(name) through LarpCC's Open in Terminal."
             }
         } message: {
-            Text("LarpCC saves a backup of ~/.zshrc, then adds one marked line so a new terminal window "
-                 + "knows LarpCC's commands. Then typing \(name) opens the command-line tool in that profile.")
+            Text("LarpCC saves a backup of your zsh startup file (~/.zshrc, or .zshrc in the folder ZDOTDIR names), "
+                 + "then adds one marked line so a new terminal window knows LarpCC's commands. "
+                 + "Then typing \(name) opens the command-line tool in that profile.")
         }
         .alert("“\(store.shadowOffer?.name ?? "")” is already a command on this Mac", isPresented: Binding(
             get: { active && store.shadowOffer != nil },

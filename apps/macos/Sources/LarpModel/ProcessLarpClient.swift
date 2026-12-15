@@ -64,16 +64,17 @@ public actor ProcessLarpClient: LarpClient {
     /// `command` is the envelope discriminator when it isn't the first two words (e.g. `mcp.import.scan`).
     private func request(_ path: [String], revision: String? = nil, mutation: Bool = false,
                          command: String? = nil,
-                         progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> CLIEnvelope {
+                         progress: (@Sendable (InstallProgress) -> Void)? = nil,
+                         zdotdir: String? = nil) async throws -> CLIEnvelope {
         // Diagnostics name the command words only: the discriminator when given (never a profile name).
         let words: [String] = command.map { ["cc"] + $0.split(separator: ".").map(String.init) } ?? (["cc"] + path.prefix(2))
         return try await recording(words.joined(separator: " ")) {
-            try await send(path, revision: revision, mutation: mutation, command: command, progress: progress)
+            try await send(path, revision: revision, mutation: mutation, command: command, progress: progress, zdotdir: zdotdir)
         }
     }
 
     private func send(_ path: [String], revision: String?, mutation: Bool, command: String? = nil,
-                      progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> CLIEnvelope {
+                      progress: (@Sendable (InstallProgress) -> Void)? = nil, zdotdir: String? = nil) async throws -> CLIEnvelope {
         var argv = ["cc"] + path + ["--json"]
         if let revision { argv += ["--expected-revision", revision] }
         let result: ProcessOutput
@@ -81,6 +82,8 @@ public actor ProcessLarpClient: LarpClient {
             // Only `provider install --progress` may write to stderr, and only progress events.
             if let progress, path.starts(with: ["provider", "install"]), path.contains("--progress") {
                 result = try await transport.run(argv, mutation: mutation, progress: progress)
+            } else if let zdotdir, path.first == "shell-setup" {
+                result = try await transport.run(argv, mutation: mutation, zdotdir: zdotdir)
             } else {
                 result = try await transport.run(argv, mutation: mutation)
             }
@@ -452,8 +455,11 @@ public actor ProcessLarpClient: LarpClient {
         let result: CLIEnvelope
         do {
             // `shell-setup` edits ~/.zshrc, not the registry: no revision precondition.
+            var zdotdir: String?
+            if shell { zdotdir = await ShellEnvironment.zdotdir() }
             result = try await request(installing ? args + ["--progress"] : args, revision: shell ? nil : revision, mutation: true,
-                                       command: shell ? "shell-setup" : nil, progress: installing ? progress : nil)
+                                       command: shell ? "shell-setup" : nil, progress: installing ? progress : nil,
+                                       zdotdir: zdotdir)
         } catch let error as ClientError where installing {
             // Install-specific wording for refusals that read oddly in general terms.
             switch error {
@@ -477,7 +483,9 @@ public actor ProcessLarpClient: LarpClient {
         }
         if case let .shellSetup(setup) = result.data {
             guard shell else { throw ClientError.invalidResponse }
-            return setup.outcome == "unchanged" ? "Your terminal already knows LarpCC's commands." : "LarpCC's commands are added to your terminal."
+            return setup.outcome == "unchanged"
+                ? "Your terminal already knows LarpCC's commands (\(setup.rc_path))."
+                : "LarpCC added its commands to \(setup.rc_path) and saved a backup."
         }
         if case let .importResult(imports) = result.data {
             guard case let .importItems(kind, _) = action else { throw ClientError.invalidResponse }
