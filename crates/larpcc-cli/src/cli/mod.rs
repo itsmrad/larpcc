@@ -283,6 +283,17 @@ enum SkillsCommand {
     Matrix,
     /// Apply sharing changes or explicitly resume an interrupted transaction
     Sync,
+    /// Scan for, or copy in, skills from existing Claude Code, Codex and skills.sh folders
+    #[command(
+        after_help = "Reads only <claude home>/skills, <codex home>/skills and ~/.agents/skills. Skills are copied into the managed store, never linked."
+    )]
+    Import {
+        /// List importable skills instead of importing
+        #[arg(long)]
+        scan: bool,
+        /// IDs from a scan
+        ids: Vec<String>,
+    },
 }
 impl SkillsCommand {
     fn action(&self) -> crate::registry::SkillsAction {
@@ -306,6 +317,7 @@ impl SkillsCommand {
             Self::List => A::List,
             Self::Matrix => A::Matrix,
             Self::Sync => A::Sync,
+            Self::Import { .. } => unreachable!("imports are dispatched before skills actions"),
         }
     }
 }
@@ -493,6 +505,65 @@ pub fn start_windows(
         }
     }
     start()
+}
+
+/// Stage 26 import requests, dispatched before ordinary skills/MCP actions.
+fn import_request(command: &CcAction) -> Option<crate::registry::import::Request> {
+    use crate::registry::import::{Kind, Request};
+    match command {
+        CcAction::Skills {
+            command: SkillsCommand::Import { scan, ids },
+        } => Some(Request {
+            kind: Kind::Skills,
+            scan: *scan,
+            ids: ids.clone(),
+            projects: Vec::new(),
+        }),
+        CcAction::Mcp {
+            command:
+                crate::share::mcp::cli::McpCommand::Import {
+                    scan,
+                    ids,
+                    projects,
+                },
+        } => Some(Request {
+            kind: Kind::Mcp,
+            scan: *scan,
+            ids: ids.clone(),
+            projects: projects.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn import_output(
+    request: &crate::registry::import::Request,
+    is_json: bool,
+    expected: Option<u64>,
+) -> ExitCode {
+    use crate::registry::import;
+    let command = request.command();
+    if let Some(message) = request.usage() {
+        return json_or_usage(is_json, command, "usage", message);
+    }
+    if !import::SUPPORTED {
+        return json_or_usage(is_json, command, "unsupported", import::UNSUPPORTED_MESSAGE);
+    }
+    let result = Registry::locate().and_then(|r| {
+        let r = r.expecting(expected);
+        let data = import::run(&r, request)?;
+        Ok((r.revision(), data))
+    });
+    match result {
+        Ok((revision, data)) if is_json => json_success(command, revision.or(Some(0)), data),
+        Ok((_, data)) => write_output(
+            import::human(&data).as_bytes(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        ),
+        Err(error) if is_json => json::failure(command, error),
+        Err(error) => operational_error(error),
+    }
 }
 
 fn windows_usage_command(command: &CcAction) -> Option<&'static str> {
@@ -748,6 +819,9 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
             "unsupported",
             crate::provider::default_home::UNSUPPORTED_MESSAGE,
         );
+    }
+    if let Some(request) = import_request(&command) {
+        return import_output(&request, cli.json, cli.expected_revision);
     }
     let command = match command {
         CcAction::Profile {

@@ -48,7 +48,7 @@ pub(crate) fn default_name(provider: Provider) -> ProfileName {
 }
 
 #[cfg(unix)]
-mod unix {
+pub(crate) mod unix {
     use super::Refusal;
     use crate::registry::Provider;
     use std::{

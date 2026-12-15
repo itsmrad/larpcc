@@ -254,14 +254,14 @@ impl Catalog {
 // ---------------------------------------------------------------------------
 // Input validation. Refusals never echo or format the refused value.
 
-fn env_name(value: &str) -> bool {
+pub(crate) fn env_name(value: &str) -> bool {
     let b = value.as_bytes();
     !b.is_empty()
         && b.len() <= 64
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
-fn header_name(value: &str) -> bool {
+pub(crate) fn header_name(value: &str) -> bool {
     let b = value.as_bytes();
     !b.is_empty()
         && b.len() <= 64

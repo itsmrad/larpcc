@@ -139,6 +139,13 @@ pub(crate) fn source_directory(path: &Path) -> Result<(CheckedObject, platform::
 }
 
 impl Package {
+    /// File count and total bytes, for import scans.
+    pub(crate) fn stats(&self) -> (usize, u64) {
+        (
+            self.files.len(),
+            self.files.iter().map(|f| f.bytes.len() as u64).sum(),
+        )
+    }
     pub(crate) fn catalog_files(&self) -> impl Iterator<Item = (&str, &[u8])> + Clone {
         self.files
             .iter()

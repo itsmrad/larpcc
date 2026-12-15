@@ -11,6 +11,7 @@ Commands:
   matrix    Show the per-profile switch matrix
   sync-all  Inherit definitions on all current and future profiles (on) or stop (off)
   sync      Render all profiles or explicitly resume an interrupted transaction
+  import    Scan for, or import, MCP servers from existing Claude Code and Codex configs
 
 Options:
       --json                                   Emit one local metadata JSON envelope

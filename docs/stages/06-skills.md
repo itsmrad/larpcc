@@ -1,6 +1,8 @@
 # Stage 06 — skills store and links
 
 Import/adoption of existing user profiles or global skills is **OUT OF SCOPE**.
+[Stage 26](26-import-skills-mcp.md) later adds a consented import from a fixed set of
+provider files; this stage's rules still apply to everything it imports.
 Fresh profiles only. Explicit synthetic/source skill packages may be added;
 never read ~/.agents/skills or vendor homes. Depends on stage 04; CORE owns share
 module, CLI registration and synthetic tests, serializes platform helpers.

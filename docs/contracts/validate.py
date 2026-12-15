@@ -87,7 +87,49 @@ def check_host(host):
     assert int(port) <= 65535
     assert ssh['resolved'] == f'{user}@{hostname}:{port}'
 
+IMPORT_COMMANDS = ('skills.import.scan', 'skills.import', 'mcp.import.scan', 'mcp.import')
+
+def import_semantic(value):
+    """Stage 26: source and item IDs are strings, not profile IDs."""
+    data = value['data']
+    if value['command'].endswith('.scan'):
+        sources = [s['id'] for s in data['sources']]
+        assert len(set(sources)) == len(sources)
+        for s in data['sources']:
+            assert (s['reason'] is None) == (s['state'] != 'refused')
+        order = {sid: i for i, sid in enumerate(sources)}
+        keys = []
+        for item in data['items']:
+            assert item['source'] in order
+            prefix, _, tail = item['id'].partition(':')
+            assert prefix == item['source']
+            assert (item['name'] is None) == tail.startswith('~')
+            assert item['name'] is None or tail == item['name']
+            assert (item['reason'] is None) == (item['state'] != 'unsupported')
+            assert item['name'] is not None or item['state'] == 'unsupported'
+            if 'sha256' in item:
+                unsupported = item['state'] == 'unsupported'
+                assert all((item[k] is None) == unsupported for k in ('sha256', 'files', 'bytes'))
+            else:
+                assert item['needs_setup'] == bool(item['setup'])
+                assert set(item['setup']) <= set(item['env_refs'])
+                assert item['env_refs'] == sorted(set(item['env_refs']))
+            keys.append((order[item['source']], tail))
+        assert keys == sorted(keys) and len(set(keys)) == len(keys)
+    else:
+        ids = [x['id'] for x in data['imported'] + data['unchanged']]
+        assert len(set(ids)) == len(ids)
+        for x in data['imported'] + data['unchanged']:
+            assert x['id'].split(':', 1)[1] == x['name']
+        for x in data['imported']:
+            if 'needs_setup' in x:
+                assert x['needs_setup'] == bool(x['setup'])
+
 def semantic(value):
+    if isinstance(value, dict) and value.get('ok') and value.get('command') in IMPORT_COMMANDS:
+        assert value['revision'] is not None and int(value['revision']) <= 18446744073709551615
+        import_semantic(value)
+        return
     if isinstance(value, dict):
         for k, v in value.items():
             if k in ('id', 'profile_id') and v is not None:
