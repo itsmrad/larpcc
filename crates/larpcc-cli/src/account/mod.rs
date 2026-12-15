@@ -248,18 +248,29 @@ pub(crate) fn status(
             let usage = registry.local_usage_row(profile, read_clock).ok().flatten();
             Ok((prepared, usage, profile.display_name.clone()))
         })?;
-    let mut summary = finish(metadata, display_name, prepared, json, usage, read_clock)?;
-    // Stage 29 (user request): `codex login status` reports no account, so a signed-in
-    // unverified Codex profile asks the official app-server for its email and plan.
-    // JSON only; the values never reach human output or logs.
+    let summary = finish(metadata, display_name, prepared, json, usage, read_clock)?;
     #[cfg(unix)]
+    let summary = codex_account(registry, name, json, summary)?;
+    Ok(summary)
+}
+
+/// Stage 29 (user request): `codex login status` reports no account, so a signed-in
+/// unverified Codex profile asks the official app-server for its email and plan, only
+/// with the stage 11 LIVE consent. JSON only; the values never reach human output or logs.
+#[cfg(unix)]
+fn codex_account(
+    registry: &Registry,
+    name: &ProfileName,
+    json: bool,
+    mut summary: Summary,
+) -> Result<Summary, Error> {
     if json
         && summary.unverified
         && summary.metadata["profile"]["provider"] == "codex"
         && let Account::SignedIn { email, plan } = &mut summary.account
         && let Some(id) = summary.metadata["profile"]["id"].as_str()
         && let Some((found_email, found_plan)) =
-            crate::registry::usage::data::live_client::codex_account(registry, name, id)
+            crate::registry::usage::data::live_client::codex_account(registry, name, id)?
     {
         *email = found_email.as_deref().and_then(parser::email);
         *plan = found_plan.and_then(parser::plan);

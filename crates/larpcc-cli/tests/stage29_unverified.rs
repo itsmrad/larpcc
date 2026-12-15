@@ -669,6 +669,16 @@ fn stage29_status_fills_email_and_plan_from_the_official_clients_only_in_json() 
         envelope(&exec(signed_out, 0))["data"]["account"]["state"],
         "signed_out"
     );
+    // A duplicate key at any depth makes the JSON unparseable: nulls, state from the exit.
+    let mut duplicate = larp(&f, &["cc", "status", "claude-1", "--json"]);
+    duplicate.env(
+        "LARPCC_FAKE_STDOUT",
+        format!(r#"{{"email":"{address}","subscriptionType":"max","x":{{"a":1,"a":2}}}}"#),
+    );
+    assert_eq!(
+        envelope(&exec(duplicate, 0))["data"]["account"],
+        json!({"state":"signed_in","email":null,"plan":null,"unverified":true})
+    );
 
     // Codex: `codex login status` decides the state; app-server account/read adds the rest.
     let home = f.root.join("profiles/1/cli");
@@ -682,6 +692,24 @@ fn stage29_status_fills_email_and_plan_from_the_official_clients_only_in_json() 
         assert!(out.stderr.is_empty(), "{}", stderr(&out));
         envelope(&out)["data"]["account"].clone()
     };
+    // Without the stage 11 LIVE consent no app-server session starts.
+    assert_eq!(
+        codex(Some("chatgpt")),
+        json!({"state":"signed_in","email":null,"plan":null,"unverified":true})
+    );
+    assert!(!home.join("usage-child").exists());
+    f.larp_json(
+        &[
+            "cc",
+            "settings",
+            "usage",
+            "live",
+            "on",
+            "--acknowledge-risk",
+            "--json",
+        ],
+        0,
+    );
     assert_eq!(
         codex(Some("chatgpt")),
         json!({"state":"signed_in","email":"person@example.test","plan":"plus","unverified":true})

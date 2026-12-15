@@ -551,9 +551,10 @@ Unix only.
 command's exit code (0, 1, otherwise). `provider_version` is null and
 `unverified` is true. For `signed_in`, `email` and `plan` come from the official
 client within the stage 14 bounds, or are null: Claude Code's `auth status` JSON
-(`email`, `subscriptionType` only) and, for Codex, one stage 11 app-server
-`account/read` (`refreshToken: false`; a `chatgpt` account's `email` and a known
-`planType` only). This is a third bounded exception next to stages 11 and 14. No
+(`email`, `subscriptionType` only; duplicate keys give nulls) and, for Codex
+with LIVE enabled and acknowledged, one stage 11 app-server `account/read` sent
+with `refreshToken: false` (a `chatgpt` account's `email` and a known
+`planType` only). Invalid output gives null fields, not `unknown`. This is a third bounded exception next to stages 11 and 14. No
 credential or auth file is read, and human output never shows these values.
 
 **`usage --json`**: LIVE rows gain `unverified` (boolean, optional; present on

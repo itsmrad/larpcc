@@ -248,6 +248,12 @@ pub(super) fn object_line(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice::<Unique>(object).ok().map(|v| v.0)
 }
 
+/// JSON with no duplicate key at any depth, or `None`. Stage 29 reuses this for the
+/// official clients' account JSON, so a repeated key can never pick the value shown.
+pub(crate) fn unique_json(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Unique>(bytes).ok().map(|v| v.0)
+}
+
 // Value normally accepts duplicate keys. Reject them at every depth before validation.
 struct Unique(Value);
 

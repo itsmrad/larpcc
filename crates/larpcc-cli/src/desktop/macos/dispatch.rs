@@ -1,5 +1,9 @@
 use super::*;
-use crate::desktop::{Activity, DesktopReceipt, InspectionCode, ValidatedDesktopTarget, singleton};
+use crate::desktop::{
+    Activity, CheckedDirectory, DesktopReceipt, InspectionCode, ValidatedDesktopTarget,
+    instances::{self, Instance, ProcessTable},
+    singleton,
+};
 use std::{
     mem::{MaybeUninit, size_of},
     time::{Duration, Instant},
@@ -46,10 +50,178 @@ struct Stamp {
     birth: (u64, u64),
     serial: Serial,
 }
+/// How the running instance was tied to this profile's desktop folder.
+enum Evidence {
+    /// ChatGPT.app: the folder's `SingletonLock` names the PID (stage 09).
+    Lock(singleton::Lock),
+    /// Claude.app (D75): the process was started with this folder's `--user-data-dir`.
+    Arguments(Instance),
+}
 struct Process {
     stamp: Stamp,
     code: Owned,
-    lock: singleton::Lock,
+    evidence: Evidence,
+}
+
+/// The real process table: same-uid PIDs, and for the bound executable only, its
+/// `KERN_PROCARGS2` arguments. The environment that follows them is never parsed.
+struct Native;
+// libproc.h: processes whose effective uid matches.
+const PROC_UID_ONLY: u32 = 4;
+const ARGUMENT_BUFFER_LIMIT: usize = 4 * 1024 * 1024;
+fn errno() -> Option<i32> {
+    std::io::Error::last_os_error().raw_os_error()
+}
+impl ProcessTable for Native {
+    fn pids(&mut self) -> Result<Vec<i32>, InspectionCode> {
+        // SAFETY: geteuid has no pointer preconditions.
+        let uid = unsafe { libc::geteuid() };
+        // SAFETY: a null buffer asks only for the needed size.
+        let needed = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Err(InspectionCode::Unavailable);
+        }
+        let capacity = needed as usize / size_of::<i32>() + 256;
+        if capacity > 64 * 1024 {
+            return Err(InspectionCode::Limit);
+        }
+        let mut pids = vec![0i32; capacity];
+        // SAFETY: the buffer holds exactly `capacity` i32 values.
+        let bytes = unsafe {
+            libc::proc_listpids(
+                PROC_UID_ONLY,
+                uid,
+                pids.as_mut_ptr().cast(),
+                (capacity * size_of::<i32>()) as i32,
+            )
+        };
+        if bytes <= 0 {
+            return Err(InspectionCode::Unavailable);
+        }
+        let count = bytes as usize / size_of::<i32>();
+        // A full buffer may have dropped PIDs.
+        if count >= capacity {
+            return Err(InspectionCode::Truncated);
+        }
+        pids.truncate(count);
+        pids.retain(|pid| *pid > 0);
+        Ok(pids)
+    }
+    fn start(&mut self, pid: i32) -> Result<Option<(u64, u64)>, InspectionCode> {
+        let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        // SAFETY: output has exactly PROC_PIDTBSDINFO size; no environment or argv is requested.
+        let size = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size_of::<libc::proc_bsdinfo>() as i32,
+            )
+        };
+        if size <= 0 && errno() == Some(libc::ESRCH) {
+            return Ok(None);
+        }
+        if size != size_of::<libc::proc_bsdinfo>() as i32 {
+            return Err(InspectionCode::Unavailable);
+        }
+        // SAFETY: successful full-size query initialized info.
+        let info = unsafe { info.assume_init() };
+        // SAFETY: geteuid has no pointer preconditions.
+        let uid = unsafe { libc::geteuid() };
+        // Another uid (changed since listing) or a zombie is not a running instance of ours.
+        if info.pbi_pid != pid as u32 || info.pbi_uid != uid || info.pbi_status == 5 {
+            return Ok(None);
+        }
+        Ok(Some((info.pbi_start_tvsec, info.pbi_start_tvusec)))
+    }
+    fn path(&mut self, pid: i32) -> Result<Option<Vec<u8>>, InspectionCode> {
+        let mut path = [0u8; 4096];
+        // SAFETY: bounded proc_pidpath copies the executable path only, not argv/env.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        if len <= 0 {
+            return match errno() {
+                Some(libc::ESRCH) => Ok(None),
+                Some(libc::EPERM | libc::EACCES) => Err(InspectionCode::Denied),
+                _ => Err(InspectionCode::Unavailable),
+            };
+        }
+        if len as usize >= path.len() {
+            return Err(InspectionCode::Truncated);
+        }
+        Ok(Some(path[..len as usize].to_vec()))
+    }
+    fn arguments(&mut self, pid: i32) -> Result<Vec<Vec<u8>>, InspectionCode> {
+        let mut limit: libc::c_int = 0;
+        let mut length = size_of::<libc::c_int>();
+        // SAFETY: fixed-size output for an integer OS limit.
+        if unsafe {
+            libc::sysctlbyname(
+                c"kern.argmax".as_ptr(),
+                (&mut limit as *mut libc::c_int).cast(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || limit <= 0
+        {
+            return Err(InspectionCode::Unavailable);
+        }
+        let size = (limit as usize).min(ARGUMENT_BUFFER_LIMIT);
+        let mut buffer = vec![0u8; size];
+        let mut length = size;
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        // SAFETY: the buffer and length describe the same allocation.
+        let status = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                name.len() as u32,
+                buffer.as_mut_ptr().cast(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let result = if status != 0 {
+            Err(match errno() {
+                Some(libc::EPERM | libc::EACCES) => InspectionCode::Denied,
+                Some(libc::ESRCH) => InspectionCode::IdentityChanged,
+                _ => InspectionCode::Unavailable,
+            })
+        } else if length > buffer.len() {
+            Err(InspectionCode::Truncated)
+        } else {
+            instances::parse_arguments(&buffer[..length])
+        };
+        // The same buffer holds the environment, which is never parsed; clear it.
+        buffer.fill(0);
+        std::hint::black_box(&buffer);
+        result
+    }
+}
+fn data_dir(directory: &CheckedDirectory) -> Result<&[u8], InspectionCode> {
+    crate::desktop::launch_path(&directory.path)
+        .map(str::as_bytes)
+        .map_err(|_| InspectionCode::Malformed)
+}
+fn claude_executable() -> PathBuf {
+    let identity = app_identity(Provider::Claude);
+    Path::new(identity.bundle)
+        .join("Contents/MacOS")
+        .join(identity.executable)
+}
+/// D75: whether a Claude.app instance for `directory` runs (profile delete).
+pub(in crate::desktop) fn claude_instance(
+    directory: &CheckedDirectory,
+) -> Result<bool, InspectionCode> {
+    let executable = claude_executable();
+    Ok(instances::find(
+        &mut Native,
+        executable.as_os_str().as_bytes(),
+        data_dir(directory)?,
+    )?
+    .is_some())
 }
 fn stamp(pid: i32, expected: &Path) -> Result<Stamp, InspectionCode> {
     // SAFETY: signal zero performs a permission/liveness query, never sends a signal.
@@ -169,6 +341,9 @@ fn inspect(target: &ValidatedDesktopTarget) -> Result<Option<Process>, Inspectio
     target
         .recheck()
         .map_err(|_| InspectionCode::IdentityChanged)?;
+    if target.snapshot.provider == Provider::Claude {
+        return inspect_arguments(target, identity);
+    }
     let hostname = singleton::hostname()?;
     let lock = match singleton::read(&target.snapshot.desktop, &hostname) {
         Ok(lock) => lock,
@@ -207,7 +382,32 @@ fn inspect(target: &ValidatedDesktopTarget) -> Result<Option<Process>, Inspectio
     let process = Process {
         stamp: initial,
         code,
-        lock,
+        evidence: Evidence::Lock(lock),
+    };
+    recheck(target, &process)?;
+    Ok(Some(process))
+}
+/// D75: Claude.app takes no `SingletonLock`, so the one same-uid instance of the bound
+/// executable started with this profile's `--user-data-dir` is the running instance.
+fn inspect_arguments(
+    target: &ValidatedDesktopTarget,
+    identity: &AppIdentity,
+) -> Result<Option<Process>, InspectionCode> {
+    let executable = target.app.executable_path.as_os_str().as_bytes();
+    let Some(instance) =
+        instances::find(&mut Native, executable, data_dir(&target.snapshot.desktop)?)?
+    else {
+        return Ok(None);
+    };
+    let initial = stamp(instance.pid, &target.app.executable_path)?;
+    if initial.birth != instance.start {
+        return Err(InspectionCode::IdentityChanged);
+    }
+    let code = dynamic_code(identity, instance.pid)?;
+    let process = Process {
+        stamp: initial,
+        code,
+        evidence: Evidence::Arguments(instance),
     };
     recheck(target, &process)?;
     Ok(Some(process))
@@ -218,13 +418,32 @@ fn recheck(target: &ValidatedDesktopTarget, process: &Process) -> Result<(), Ins
         .map_err(|_| InspectionCode::IdentityChanged)?;
     check_code(app_identity(target.snapshot.provider), &process.code)?;
     let now = stamp(process.stamp.pid, &target.app.executable_path)?;
-    if now != process.stamp
-        || !before_lock(&now, &process.lock)
-        || singleton::read(&target.snapshot.desktop, &singleton::hostname()?)? != process.lock
-    {
+    if now != process.stamp {
         return Err(InspectionCode::IdentityChanged);
     }
+    match &process.evidence {
+        Evidence::Lock(lock) => {
+            if !before_lock(&now, lock)
+                || singleton::read(&target.snapshot.desktop, &singleton::hostname()?)? != *lock
+            {
+                return Err(InspectionCode::IdentityChanged);
+            }
+        }
+        Evidence::Arguments(instance) => instances::still(
+            &mut Native,
+            *instance,
+            target.app.executable_path.as_os_str().as_bytes(),
+            data_dir(&target.snapshot.desktop)?,
+        )?,
+    }
     Ok(())
+}
+/// Claude.app (D75) refuses with a clear "unclear state" error; ChatGPT.app keeps stage 09's.
+fn refused(target: &ValidatedDesktopTarget) -> Error {
+    match target.snapshot.provider {
+        Provider::Claude => Error::DesktopUnclear,
+        Provider::Codex => Error::AdmissionChanged,
+    }
 }
 pub(in crate::desktop) fn activity(target: &ValidatedDesktopTarget) -> Activity {
     let start = Instant::now();
@@ -248,7 +467,7 @@ pub(in crate::desktop) fn open(
         return Err(Error::ArtifactInvalid);
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    let process = inspect(target).map_err(|_| Error::AdmissionChanged)?;
+    let process = inspect(target).map_err(|_| refused(target))?;
     revalidate()?;
     target.recheck()?;
     if Instant::now() >= deadline {
@@ -260,13 +479,13 @@ pub(in crate::desktop) fn open(
         );
     }
     let outcome = if let Some(process) = process {
-        recheck(target, &process).map_err(|_| Error::AdmissionChanged)?;
+        recheck(target, &process).map_err(|_| refused(target))?;
         // PSN is retained process-instance identity: PID reuse cannot redirect this activation.
         // SAFETY: live checked PSN, native API performs activation only, never termination.
         if unsafe { SetFrontProcess(&process.stamp.serial) } != 0 {
             return Err(Error::AdmissionChanged);
         }
-        recheck(target, &process).map_err(|_| Error::AdmissionChanged)?;
+        recheck(target, &process).map_err(|_| refused(target))?;
         "focused"
     } else {
         launch(target, deadline, &mut revalidate)?;
@@ -358,11 +577,11 @@ fn launch(
         return Err(Error::AdmissionChanged);
     }
     target.recheck()?;
-    if inspect(target)
-        .map_err(|_| Error::AdmissionChanged)?
-        .is_some()
-        || Instant::now() >= deadline
-    {
+    // An instance that appeared meanwhile is never joined by a second copy.
+    if inspect(target).map_err(|_| refused(target))?.is_some() {
+        return Err(refused(target));
+    }
+    if Instant::now() >= deadline {
         return Err(Error::AdmissionChanged);
     }
     revalidate()?;

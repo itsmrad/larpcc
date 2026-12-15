@@ -1096,7 +1096,9 @@ mod tests {
             std::os::unix::fs::symlink(socket_path.parent().unwrap(), &link).unwrap();
             let short = link.join("endpoint");
             if short.as_os_str().len() >= 100 {
-                eprintln!("skipped: no short folder for a Unix socket on this machine");
+                eprintln!(
+                    "SKIPPED: native_socket_is_refused_without_connecting_or_treating_it_as_absent: no folder short enough for a Unix socket path on this machine"
+                );
                 return;
             }
             UnixListener::bind(&short).unwrap()

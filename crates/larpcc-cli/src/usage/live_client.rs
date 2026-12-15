@@ -86,15 +86,27 @@ fn credits(count: Option<u32>) -> ResetCredits {
     }
 }
 
+/// A Codex account's raw email and its known plan, when the app-server reports one.
+pub(crate) type CodexAccount = (Option<String>, Option<&'static str>);
+
 /// Stage 29 (user request): the Codex account's email and plan, read from the official
-/// app-server under the unverified plan with stage 11's session bounds. Only the
-/// `chatgpt` account's `email` and `planType` are returned; callers bound them.
-/// `refreshToken: false` asks for the stored account only, never a token refresh.
+/// app-server under the unverified plan with stage 11's session bounds and only with its
+/// LIVE consent (enabled and acknowledged). Only the `chatgpt` account's `email` and
+/// `planType` are returned; callers bound them. `account/read` is sent with
+/// `refreshToken: false`. `Ok(None)` means unavailable; a changed admission, a busy
+/// profile or a signal propagate.
 pub(crate) fn codex_account(
     registry: &Registry,
     name: &ProfileName,
     profile_id: &str,
-) -> Option<(Option<String>, Option<&'static str>)> {
+) -> Result<Option<CodexAccount>, Error> {
+    if !registry.live_acknowledged() {
+        return Ok(None);
+    }
+    let changed = |error| match error {
+        Error::AdmissionChanged | Error::QualificationPending => Error::Conflict,
+        error => error,
+    };
     let admitted = admission::admit(
         registry,
         admission::Operation::Usage,
@@ -103,40 +115,42 @@ pub(crate) fn codex_account(
         admission::usage_rows(),
         &platform::usage_env_keys(),
     )
-    .ok()?;
+    .map_err(changed)?;
     let target = &admitted.snapshot.target.profile;
-    if !admitted.unverified
-        || target.provider != Provider::Codex
-        || target.id.to_string() != profile_id
-    {
-        return None;
+    if target.provider != Provider::Codex || target.id.to_string() != profile_id {
+        return Err(Error::Conflict);
+    }
+    // A reviewed Usage row is not this unverified exception.
+    if !admitted.unverified {
+        return Ok(None);
     }
     let id = target.id;
-    let guard = admission::acquire_auth_guard(registry.root(), id).ok()?;
+    let guard = admission::acquire_auth_guard(registry.root(), id).map_err(changed)?;
     let mut plan = admitted.plan.clone();
     plan.cwd = Some(admitted.root.clone());
-    let reply = probe(
+    let Ok(reply) = probe(
         &plan,
         Provider::Codex,
         Request::Account,
         Instant::now() + TIMEOUT,
         || {
-            admission::revalidate_guard(registry.root(), id, &guard)?;
-            admission::revalidate(&admitted)
+            admission::revalidate_guard(registry.root(), id, &guard).map_err(changed)?;
+            admission::revalidate(&admitted).map_err(changed)
         },
-    )
-    .ok()?
-    .ok()?;
+    )?
+    else {
+        return Ok(None);
+    };
     let account = &reply["account"];
     if account["type"] != "chatgpt" {
-        return Some((None, None));
+        return Ok(Some((None, None)));
     }
-    Some((
+    Ok(Some((
         account["email"].as_str().map(str::to_owned),
         account["planType"]
             .as_str()
             .and_then(super::codex::live_plan),
-    ))
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -152,6 +166,10 @@ fn probe(
     deadline: Instant,
     revalidate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<Result<Value, &'static str>, Error> {
+    // Claude has no account request here; refuse before anything is spawned.
+    if matches!((provider, request), (Provider::Claude, Request::Account)) {
+        return Ok(Err(UNAVAILABLE));
+    }
     let Ok((mut command, signals)) = platform::usage_command(plan) else {
         return Ok(Err(UNAVAILABLE));
     };
@@ -193,7 +211,6 @@ fn probe(
                     }
                 })?;
             }
-            Provider::Claude if matches!(request, Request::Account) => return Err(UNAVAILABLE),
             Provider::Claude => {
                 wire.send(json!({"type":"control_request","request_id":"1",
                     "request":{"subtype":"initialize"}}))?;

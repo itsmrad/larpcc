@@ -221,7 +221,11 @@ impl Registry {
         let (snapshot, app, _guard) = self.desktop_target(name)?;
         let target = desktop::ValidatedDesktopTarget::from_checked(snapshot, app)?;
         if let desktop::Activity::Unknown(_) = desktop::activity_for(&target) {
-            return Err(Error::AdmissionChanged);
+            // D75: Claude.app is found by process arguments; unclear never launches a copy.
+            return Err(match target.snapshot().provider {
+                Provider::Claude => Error::DesktopUnclear,
+                Provider::Codex => Error::AdmissionChanged,
+            });
         }
         desktop::open_target(
             &target,

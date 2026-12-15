@@ -226,6 +226,9 @@ pub(crate) enum InspectionCode {
     Truncated,
     Timeout,
     IdentityChanged,
+    /// Stage 29b (D75): more than one Claude.app instance uses the profile's folder.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    Ambiguous,
     #[allow(dead_code)]
     // Synthetic process-enumeration bound; native inspection uses the singleton PID.
     Limit,
@@ -381,6 +384,8 @@ pub(crate) fn code_directory_hash(path: &Path) -> Result<Vec<u8>, Error> {
     macos::code_directory_hash(path)
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod instances;
 #[cfg(unix)]
 mod singleton;
 
@@ -428,6 +433,16 @@ pub(crate) fn deletion_lock_present(directory: &CheckedDirectory) -> Result<bool
         }
         Err(_) => Err(Error::AuthBusy),
     }
+}
+
+/// Stage 29b (D75): a Claude.app instance for this profile's desktop folder is running,
+/// found from process arguments (Claude.app takes no `SingletonLock`). Unclear is an error.
+#[cfg(target_os = "macos")]
+pub(crate) fn claude_instance_present(directory: &CheckedDirectory) -> Result<bool, Error> {
+    directory.recheck().map_err(|_| Error::AuthBusy)?;
+    let present = macos::dispatch::claude_instance(directory).map_err(|_| Error::AuthBusy)?;
+    directory.recheck().map_err(|_| Error::AuthBusy)?;
+    Ok(present)
 }
 
 /// CORE retains the per-ID lifecycle guard across this entire call.

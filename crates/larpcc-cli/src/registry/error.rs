@@ -46,6 +46,9 @@ pub enum Error {
     ArtifactInvalid,
     NamespaceUnverified,
     AuthBusy,
+    /// Stage 29b (D75): Claude.app for this profile is in an unclear state.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    DesktopUnclear,
     AdmissionChanged,
     ConfirmationRequired,
     ConfirmationDeclined,
@@ -204,6 +207,9 @@ impl fmt::Display for Error {
                 f.write_str("profile subscription namespace cannot be qualified")
             }
             Self::AuthBusy => f.write_str("profile authentication operation is busy"),
+            Self::DesktopUnclear => {
+                f.write_str("Claude.app for this profile is in an unclear state")
+            }
             Self::AdmissionChanged => f.write_str("launch context changed during admission"),
             Self::ConfirmationRequired => {
                 f.write_str("authentication operation requires confirmation")
@@ -316,6 +322,7 @@ impl Error {
             Self::ArtifactInvalid => "use an already reviewed official artifact".into(),
             Self::NamespaceUnverified => "review the supported backend and native policy conditions".into(),
             Self::AuthBusy => "quiesce the selected profile before retrying".into(),
+            Self::DesktopUnclear => "quit it and try again".into(),
             Self::AdmissionChanged => "retry after metadata changes have finished".into(),
             Self::ConfirmationRequired => "use a terminal or explicitly pass --yes".into(),
             Self::ConfirmationDeclined => return None,

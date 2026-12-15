@@ -18,13 +18,14 @@ pub(crate) fn exit_code(code: Option<i32>, _stdout: &[u8], _stderr: &[u8]) -> Ac
 /// Stage 29 unverified Claude status: `claude auth status` prints JSON by default.
 /// The exit code still decides the state; only the allowlisted `email` and
 /// `subscriptionType` strings are taken, through the stage 14 bounds, and an
-/// explicit `loggedIn: false` means signed out. Anything else is left null.
+/// explicit `loggedIn: false` means signed out. Anything else, including JSON with a
+/// duplicate key at any depth, is left null.
 pub(crate) fn claude_auth_status(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Account {
     let account = exit_code(code, stdout, stderr);
     if !matches!(account, Account::SignedIn { .. }) {
         return account;
     }
-    let Ok(serde_json::Value::Object(value)) = serde_json::from_slice(stdout) else {
+    let Some(serde_json::Value::Object(value)) = crate::remote::unique_json(stdout) else {
         return account;
     };
     if value.get("loggedIn") == Some(&serde_json::Value::Bool(false)) {

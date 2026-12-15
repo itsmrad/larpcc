@@ -623,6 +623,9 @@ Each window follows its stage 11 `reason`:
   `resets_at` minus stage 11's `generated_at`, rounded up to whole minutes
   (`Nh Mm` from one hour, `Nd Nh` from one day).
 - Plan: the status output's plan is only the status-derived `account.plan`.
+  Under the stage 29 opt-in with LIVE on and acknowledged, the Codex
+  `account.plan` comes from the app-server `account/read` reply
+  ([stage 29](29-unverified-launch.md)).
   Stage 11's plan (user label, `client_local` or `live_endpoint`, with its
   D29/D32 precedence) belongs to `usage` and is never copied into
   `account.plan` or the `Signed in` line.

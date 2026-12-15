@@ -152,22 +152,29 @@ true. With the opt-in off, the state is `not_qualified`, as before.
 
 Email and plan (JSON mode only) come from the official client and pass the stage
 14 bounds (email: one `@`, printable ASCII, 64 and 253 byte parts; plan: 1 to 64
-printable ASCII bytes, no outer spaces). Anything outside them is null. LarpCC
-never opens a credential or auth file, never reads a keychain, and never prints
-or logs these values: human `status` says only `Signed in`.
+printable ASCII bytes, no outer spaces). This overrides stage 14's "invalid
+output means `unknown`": here invalid or unexpected output only makes `email`
+and `plan` null, and the state still comes from the exit code. LarpCC never opens
+a credential or auth file, never reads a keychain, and never prints or logs these
+values: human `status` says only `Signed in`.
 
 - **Claude Code:** `claude auth status` prints JSON by default. Only the
   top-level strings `email` and `subscriptionType` are taken, and an explicit
   `loggedIn: false` means `signed_out`. Every other field (organisation, auth
-  method and the rest) is dropped unread, and non-JSON output leaves both null.
+  method and the rest) is dropped unread. Non-JSON output, or JSON with a
+  duplicate key at any depth, leaves both null.
   The key names are not confirmed by `--help` (the official binary ships
   compiled code); they are the documented output shape and stay unverified
   until the Mac sign-in check.
 - **Codex:** `codex login status` reports only the login method. After a
-  signed-in exit, LarpCC opens one stage 11 app-server session for the same
-  profile (same admission, guard, 10 s deadline, 1 MiB reply cap, null stderr,
-  killed process group) and sends `account/read` with `refreshToken: false`, so
-  the stored account is read and no token is refreshed. The `account/read`
+  signed-in exit, and only with the stage 11 LIVE consent (`settings usage live
+  on --acknowledge-risk`: enabled and acknowledged), LarpCC opens one stage 11
+  app-server session for the same profile (same admission, guard, 10 s
+  deadline, 1 MiB reply cap, null stderr, killed process group).
+  `account/read` is sent with `refreshToken: false`. Without that consent both
+  stay null and no app-server starts; the app's one-time unlock turns LIVE on
+  (D73). A changed admission, a busy profile or a signal fails `status` as
+  usual; an unavailable app-server only leaves both null. The `account/read`
   method and its `email`, `planType` and `requiresOpenaiAuth` fields appear in
   the official 0.177.4 binary's strings. Only a `chatgpt` account's `email` and
   `planType` are taken; the plan must be one of stage 11's known Codex plans. An
@@ -280,29 +287,61 @@ Everything else is stage 09 as it stands:
 - `/usr/bin/open -n -a /Applications/Claude.app --env CLAUDE_CONFIG_DIR=<profile cli dir>
   --args --user-data-dir=<profile desktop dir>`, with every inherited
   `CLAUDE*`, `ANTHROPIC_*`, `CODEX_*` and `OPENAI_*` variable removed;
-- focus or launch from the profile's `SingletonLock` exactly as for ChatGPT.
-  The lock's PID must run `Contents/MacOS/Claude`, satisfy the requirement
-  dynamically and predate the lock. Electron's single-instance lock is per
-  user-data folder, so two profiles give two instances.
+- the running-code signature, PID and start-time checks before a focus.
+
+One thing differs (D75). The Mac launch check of 18.35363.2 showed that
+Claude.app takes no `SingletonLock` on a normal start (only its "Reset app data"
+path does), so a second open launched a second copy on the same folder. For
+Claude.app only, the running profile instance is found from process arguments.
+This amends stage 09's "no process argv is read" rule for Claude.app alone;
+ChatGPT.app keeps the `SingletonLock` association.
+
+- LarpCC lists the processes with its own effective uid (`proc_listpids`).
+- Only a process whose executable path (`proc_pidpath`) is exactly
+  `/Applications/Claude.app/Contents/MacOS/Claude` has its arguments read, with
+  `KERN_PROCARGS2` into a buffer bounded by `kern.argmax` (at most 4 MiB). At most
+  256 arguments and 32 KiB of argument text are parsed; the environment that
+  follows them is never parsed, and the buffer is cleared afterwards. No other
+  process's arguments are read.
+- A match is exactly one `--user-data-dir=<profile desktop dir>` before any
+  `--`. The start time is read before and after the arguments, and the path again
+  after them, so a process that changed while being read is refused.
+- Exactly one match: the stage 09 running-code signature, PID, start-time and
+  PSN checks run, then the instance is focused by PSN.
+- No match: launch.
+- More than one match, a second `--user-data-dir`, the two-word form, a denied
+  or truncated read, or a change while reading: `busy`, "Claude.app for this
+  profile is in an unclear state; quit it and try again." A second copy is never
+  launched.
+- Profile delete uses the same detection for a Claude profile and refuses
+  (`busy`) while an instance runs or the state is unclear.
+
+The same check showed that Claude.app honours `--user-data-dir`: the profile
+instance's data (cookies, local storage, `config.json`) went to the profile's
+desktop folder, and the user's own `~/Library/Application Support/Claude` was
+untouched. Logs are not isolated: every instance, including the user's own,
+writes to the shared `~/Library/Logs/Claude` (`main.log`, `claude.ai-web.log`,
+`mcp.log`, `ssh.log`).
 
 No Claude.app version is tested, so every open prints the stage 09 untested-
 version warning and the unverified notice. The `app.open` receipt gains
-`unverified: true`. Whether Claude.app honours `--user-data-dir` and
-`CLAUDE_CONFIG_DIR` is not verified; the Mac builder runs a signed-out launch
-check. If it ignored `--user-data-dir`, no lock would appear in the profile
-folder, and later opens would ask the running default instance instead of
-focusing a profile instance.
+`unverified: true`. Whether `CLAUDE_CONFIG_DIR` reaches Claude.app is not
+verified.
 
 The macOS-only code is not compiled on the Linux builder; the Mac builder
 compiles and tests it on aarch64-apple-darwin. Fixture tests cover the identity
 table, the path and executable checks, the opt-in gate and the receipts. The
-Claude process checks (the lock PID's executable path, its running-code
-signature and its start time against the lock) run only in the macOS dispatch
-code, and the Mac launch check covers them; no fixture exercises them.
+argument matcher, the `KERN_PROCARGS2` parser and their bounds run on every
+builder against an invented process table (none, one and two matches; denied,
+truncated, malformed and changed-while-read cases; other executables never have
+their arguments read). The native process table and the running-code checks run
+only in the macOS dispatch code, and the Mac launch check covers them.
 
 Each app has its own signature-cache slot in `registry.json`
 (`desktop_signature_cache` for ChatGPT.app, `claude_desktop_signature_cache`
-for Claude.app), so opening one never evicts the other's verdict.
+for Claude.app), so opening one never evicts the other's verdict. Like
+`unverified_launch`, older builds reject the new field: once
+`claude_desktop_signature_cache` exists, they report the registry as `corrupt`.
 
 ## Tests
 
@@ -331,7 +370,9 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - `json_native_io`.
 - **Email and plan:** fake clients only. Claude JSON fills email and plan, and
   `loggedIn: false` gives `signed_out`. Codex `account/read` (exact frame,
-  `refreshToken: false`) fills them for a `chatgpt` account. An API-key account,
+  `refreshToken: false`) fills them for a `chatgpt` account, only with LIVE on
+  and acknowledged; with it off no app-server starts. A duplicate Claude key
+  gives nulls. An API-key account,
   hostile values, a null account and a missing reply all give nulls. Human output
   never shows the email, and no app-server starts after a signed-out exit or with
   the opt-in off. The unit test covers the Claude allowlist and bounds.
@@ -346,6 +387,11 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - the in-flight revision change after the opt-in is turned off;
   - the receipt's `unverified` flag (present only for Claude.app);
   - per-provider signature cache slots;
+  - D75 instance detection (`desktop::instances` unit tests): none, one and two
+    matches, other executables never read, the two-word and repeated
+    `--user-data-dir` forms, denied, truncated, limit and changed-while-read
+    cases, and the bounded `KERN_PROCARGS2` parser stopping before the
+    environment;
   - replacing the Claude executable or the desktop folder refuses before
     effects;
   - the synthetic launch and focus vector, with `CLAUDE_CONFIG_DIR` and the

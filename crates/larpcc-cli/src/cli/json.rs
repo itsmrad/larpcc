@@ -172,6 +172,11 @@ pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) 
             1,
         ),
         Error::Busy { .. } | Error::AuthBusy => ("busy", "Profile or registry is busy.", 1),
+        Error::DesktopUnclear => (
+            "busy",
+            "Claude.app for this profile is in an unclear state; quit it and try again.",
+            1,
+        ),
         Error::TooLarge => (
             "too_large",
             "Output or registry exceeds the supported size.",
