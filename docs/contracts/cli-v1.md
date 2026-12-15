@@ -196,6 +196,23 @@ See [examples](cli-v1.examples.json) for SwiftUI decoding fixtures including
 profile/provider/surfaces/desktop, alias, MCP, skills, matrices, status/doctor,
 mutation, parser failure and closed desktop dispatch.
 
+## Adopted external profiles (stage 24, additive)
+
+`provider detect` data gains `default_homes`: one row per requested provider,
+Claude before Codex, with `provider`, `path`, `source` (`default` or `env`),
+`present`, nullable `owner_matches`, nullable `config_present` (Claude only),
+`account:"unknown"`, `adopted` and nullable `profile:{id,name}`. Detection is
+stat-only (see [Stage 24](../stages/24-adopt-existing.md)).
+
+`profile adopt claude|codex [--name NAME]` and `profile adopt --all-detected`
+return `profile.adopt` with `data:{adopted:[{id,name,provider,home:"external"}],
+skipped:[{provider,reason}]}`. Reasons are `not_present`, `already_adopted`
+and `name_taken`. An explicit provider returns these as `not_found` or
+`conflict` errors instead. External profiles are not listed by `profile.list`;
+clients read them from `default_homes[].profile`. Name-keyed commands other
+than `profile rename` and `profile forget --yes` refuse an external profile
+with error code `external_profile` (exit 1).
+
 ## Usage limits (stage 11, additive)
 
 Additive amendment, schema stays 1. Read envelopes `usage` and `settings.usage`;
