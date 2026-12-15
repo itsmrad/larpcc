@@ -51,6 +51,9 @@ pub(super) fn routed(
             return emit_failure(command, UNSUPPORTED.into(), is_json);
         }
     }
+    if super::import_request(&action).is_some() {
+        return emit_failure(json::command_name(&action), UNSUPPORTED.into(), is_json);
+    }
     let command = if is_json && matches!(&action, CcAction::Status { .. }) {
         "status"
     } else {
@@ -458,6 +461,7 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                     words.extend(strings(&["remove", name.as_str()]));
                     true
                 }
+                SkillsCommand::Import { .. } => return Err(UNSUPPORTED.into()),
                 SkillsCommand::Enable { name, profile }
                 | SkillsCommand::Disable { name, profile } => {
                     let mode = if matches!(command, SkillsCommand::Enable { .. }) {
@@ -506,6 +510,7 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
 
 fn mcp_words(words: &mut Vec<String>, command: &McpCommand) -> Result<bool, DispatchError> {
     Ok(match command {
+        McpCommand::Import { .. } => return Err(UNSUPPORTED.into()),
         McpCommand::List | McpCommand::Matrix => {
             words.push(
                 if matches!(command, McpCommand::List) {

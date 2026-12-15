@@ -8,6 +8,7 @@ pub mod display;
 mod error;
 pub(crate) mod extras;
 pub(crate) mod hosts;
+pub(crate) mod import;
 mod json;
 pub(crate) mod json_object;
 pub(crate) mod mcp;

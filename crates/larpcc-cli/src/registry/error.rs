@@ -19,6 +19,11 @@ pub enum Error {
     UsageRemoteUnsupported,
     UsageConfirmation,
     Conflict,
+    ImportNotFound,
+    ImportUnsupported,
+    ImportChanged,
+    ImportDuplicate,
+    ImportPlatform,
     HostNotFound,
     CatalogDeadline,
     CatalogCancelled,
@@ -178,6 +183,11 @@ impl fmt::Display for Error {
                 f.write_str("cannot verify the loaded Larp image for alias creation")
             }
             Self::Conflict => f.write_str("registry revision or references conflict"),
+            Self::ImportNotFound => f.write_str("a selected ID is not in the current scan; scan again"),
+            Self::ImportUnsupported => f.write_str("a selected item cannot be imported; scan again to see why"),
+            Self::ImportChanged => f.write_str("Larp CC already has a different entry with this name; remove it first"),
+            Self::ImportDuplicate => f.write_str("two selected IDs have the same name but different content; pick one"),
+            Self::ImportPlatform => f.write_str("importing is supported on macOS and Linux"),
             Self::HostNotFound => f.write_str("SSH host was not found"),
             Self::CatalogCancelled => f.write_str("catalog preparation was cancelled"),
             Self::CatalogDeadline => f.write_str("catalog preparation exceeded its deadline"),

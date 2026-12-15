@@ -10,6 +10,7 @@ Commands:
   list     
   matrix   
   sync     Apply sharing changes or explicitly resume an interrupted transaction
+  import   Scan for, or copy in, skills from existing Claude Code, Codex and skills.sh folders
 
 Options:
       --json                                   Emit one local metadata JSON envelope
