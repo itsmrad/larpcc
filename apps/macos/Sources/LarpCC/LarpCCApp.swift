@@ -39,7 +39,7 @@ struct LarpCCApp: App {
                 .themed()
                 .onAppear { fitWindowOnScreen() }
                 .background { UsageWindowVisibility(store: store, usageView: .settings) }
-                .background { SettingsWindowBehavior() }
+                .settingsWindowBehavior()
         }
         .defaultSize(width: 900, height: 680)
         // Only a minimum comes from the content, so height and diagonal drags work as well as width.
@@ -70,7 +70,20 @@ struct LarpCCApp: App {
 /// full screen (the green button zooms instead), as with the system's own Settings windows,
 /// and it stays freely resizable above its minimum. Tiling window managers treat a window that
 /// can't go full screen as a floating panel, so they don't tile it and snap its height back.
-/// The behavior is set when the content joins the window, before the window first shows.
+/// SwiftUI owns the window's collection behavior and rewrites it whenever the content's minimum
+/// size updates, so it has to be told through its own modifier; setting the NSWindow directly
+/// only lasts until then. macOS 14 has no such modifier and gets the direct setting.
+private extension View {
+    @ViewBuilder func settingsWindowBehavior() -> some View {
+        if #available(macOS 15, *) {
+            windowFullScreenBehavior(.disabled)
+        } else {
+            background { SettingsWindowBehavior() }
+        }
+    }
+}
+
+/// The macOS 14 fallback: sets the behavior when the content joins the window.
 private struct SettingsWindowBehavior: NSViewRepresentable {
     final class Probe: NSView {
         override func viewDidMoveToWindow() {
@@ -244,6 +257,7 @@ final class AppStore: ObservableObject {
         #if DEBUG
         if !CommandLine.arguments.contains("--embedded-larp") {
             let store = AppStore(client: FixtureLarpClient())
+            SettingsSnapshot.store = store
             // `--settings-notice=<text>` shows a message bar, e.g. to check a long one in the resize check.
             if let notice = CommandLine.arguments.first(where: { $0.hasPrefix("--settings-notice=") }) {
                 store.message = String(notice.dropFirst("--settings-notice=".count))
