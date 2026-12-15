@@ -359,8 +359,8 @@ revision after the last item commits.
   `chmod -R go-w <path>`), `too_many`, `too_large` or `invalid`.
   `path` is display data (the directory or file that is, or would be, read).
 - `SkillItem` is `{id,source,name,state,reason,sha256,files,bytes,skipped_entries,hidden_entry}`.
-  `skipped_entries` counts the `.DS_Store` files and `.git` entries the import
-  skips (null when unsupported); `hidden_entry` is the skill-relative path of
+  `skipped_entries` counts the `.DS_Store` files and `.git` folders, files or
+  links the import skips (null when unsupported); `hidden_entry` is the skill-relative path of
   the first other dot entry in byte order when `reason` is `hidden_entry`,
   else null.
 - `McpItem` is `{id,source,name,transport,state,reason,needs_setup,env_refs,header_refs,setup}`.

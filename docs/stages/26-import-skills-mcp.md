@@ -65,12 +65,17 @@ with `too_many`.
   the skill folder (metadata only, no-follow, dot and credential names
   untouched): `symlink`, then `not_owned`, then `writable_by_others` (fix:
   `chmod -R go-w <path>`), then `hidden_entry`, then `acl` on macOS (fix:
-  `chmod -R -N <path>`), and `unsafe_path` only when none applies. Human output
-  prints the fix under the item.
+  `chmod -R -N <path>`), and `unsafe_path` only when none applies. One budget
+  of 2,002 listed entries bounds the whole check; once it is spent the check
+  stops and reports what it found, else `unsafe_path`. Human output prints the
+  fix under the item, using the folder's real name (or only the source path
+  when that name is not printable ASCII), with every path single-quoted for
+  the shell (`'` becomes `'\''`). The JSON carries no paths for items.
 - Import only (plain `skills add` is unchanged): inside a skill, exactly
-  `.DS_Store` regular files and `.git` folders or symlinks are skipped. They
-  are identified by no-follow metadata, never opened, read, entered or
-  followed, not copied and not counted toward the file, byte or depth limits;
+  `.DS_Store` regular files and `.git` folders, regular files (submodule or
+  worktree pointers) or symlinks are skipped. The name is checked first, and
+  only those two names get a no-follow metadata check. They are never opened,
+  entered or followed, not copied and not counted toward the file, byte or depth limits;
   `skipped_entries` counts them. Finder writes `.DS_Store` into folders it
   shows and git installs carry `.git`; neither is part of a skill. Any other
   dot entry refuses the skill as `hidden_entry`, with its skill-relative path
@@ -146,3 +151,8 @@ never appear in output or in the data root.
   ID=HEX` option, or a content digest inside skill and MCP IDs, so that an
   import refuses when a source changed after the user reviewed the scan.
   Today the import re-scans and copies the current content.
+- Let the app fix a refused skill's permissions itself, since app users never
+  get shell commands: for example a consented `skills import --fix-permissions
+  ID` that removes group and other write bits (`go-w`) only inside that one
+  skill folder, no-follow and owner-only, then re-scans. Ownership and ACL
+  fixes stay manual.

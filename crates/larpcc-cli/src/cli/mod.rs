@@ -605,9 +605,11 @@ fn import_output(
         Ok((r.revision(), data))
     });
     match result {
-        Ok((revision, data)) if is_json => json_success(command, revision.or(Some(0)), data),
-        Ok((_, data)) => write_output(
-            import::human(&data).as_bytes(),
+        Ok((revision, outcome)) if is_json => {
+            json_success(command, revision.or(Some(0)), outcome.data)
+        }
+        Ok((_, outcome)) => write_output(
+            import::human(&outcome.data, &outcome.paths).as_bytes(),
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
         ),
