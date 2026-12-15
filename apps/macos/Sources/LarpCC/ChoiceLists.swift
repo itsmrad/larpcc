@@ -14,6 +14,17 @@ private struct ChoiceRow<Action: View>: View {
     var unavailable: String?
     @ViewBuilder let action: Action
 
+    /// Title, status, details, path and any reason, in reading order.
+    private var spokenSummary: String {
+        var parts = [title]
+        if inUse { parts.append("in use") }
+        if recommended { parts.append("recommended") }
+        parts += details
+        if let path { parts.append(path) }
+        if let unavailable { parts.append(unavailable) }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: SettingsSpacing.control) {
             VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
@@ -46,7 +57,9 @@ private struct ChoiceRow<Action: View>: View {
             action
         }
         .padding(.vertical, SettingsSpacing.tight)
-        .accessibilityElement(children: .combine)
+        // The row's button stays its own element; the row reads as title, status, version and path.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(spokenSummary)
     }
 }
 
@@ -77,8 +90,12 @@ struct ToolChoices: View {
     @Binding var error: String?
     let onDone: () -> Void
     @State private var confirmingDownload = false
+    /// The kept version the confirmation would reuse; nil for a new download.
+    @State private var reuseVersion: String?
 
-    private var choices: [InstallChoices.Tool] { InstallChoices.tools(scan, provider: provider) }
+    private var choices: [InstallChoices.Tool] {
+        InstallChoices.tools(scan, provider: provider, managedPaths: managed?.paths ?? [])
+    }
     /// With nothing usable on this Mac, the fresh copy is the recommendation.
     private var freshRecommended: Bool { !choices.contains(where: \.usable) && managedUnavailable == nil }
 
@@ -110,13 +127,15 @@ struct ToolChoices: View {
                     .help("Advanced: pick a \(provider.rawValue) program yourself")
             }
         }
-        .confirmationDialog("Download \(provider.toolName)?", isPresented: $confirmingDownload, titleVisibility: .visible) {
-            Button("Download and Use") { run(.installProvider(provider: provider)) }
+        // Every install path asks first: even reusing a kept copy downloads it again if it changed.
+        .confirmationDialog(reuseVersion.map { "Use \(provider.toolName) \($0)?" } ?? "Download \(provider.toolName)?",
+                            isPresented: $confirmingDownload, titleVisibility: .visible) {
+            Button(reuseVersion == nil ? "Download and Use" : "Use This Copy") {
+                run(.installProvider(provider: provider, version: reuseVersion))
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("LarpCC downloads the official \(provider.toolName) release from the \(provider.toolName) publisher, "
-                 + "checks it against the published checksum, and keeps it in LarpCC's own folder. "
-                 + "Your other installations and accounts aren't changed, and no sign-in details are sent.")
+            Text(downloadConsentText)
         }
     }
 
@@ -127,11 +146,23 @@ struct ToolChoices: View {
                   details: [freshDetail(bound: bound, installed: installed)], unavailable: managedUnavailable) {
             if managedUnavailable == nil && bound == nil {
                 useButton(recommended: freshRecommended, label: "Use a fresh copy of \(provider.toolName) managed by LarpCC",
-                          title: installed == nil ? "Download…" : "Use This") {
-                    if installed == nil { confirmingDownload = true } else { run(.installProvider(provider: provider)) }
+                          title: installed == nil ? "Download…" : "Use This…") {
+                    reuseVersion = installed?.version
+                    confirmingDownload = true
                 }
             }
         }
+    }
+
+    private var downloadConsentText: String {
+        let tail = "Your other installations and accounts aren't changed, and no sign-in details are sent."
+        if let reuseVersion {
+            return "LarpCC uses the copy of version \(reuseVersion) it already downloaded. If that copy has changed since, "
+                + "LarpCC downloads version \(reuseVersion) again from the \(provider.toolName) publisher and checks it "
+                + "against the published checksum. " + tail
+        }
+        return "LarpCC downloads the official \(provider.toolName) release from the \(provider.toolName) publisher, "
+            + "checks it against the published checksum, and keeps it in LarpCC's own folder. " + tail
     }
 
     private func freshDetail(bound: ManagedVersions.Version?, installed: ManagedVersions.Version?) -> String {
@@ -306,15 +337,20 @@ struct ChooseInstallSheet: View {
         .frame(width: 520)
         .frame(minHeight: 380)
         .interactiveDismissDisabled(store.mutating)
-        .task(id: attempt) { await load() }
+        // Scan again after every change, a failure or Stop, so the list never shows a stale state.
+        .task(id: "\(attempt)-\(store.snapshot?.revision ?? "none")-\(store.busy)") { await load() }
     }
 
     private func load() async {
-        loadError = nil
-        guard let revision = store.snapshot?.revision else {
-            loadError = store.loadError ?? "Refresh, then try again."
+        // Runs again once a change (or its failure, or Stop) is over and the snapshot is back.
+        guard !store.busy else { return }
+        guard let snapshot = store.snapshot else {
+            // Keep the last list on screen while LarpCC refreshes; its buttons wait for the snapshot.
+            if scan == nil { loadError = store.loadError ?? "Refresh, then try again." }
             return
         }
+        let revision = snapshot.revision
+        loadError = nil
         do {
             let found = try await store.detectProviders(revision: revision)
             if kind == .tool { await loadManaged(revision: revision) }
@@ -324,7 +360,7 @@ struct ChooseInstallSheet: View {
         }
     }
 
-    private func loadManaged(revision: String) async {
+    private func loadManaged(revision: String?) async {
         do {
             managed = try await store.managedVersions(provider, revision: revision)
             managedUnavailable = nil

@@ -17,7 +17,11 @@ public actor ProcessLarpClient: LarpClient {
     /// Runs `body` for one larp call and records how it failed, in fixed terms.
     private func recording<T>(_ command: String, _ body: () async throws -> T) async throws -> T {
         lastStatus = nil; lastCode = nil
-        do { return try await body() } catch {
+        do {
+            let value = try await body()
+            failure = nil
+            return value
+        } catch {
             failure = LarpFailure(command: command, status: lastStatus, code: lastCode, error: LarpFailure.errorClass(error))
             throw error
         }
@@ -376,9 +380,14 @@ public actor ProcessLarpClient: LarpClient {
         case let .bindProvider(provider, path, replace):
             guard MCPInput.isAbsolutePath(path) else { throw ClientError.invalidInput }
             return ["provider", "bind", provider.rawValue, path] + (replace ? ["--replace"] : [])
-        case let .installProvider(provider):
-            // The user chose this copy in the app, which is the consent `--yes` records. LarpCC
-            // downloads the official release, checks it and uses it for every profile.
+        case let .installProvider(provider, version):
+            // The user confirmed this in the app, which is the consent `--yes` records. LarpCC
+            // downloads the official release (or reuses `version` it already keeps), checks it
+            // and uses it for every profile.
+            if let version {
+                guard ManagedVersions.isVersion(version) else { throw ClientError.invalidInput }
+                return ["provider", "install", provider.rawValue, "--version", version, "--replace", "--yes"]
+            }
             return ["provider", "install", provider.rawValue, "--replace", "--yes"]
         case let .importItems(kind, ids):
             guard !ids.isEmpty, ids.count <= 256, Set(ids).count == ids.count,
@@ -440,9 +449,20 @@ public actor ProcessLarpClient: LarpClient {
         if case .installProvider = action { installing = true } else { installing = false }
         let shell: Bool
         if case .shellSetup = action { shell = true } else { shell = false }
-        // `shell-setup` edits ~/.zshrc, not the registry: no revision precondition.
-        let result = try await request(installing ? args + ["--progress"] : args, revision: shell ? nil : revision, mutation: true,
+        let result: CLIEnvelope
+        do {
+            // `shell-setup` edits ~/.zshrc, not the registry: no revision precondition.
+            result = try await request(installing ? args + ["--progress"] : args, revision: shell ? nil : revision, mutation: true,
                                        command: shell ? "shell-setup" : nil, progress: installing ? progress : nil)
+        } catch let error as ClientError where installing {
+            // Install-specific wording for refusals that read oddly in general terms.
+            switch error {
+            case .refused(code: "busy"): throw ClientError.refused(code: "install_busy")
+            case .refused(code: "not_found"): throw ClientError.refused(code: "install_not_found")
+            case .unsupportedCommand: throw ClientError.refused(code: "install_unsupported")
+            default: throw error
+            }
+        }
         guard token == generation else { throw ClientError.staleSelection }
         if case let .receipt(r) = result.data {
             // The receipt must describe the profile that was asked to open.
@@ -451,7 +471,8 @@ public actor ProcessLarpClient: LarpClient {
             return "Larp reports local app \(r.outcome). Authentication, readiness and isolation were not observed."
         }
         if case let .managedInstall(receipt) = result.data {
-            guard case let .installProvider(provider) = action, receipt.install.provider == provider else { throw ClientError.invalidResponse }
+            guard case let .installProvider(provider, version) = action, receipt.install.provider == provider,
+                  version == nil || receipt.install.version == version else { throw ClientError.invalidResponse }
             return receipt.message
         }
         if case let .shellSetup(setup) = result.data {

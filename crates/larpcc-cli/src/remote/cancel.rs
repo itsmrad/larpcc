@@ -4,6 +4,14 @@ use std::{
 };
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+static SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The last signal the guard caught, so a cancelled command can die by it.
+#[cfg(unix)]
+pub(crate) fn last_signal() -> Option<libc::c_int> {
+    Some(SIGNAL.load(Ordering::Relaxed)).filter(|s| *s != 0)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -32,7 +40,8 @@ pub(crate) struct Guard {
 const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
 #[cfg(unix)]
-extern "C" fn request(_signal: libc::c_int) {
+extern "C" fn request(signal: libc::c_int) {
+    SIGNAL.store(signal, Ordering::Relaxed);
     REQUESTED.store(true, Ordering::Relaxed);
 }
 

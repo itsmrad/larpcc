@@ -598,7 +598,13 @@ final class AppStore: ObservableObject {
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
+    /// The running change's completion, so Stop can tell the sheet that started it.
+    private var pendingCompletion: ((String?) -> Void)?
+
     func cancel() {
+        let stopped = pendingCompletion
+        pendingCompletion = nil
+        let wasMutating = mutating
         generation += 1
         operation?.cancel(); operation = nil
         busy = false
@@ -610,6 +616,9 @@ final class AppStore: ObservableObject {
         mutating = false
         activity = nil
         installProgress = nil
+        lastError = wasMutating ? .outcomeUnknown : nil
+        // The sheet that started the change shows the outcome itself.
+        stopped?(wasMutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Nothing was changed.")
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
     /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
@@ -686,8 +695,11 @@ final class AppStore: ObservableObject {
         activity = action.activityText
         generation += 1
         let token = generation
+        pendingCompletion = completion
         operation = Task {
-            defer { if generation == token { busy = false; mutating = false; activity = nil; installProgress = nil } }
+            defer {
+                if generation == token { busy = false; mutating = false; activity = nil; installProgress = nil; pendingCompletion = nil }
+            }
             let result: String
             do {
                 result = try await client.perform(action, progress: { [weak self] event in
@@ -791,7 +803,7 @@ extension LarpAction {
     /// What the app tells the user while this action runs.
     var activityText: String {
         switch self {
-        case let .installProvider(provider):
+        case let .installProvider(provider, _):
             return "Downloading and checking \(provider.toolName)… This can take a few minutes."
         case let .bindProvider(provider, _, _): return "Connecting \(provider.toolName)…"
         case let .bindApp(provider, _, _, _): return "Connecting \(provider.desktopApp)…"

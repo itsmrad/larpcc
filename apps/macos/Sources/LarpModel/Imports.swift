@@ -98,7 +98,7 @@ public enum ImportText {
         case "too_large": return "it's too large"
         case "unreadable": return "it can't be read"
         case "transport": return "its connection type isn't supported"
-        case "command_path": return "its program isn't a full path to a file on this Mac (for example npx)"
+        case "command_path": return "its program isn't a full path to a file on this Mac (for example a package-runner launcher)"
         case "args": return "it uses program arguments LarpCC doesn't allow yet"
         case "url": return "its web address isn't supported"
         case "literal_header", "bearer_token", "secret_literal": return "it has a secret written into its settings"
@@ -138,6 +138,15 @@ public struct ManagedVersions: Decodable, Sendable {
         self.provider = provider; platform = "sample"; network = "not_contacted"
         self.recommended = recommended; recommended_qualified = recommendedQualified; self.versions = versions
     }
+
+    /// A managed version string (`1.2.3` or `1.2.3-pre.1`), as larp issues them.
+    public static func isVersion(_ value: String) -> Bool {
+        value.range(of: "^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(-[0-9A-Za-z][0-9A-Za-z.-]*)?\\z", options: .regularExpression) != nil
+            && value.count <= 64
+    }
+
+    /// Paths of the copies LarpCC keeps; detection lists them too, so choice lists drop them.
+    public var paths: Set<String> { Set(versions.compactMap(\.path)) }
 
     /// The managed copy in use, if any.
     public var bound: Version? { versions.first { $0.bound && $0.installed } }

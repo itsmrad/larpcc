@@ -151,7 +151,8 @@ enum ProcessRunner {
                 stoppedAt = now
                 if child.isRunning { child.terminate() }
             }
-            if let stop = stoppedAt, now - stop > 0.25 {
+            // An install gets several seconds after SIGTERM to remove its staging folder.
+            if let stop = stoppedAt, now - stop > (progress != nil ? 5 : 0.25) {
                 if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) }
                 // Descendants may inherit pipes; never wait on or kill them.
                 ended = [true, true]

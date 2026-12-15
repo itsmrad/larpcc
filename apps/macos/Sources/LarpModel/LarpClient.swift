@@ -172,7 +172,8 @@ public enum LarpAction: Sendable {
     case bindApp(provider: Provider, path: String, version: String?, replace: Bool)
     case bindProvider(provider: Provider, path: String, replace: Bool)
     /// `provider install <provider>`: LarpCC downloads, checks and keeps its own copy, then uses it.
-    case installProvider(provider: Provider)
+    /// `version` reuses a copy LarpCC already keeps (`--version V`); nil asks larp to pick one.
+    case installProvider(provider: Provider, version: String? = nil)
     /// `skills import ID…` / `mcp import ID…` for items from the matching import scan.
     case importItems(kind: CatalogKind, ids: [String])
     /// `settings unverified-launch on|off --yes` (D66): launch before isolation is verified.
@@ -211,7 +212,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .invalidInput: return "Check the entered values. Nothing was changed."
         case .unsupportedCommand: return "This action is not supported by this larp yet. Nothing was changed."
-        case .outcomeUnknown: return "Outcome unknown — refresh to see the current state."
+        case .outcomeUnknown: return "LarpCC couldn't confirm whether this finished. Check the current state before trying again."
         case let .blocked(command):
             switch command {
             case "profile.forget": return "Larp can't forget this profile yet. Remove its command names and shared items first."
@@ -241,6 +242,9 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "external_profile": return "LarpCC doesn't change existing accounts."
             case "not_owned": return "That folder is owned by another user, so it can't be added."
             case "unsafe_home": return "LarpCC can't add that folder safely."
+            case "install_busy": return "Another download of this tool is already running. Wait for it to finish, then try again."
+            case "install_unsupported": return "LarpCC can't download a fresh copy on this Mac. Nothing was changed."
+            case "install_not_found": return "That version isn't available from the publisher. Nothing was changed."
             case "offline": return "LarpCC can't reach the download server. Check your internet connection and try again. Nothing was changed."
             case "network": return "The download didn't finish. Try again. Nothing was changed."
             case "checksum_mismatch": return "The download didn't match the official checksum, so LarpCC discarded it. Nothing was changed."
@@ -620,7 +624,7 @@ public actor FixtureLarpClient: LarpClient {
             if providerPaths[provider] != nil, !replace { throw ClientError.alreadyBound }
             providerPaths[provider] = path
             state.boundProviders.insert(provider)
-        case let .installProvider(provider):
+        case let .installProvider(provider, _):
             // Sample only: nothing is downloaded. The new copy is kept and used at once.
             managedCopies.insert(provider)
             providerPaths[provider] = Self.managedPath(provider)

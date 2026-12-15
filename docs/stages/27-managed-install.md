@@ -6,7 +6,7 @@ into LarpCC's own data folder, verifies it, then binds it. The CLI is complete
 on its own. The app drives the same commands in the background.
 
 This is LarpCC's first network download. Nothing is downloaded without
-explicit consent (`--yes`; the app asks first).
+explicit consent (`--yes`; the app asks before every install, including reusing a kept copy with `--version`).
 
 ## Commands
 
@@ -105,10 +105,21 @@ LarpCC checks three things:
 
 - the asset's `browser_download_url` is exactly that release path;
 - the archive matches the API `digest` and `size`;
-- the archive's single member `codex-<target>` is a regular file.
+- the asset has a `digest` at all. Older releases predate GitHub's asset
+  digests, so they return `unsupported` with a hint to pick a newer version.
 
-It then extracts that member with the system `tar` and renames it to `codex`.
-The `prerelease` flag becomes a `prerelease` warning.
+LarpCC then extracts exactly one member, named `codex-<target>`. The system
+`tar` streams that member's bytes to a pipe (`tar -x -z -O -f <archive> --
+<member>`), and LarpCC writes them into a file it creates itself as `codex`.
+This has three consequences:
+
+- nothing else in the archive is ever written;
+- a symlink or hardlink member cannot place a link, because GNU tar streams no
+  bytes for it and an empty result is refused;
+- the 512 MiB cap applies while streaming.
+
+The `prerelease` flag becomes a `prerelease` warning. It is stored in the
+receipt, so a reused copy reports it too.
 
 The API `digest` is computed by GitHub and served from `api.github.com`, which
 is a different host from the one serving the bytes. The vendor also publishes
@@ -124,27 +135,46 @@ is a different host from the one serving the bytes. The vendor also publishes
     install.json                           0600 receipt
 ```
 
-1. LarpCC takes a per-provider lock. While another install or uninstall holds
-   it, the result is `busy`.
-2. It sweeps staging folders and temporary metadata files left over by earlier
-   runs.
-3. It downloads into `.staging-<version>-<pid>/`, verifies the bytes, extracts
+1. If a different binding exists and `--replace` was not given, LarpCC
+   refuses with `conflict` before anything is downloaded.
+2. LarpCC takes a per-provider lock. While another install or uninstall holds
+   it, the result is `busy`. Listing never takes this lock: it reads metadata
+   into memory and writes nothing, so it works while an install runs.
+3. It sweeps staging folders left over by earlier runs.
+4. It downloads into `.staging-<version>-<pid>/`, verifies the bytes, extracts
    if needed, sets the mode to 0755 and fsyncs the file.
-4. It writes the receipt, renames the staging folder to `<version>/` and fsyncs
-   the parent.
+5. It writes the receipt, renames the staging folder to `<version>/` and fsyncs
+   the parent. If a damaged copy of that version is already there, it is first
+   renamed aside (`.staging-old-…`), the new folder is renamed in, and only
+   then is the old one deleted. At every point either the old or the new folder
+   is in place.
 
-Any failure removes the staging folder. A cancelled process leaves only a
-staging folder, and the next install or uninstall sweeps it.
+Any failure removes the staging folder.
+
+**Cancel.** SIGINT, SIGTERM and SIGHUP are caught for the whole operation:
+
+- curl and tar run in their own process group, so a terminal's Ctrl-C reaches
+  only larp;
+- on Linux they also get `PR_SET_PDEATHSIG`, so they die if larp is killed
+  outright;
+- on a signal, LarpCC kills the helper's process group, removes the staging
+  folder, and then dies by that same signal. A cancelled run prints no
+  envelope and leaves nothing behind.
+
+Only `SIGKILL` of larp can leave a staging folder. The next install or
+uninstall sweeps it.
 
 The receipt records:
 
 - the provider, version and platform;
 - the source URL;
 - the artifact and executable SHA-256 values;
-- the size.
+- the size and modification time (`mtime_ns`);
+- the `prerelease` flag.
 
-Before a copy is reused, its executable must still hash to the receipt's
-digest. Reinstalling a version with a valid copy only binds it; nothing is
+`--list-versions` checks each copy's size and modification time against the
+receipt. That is cheap, and enough to show the copy. Before a copy is reused or
+bound, its executable must still hash to the receipt's full digest. Reinstalling a version with a valid copy only binds it; nothing is
 downloaded again.
 
 Binding uses the existing validator (`provider bind`). That validator refuses
@@ -158,8 +188,8 @@ two ways:
 
 Every other rule still applies: trusted ancestry, regular file, native magic,
 not group- or world-writable, not Larp CC itself. An existing different binding
-needs `--replace`. Without it the install is kept and the result is `conflict`,
-so the user can bind it later without downloading again.
+needs `--replace`. Without it the result is `conflict`, returned before
+anything is downloaded.
 
 ## Network rules
 
@@ -167,7 +197,9 @@ so the user can bind it later without downloading again.
   of the base system on Linux. LarpCC passes these options:
   - `-q`, so no curlrc is read;
   - `--proto =https --proto-redir =https`, so every hop, redirects included,
-    must be HTTPS;
+    must be HTTPS. Redirects to any HTTPS host are followed (at most 5).
+    Integrity never depends on the host that serves the bytes: it comes from
+    the digest in separately fetched vendor metadata;
   - `--tlsv1.2` with the system trust store;
   - `--max-redirs 5`;
   - a 20 s connect timeout;
@@ -182,17 +214,24 @@ so the user can bind it later without downloading again.
     API is called anonymously, with a limit of 60 requests per hour.
   - A proxy URL that the user configured with credentials is used only for
     their own proxy.
-- **Fixed endpoints.** The only hosts contacted are the following. A URL from
-  metadata is accepted only when it equals the expected vendor path.
+- **Fixed endpoints.** LarpCC starts every request at one of these hosts. A URL
+  from metadata is accepted only when it equals the expected vendor path.
+  Redirects from there are followed as described above (in practice, GitHub
+  sends downloads to its release-asset host).
   - `downloads.claude.ai`;
   - `api.github.com`;
-  - `github.com`;
-  - GitHub's release-asset redirect host.
+  - `github.com`.
+- **Size caps.** The cap is enforced in three places:
+  - while the transfer runs (the file size is polled, or the in-memory read is
+    capped);
+  - by curl's `--max-filesize`;
+  - by a check of the received size afterwards.
 - **Errors.**
   - `offline`: DNS, connect or proxy-resolve failures.
   - `network`: TLS, HTTP, timeout, partial download or malformed metadata.
   - `not_found`: a 404, or a version missing from the manifest.
   - `too_large`: over the size cap.
+  - `unsupported`: the release publishes no digest to verify against.
 - **Tests.** Tests never contact a vendor. Only builds with the
   `synthetic-launch` feature honour `LARPCC_SYNTHETIC_DOWNLOAD_ORIGIN`, and only
   for a `http://127.0.0.1:` origin. The tests in
@@ -208,5 +247,6 @@ the hosts, then runs `install --yes --progress --json`.
   envelope:
   - `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
   - `{"event":"download","received":"<n>","total":"<n>"|null}`
-- **Cancel.** Cancel terminates the process.
+- **Cancel.** Stop sends SIGTERM. larp then kills curl, cleans up staging and
+  exits by the signal. No envelope is printed.
 - **Errors.** Errors map to the codes above.

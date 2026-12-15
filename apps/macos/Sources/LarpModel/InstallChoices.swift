@@ -40,8 +40,12 @@ public enum InstallChoices {
 
     /// One row per file (copies reached through several links are listed once), usable rows
     /// first; among them tested, then in use, then a known version, then how it was installed.
-    public static func tools(_ detection: ProviderDetection, provider: Provider) -> [Tool] {
-        let rows = detection.executables.filter { $0.provider == provider }
+    /// `managedPaths` are LarpCC's own copies (from `--list-versions`); they have their own row,
+    /// so detected rows at those paths are dropped.
+    public static func tools(_ detection: ProviderDetection, provider: Provider, managedPaths: Set<String> = []) -> [Tool] {
+        let rows = detection.executables.filter {
+            $0.provider == provider && !managedPaths.contains($0.path) && !managedPaths.contains($0.resolved_path)
+        }
         var unique: [ProviderDetection.Executable] = []
         for row in rows {
             let key = identity(row)
@@ -75,16 +79,8 @@ public enum InstallChoices {
         return rows.enumerated().map { App(app: $0.element, recommended: $0.offset == 0) }
     }
 
-    /// True when LarpCC already keeps its own copy for this provider.
-    public static func hasManagedCopy(_ detection: ProviderDetection, provider: Provider) -> Bool {
-        detection.executables.contains { $0.provider == provider && $0.install_kind == managedKind }
-    }
-
-    public static let managedKind = "managed"
-
     public static func howInstalled(_ kind: String) -> String {
         switch kind {
-        case managedKind: return "Fresh copy managed by LarpCC"
         case "native": return "Official installer"
         case "homebrew": return "Installed with Homebrew"
         case "npm": return "Installed with npm"
@@ -110,6 +106,6 @@ public enum InstallChoices {
     }
 
     private static func kindRank(_ kind: String) -> Int {
-        [managedKind, "native", "homebrew", "npm", "bun"].firstIndex(of: kind) ?? 5
+        ["native", "homebrew", "npm", "bun"].firstIndex(of: kind) ?? 4
     }
 }
