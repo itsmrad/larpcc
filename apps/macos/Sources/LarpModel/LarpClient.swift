@@ -120,6 +120,20 @@ public struct CatalogItem: Identifiable, Sendable, Equatable {
     public var profileIDs: Set<String>
 }
 
+/// A provider's own default home that Larp records as a profile ("Existing account").
+/// LarpCC can only rename it or remove it from LarpCC; it never changes that folder.
+public struct ExternalProfile: Identifiable, Sendable, Equatable {
+    public let id: String
+    public var name: String
+    public let provider: Provider
+    /// The folder is no longer the one that was added; it must be removed and added again.
+    public var drifted = false
+    public init(id: String, name: String, provider: Provider, drifted: Bool = false) {
+        self.id = id; self.name = name; self.provider = provider; self.drifted = drifted
+    }
+    public static let driftedText = "This account's folder has changed. Remove it from LarpCC and add it again."
+}
+
 public struct Snapshot: Sendable {
     public var revision: String? = nil
     public var profiles: [Profile]
@@ -130,6 +144,12 @@ public struct Snapshot: Sendable {
     public var dataFolder: String? = nil
     public var boundProviders: Set<Provider> = []
     public var desktopBindings: [Provider: DesktopBinding] = [:]
+    /// Adopted default homes, from `provider detect`; never part of `profiles`.
+    public var externalProfiles: [ExternalProfile] = []
+    /// The name of a managed or external profile.
+    public func profileName(_ id: String) -> String? {
+        profiles.first { $0.id == id }?.name ?? externalProfiles.first { $0.id == id }?.name
+    }
     public var enabledCount: Int { profiles.filter { $0.cliEnabled || $0.desktopEnabled }.count }
 }
 
@@ -156,11 +176,15 @@ public enum LarpAction: Sendable {
     case removeSkill(name: String)
     case syncSkills
     case setCatalog(kind: CatalogKind, itemID: String, profileID: String, enabled: Bool)
+    /// `profile adopt <provider>` for each confirmed provider, in order, under its default name.
+    case adopt(providers: [Provider])
 }
 
 public enum ClientError: Error, LocalizedError, Sendable, Equatable {
     case staleSelection, commandUnavailable, qualificationPending, invalidResponse, invalidExecutable, timedOut, outputLimit, conflict, operationRefused, invalidName
-    case invalidInput, unsupportedCommand, alreadyBound, skillInUse, outcomeUnknown
+    case invalidInput, unsupportedCommand, alreadyBound, skillInUse, outcomeUnknown, embeddedLarpInvalid
+    /// The system stopped larp with a signal before it answered (e.g. a blocked or damaged file).
+    case stopped
     /// A `conflict` with an unchanged revision: the registry state blocks the command.
     case blocked(command: String)
     /// A CLI error envelope, described by its stable code (the message is never shown).
@@ -173,6 +197,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
         case let .blocked(command):
             switch command {
             case "profile.forget": return "Larp can't forget this profile yet. Remove its command names and shared items first."
+            case "profile.adopt": return "A profile with that name already exists; rename it to add your existing account."
             case "skills.remove": return "Turn this skill off for every profile before removing it."
             default: return "Larp refused because existing items depend on this. Nothing was changed."
             }
@@ -194,17 +219,22 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "exhausted": return "Larp has no IDs left for new profiles."
             case "confirmation_required": return "Larp needs confirmation for this action."
             case "usage": return "Larp rejected the request's arguments. Nothing was changed."
+            case "external_profile": return "LarpCC doesn't change existing accounts."
+            case "not_owned": return "That folder is owned by another user, so it can't be added."
+            case "unsafe_home": return "LarpCC can't add that folder safely."
             default: return "Larp refused the operation. Check local metadata and recovery state."
             }
         case .invalidName: return "Use a new lowercase name: letters, digits, - or _, up to 32 characters."
         case .invalidResponse: return "Larp returned an unsupported or invalid response."
-        case .invalidExecutable: return "Select a local executable named larp. The selected file must remain unchanged."
-        case .timedOut: return "Larp timed out. Refresh before trying again."
+        case .invalidExecutable: return "The larp file changed or isn't a usable larp build."
+        case .embeddedLarpInvalid: return "LarpCC's built-in larp is missing or was changed. Reinstall LarpCC to fix it."
+        case .stopped: return "macOS stopped larp before it answered. Reinstall LarpCC; if this keeps happening, copy the diagnostics."
+        case .timedOut: return "larp took too long to answer. Refresh to try again."
         case .outputLimit: return "Larp exceeded the safe output limit."
         case .conflict: return "Registry changed. Review the refreshed snapshot and choose the action again."
         case .operationRefused: return "Larp refused the operation. Check local metadata and recovery state."
         case .staleSelection: return "This selection is no longer available. Refresh and try again."
-        case .commandUnavailable: return "The Larp command is unavailable. Sample mode remains available."
+        case .commandUnavailable: return "This larp command is unavailable."
         case .qualificationPending: return "Native launch qualification is pending. No app was opened."
         }
     }
@@ -250,6 +280,74 @@ public struct ProviderDetection: Decodable, Sendable {
     public let executables: [Executable]
     public let desktop_apps: [DesktopApp]
     public let limited: Bool
+
+    /// A provider's own default home. Detection only checks that it exists; it reads nothing inside.
+    public struct DefaultHome: Decodable, Sendable {
+        public struct ProfileRef: Decodable, Sendable { public let id: String; public let name: String }
+        public let provider: Provider
+        public let path: String
+        public let source: String
+        public let present: Bool
+        public let owner_matches: Bool?
+        public let config_present: Bool?
+        public let account: String
+        /// Why larp won't adopt this home: relative_env, data_root_overlap, home_dir, shared_home or not_owned.
+        public let refusal: String?
+        public let adopted: Bool
+        public let drifted: Bool
+        public let profile: ProfileRef?
+        /// A short fixed reason for a refusal; never the raw value.
+        public var refusalText: String? {
+            switch refusal {
+            case nil: return nil
+            case "relative_env": return "Path is relative"
+            case "data_root_overlap": return "Overlaps LarpCC's data folder"
+            case "home_dir": return "Is your home folder"
+            case "shared_home": return "Shared with the other provider"
+            case "not_owned": return "Owned by another user"
+            default: return "Can't be added safely"
+            }
+        }
+        /// The name `profile adopt <provider>` gives it.
+        public var defaultName: String { "\(provider.rawValue)-default" }
+    }
+    public let default_homes: [DefaultHome]
+    /// Homes setup may add: present, owned by this user, not adopted yet, and their default
+    /// name free among `takenNames`. Nothing else is ever adopted.
+    public func adoptableHomes(takenNames: Set<String>) -> [DefaultHome] {
+        default_homes.filter {
+            $0.present && !$0.adopted && $0.refusal == nil && !$0.drifted && $0.owner_matches == true
+                && !takenNames.contains($0.defaultName)
+        }
+    }
+    public var externalProfiles: [ExternalProfile] {
+        default_homes.compactMap { home in
+            home.profile.map { ExternalProfile(id: $0.id, name: $0.name, provider: home.provider, drifted: home.drifted) }
+        }
+    }
+}
+
+/// The message for a `profile adopt` result. `skipped` reasons: not_present, already_adopted, name_taken.
+public enum AdoptionText {
+    public static func alreadyAdded(_ provider: Provider) -> String {
+        "Your existing \(provider.title) account is already added."
+    }
+    public static func nameTaken(_ provider: Provider) -> String {
+        "A profile named \(provider.rawValue)-default already exists; rename it to add your existing account."
+    }
+    public static func message(adopted: [String], nameTaken: [Provider], missing: [Provider] = [],
+                               notOwned: [Provider] = [], unsafe: [Provider] = [], alreadyAdded: [Provider] = []) -> String {
+        var parts: [String] = []
+        if !adopted.isEmpty {
+            parts.append("Added existing account\(adopted.count == 1 ? "" : "s"): \(adopted.joined(separator: ", ")).")
+        }
+        parts += alreadyAdded.map { AdoptionText.alreadyAdded($0) }
+        parts += nameTaken.map { AdoptionText.nameTaken($0) }
+        parts += missing.map { "The \($0.title) default folder is no longer there." }
+        parts += notOwned.map { "The \($0.title) default folder is owned by another user, so it can't be added." }
+        parts += unsafe.map { "The \($0.title) default folder can't be added safely." }
+        return parts.isEmpty ? "No existing accounts to add." : parts.joined(separator: " ")
+    }
 }
 
 public protocol LarpClient: Sendable {
@@ -258,9 +356,34 @@ public protocol LarpClient: Sendable {
     func perform(_ action: LarpAction) async throws -> String
     /// Usage limits keyed by profile ID; profiles with no data are absent.
     func usage(source: UsageSource) async throws -> [String: UsageReport]
+    /// Makes the next snapshot scan again instead of reusing cached discovery (an explicit Refresh).
+    func rescanOnNextSnapshot() async
+    /// The last larp call that failed, for "Copy Diagnostics".
+    func lastFailure() async -> LarpFailure?
 }
 
-// Sample mode has no filesystem, process, provider or network access.
+
+/// What a failed larp call reported, in fixed terms only: the command words (never arguments
+/// or paths), the exit status, the stable error code and the error class. No raw output.
+public struct LarpFailure: Sendable, Equatable {
+    public let command: String
+    public let status: Int32?
+    public let code: String?
+    public let error: String
+
+    public init(command: String, status: Int32?, code: String?, error: String) {
+        self.command = command; self.status = status; self.code = code; self.error = error
+    }
+
+    public static func errorClass(_ error: Error) -> String {
+        if let error = error as? ClientError { return String(describing: error) }
+        return error is CancellationError ? "cancelled" : "other"
+    }
+}
+
+#if DEBUG
+// Sample mode has no filesystem, process, provider or network access. Debug builds only:
+// release builds always use the larp built into the app.
 public actor FixtureLarpClient: LarpClient {
     private var state: Snapshot
     private var providerPaths: [Provider: String] = [:]
@@ -286,9 +409,12 @@ public actor FixtureLarpClient: LarpClient {
         ], skills: [
             CatalogItem(id: "code-review", subtitle: "Shared skill · sample", profileIDs: ["1", "2", "3"]),
             CatalogItem(id: "writing", subtitle: "Shared skill · sample", profileIDs: ["1", "4"])
-        ], syncNewServers: false, desktopBindings: [.claude: Self.claudeApp, .codex: Self.chatGPTApp])
+        ], syncNewServers: false, desktopBindings: [.claude: Self.claudeApp, .codex: Self.chatGPTApp],
+           externalProfiles: [ExternalProfile(id: "9", name: "codex-default", provider: .codex)])
     }
     public func snapshot() async throws -> Snapshot { state }
+    public func rescanOnNextSnapshot() async {}
+    public func lastFailure() async -> LarpFailure? { nil }
 
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard revision == state.revision else { throw ClientError.conflict }
@@ -305,7 +431,14 @@ public actor FixtureLarpClient: LarpClient {
                 .init(provider: .codex, path: "/Applications/ChatGPT.app", resolved_path: "/Applications/ChatGPT.app",
                       bundle_id: nil, version: "1.2.3", code_requirement: "unavailable")
             ],
-            limited: false
+            limited: false,
+            default_homes: Provider.allCases.map { provider in
+                let external = state.externalProfiles.first { $0.provider == provider }
+                return .init(provider: provider, path: "/Users/sample/.\(provider.rawValue)", source: "default", present: true,
+                             owner_matches: true, config_present: provider == .claude ? true : nil, account: "unknown",
+                             refusal: nil, adopted: external != nil, drifted: false,
+                             profile: external.map { .init(id: $0.id, name: $0.name) })
+            }
         )
     }
 
@@ -318,6 +451,19 @@ public actor FixtureLarpClient: LarpClient {
     }
 
     public func perform(_ action: LarpAction) async throws -> String {
+        if let i = state.externalProfiles.firstIndex(where: { $0.id == action.profileID }) {
+            // Existing accounts: only rename and remove from LarpCC.
+            switch action {
+            case let .renameProfile(_, newName):
+                guard LarpNames.isValidProfile(newName) else { throw ClientError.invalidName }
+                guard !state.profiles.contains(where: { $0.name == newName }),
+                      !state.externalProfiles.contains(where: { $0.name == newName }) else { throw ClientError.refused(code: "conflict") }
+                state.externalProfiles[i].name = newName
+            case .forget: state.externalProfiles.remove(at: i)
+            default: throw ClientError.refused(code: "external_profile")
+            }
+            return "Sample updated in memory. No files were changed."
+        }
         func index(_ id: String) throws -> Int {
             guard let i = state.profiles.firstIndex(where: { $0.id == id }) else { throw ClientError.staleSelection }
             return i
@@ -328,7 +474,8 @@ public actor FixtureLarpClient: LarpClient {
             for i in state.skills.indices { state.skills[i].profileIDs.remove(id) }
         }
         func unusedName(_ name: String) throws {
-            guard !state.profiles.contains(where: { $0.name == name }) else { throw ClientError.refused(code: "conflict") }
+            guard !state.profiles.contains(where: { $0.name == name }),
+                  !state.externalProfiles.contains(where: { $0.name == name }) else { throw ClientError.refused(code: "conflict") }
         }
         switch action {
         case let .addProfile(name, provider):
@@ -363,6 +510,16 @@ public actor FixtureLarpClient: LarpClient {
             state.profiles[i].recoverable = false
         case .migrate, .syncServers, .syncSkills:
             break
+        case let .adopt(providers):
+            var adopted: [String] = [], nameTaken: [Provider] = []
+            for provider in providers where !state.externalProfiles.contains(where: { $0.provider == provider }) {
+                let name = "\(provider.rawValue)-default"
+                if state.profiles.contains(where: { $0.name == name }) { nameTaken.append(provider); continue }
+                let ids = (state.profiles.map(\.id) + state.externalProfiles.map(\.id)).compactMap { UInt64($0) }
+                state.externalProfiles.append(ExternalProfile(id: String((ids.max() ?? 0) + 1), name: name, provider: provider))
+                adopted.append(name)
+            }
+            return AdoptionText.message(adopted: adopted, nameTaken: nameTaken)
         case let .bindProvider(provider, path, replace):
             guard MCPInput.isAbsolutePath(path) else { throw ClientError.invalidInput }
             if providerPaths[provider] != nil, !replace { throw ClientError.alreadyBound }
@@ -430,5 +587,17 @@ public actor FixtureLarpClient: LarpClient {
             if kind == .mcp { state.servers = items } else { state.skills = items }
         }
         return "Sample updated in memory. No files were changed."
+    }
+}
+#endif
+
+extension LarpAction {
+    /// The profile a per-profile action targets, if any.
+    var profileID: String? {
+        switch self {
+        case let .renameProfile(id, _), let .setSurface(id, _, _), let .delete(id), let .forget(id), let .recover(id),
+             let .open(id, _), let .addAlias(_, id, _, _), let .setCatalog(_, _, id, _): return id
+        default: return nil
+        }
     }
 }

@@ -31,7 +31,7 @@ swift build --product LarpCC \
 bin="$(swift build --show-bin-path)/LarpCC"
 
 pages=(general mcp skills aliases desktop about)
-onboarding_steps=(welcome larp providers desktop profile done)
+onboarding_steps=(welcome providers desktop profile done)
 # Every profile in the sample data, so new sample profiles are picked up automatically.
 if ! profile_ids="$(perl -e 'alarm shift; exec @ARGV' 30 "$bin" --sample-profile-ids)" || [[ -z "$profile_ids" ]]; then
   echo 'Could not list sample profiles.' >&2
@@ -94,6 +94,23 @@ for theme in "${themes[@]}"; do
       --menubar-panel-expanded=1 --menubar-screen-height=500
     render "panel-accessibility-$theme-$appearance.png" "${common[@]}" "$panel-accessibility-$theme-$appearance.png" \
       --menubar-panel-accessibility
+  done
+done
+
+# The Settings window must resize in both directions on every page shape (long form, short page).
+for theme in "${themes[@]}"; do
+  # The long notice shows the message bar, which once pinned the window's minimum height.
+  notice="--settings-notice=$(printf 'A long message that wraps over several lines. %.0s' {1..12})"
+  for page in general about general-notice; do
+    name="window-resize-$theme-$page"
+    extra=()
+    [[ "$page" == general-notice ]] && extra=("$notice")
+    if perl -e 'alarm shift; exec @ARGV' 60 "$bin" -ApplePersistenceIgnoreState YES --theme="$theme" \
+      --page="${page%-notice}" --window-resize-check ${extra[@]+"${extra[@]}"} 2> >(sed "s|^|$name: |" >> "$log"); then
+      echo "ok   $name"
+    else
+      echo "FAIL $name"; failed+=("$name")
+    fi
   done
 done
 

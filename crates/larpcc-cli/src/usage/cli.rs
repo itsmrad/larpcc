@@ -97,6 +97,9 @@ pub(crate) struct PlanLabel {
 }
 
 impl PlanLabel {
+    pub(crate) fn target_profile(&self) -> &ProfileName {
+        &self.profile
+    }
     pub(crate) fn execute(self, registry: &Registry) -> Result<Value, Error> {
         match (self.label, self.clear) {
             (Some(label), false) => {
@@ -109,6 +112,9 @@ impl PlanLabel {
 }
 
 impl ReadUsage {
+    pub(crate) fn target_profile(&self) -> Option<&ProfileName> {
+        self.profile.as_ref()
+    }
     pub(crate) fn remote_profile(&self) -> Result<Option<&ProfileName>, Error> {
         if self.live {
             return Err(Error::UsageRemoteUnsupported);
@@ -133,6 +139,17 @@ impl ReadUsage {
 }
 
 impl SettingsCommand {
+    pub(crate) fn target_profile(&self) -> Option<&ProfileName> {
+        match self {
+            Self::Usage {
+                command: Some(UsageSetting::Mode { profile, .. }),
+            } => profile.as_ref(),
+            Self::Usage {
+                command: Some(UsageSetting::ClaudeStatusline { profile, .. }),
+            } => Some(profile),
+            _ => None,
+        }
+    }
     pub(crate) fn discriminator(&self) -> &'static str {
         let Self::Usage { command } = self;
         match command {

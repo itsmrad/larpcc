@@ -138,6 +138,24 @@ pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) 
         }
         Error::AlreadyBound { .. } => ("conflict", "Rebinding requires --replace.", 2),
         Error::NotFound { .. } => ("not_found", "Profile was not found.", 1),
+        Error::HomeNotOwned { .. } => (
+            "not_owned",
+            "The provider default home is owned by another user.",
+            1,
+        ),
+        Error::UnsafeHome { .. } => (
+            "unsafe_home",
+            "The provider default home overlaps protected paths or cannot be resolved safely.",
+            1,
+        ),
+        Error::DefaultHomeMissing { .. } => {
+            ("not_found", "Provider default home was not found.", 1)
+        }
+        Error::ExternalProfile { .. } => (
+            "external_profile",
+            "Adopted external profiles are never modified by Larp CC.",
+            1,
+        ),
         Error::HostNotFound => ("not_found", "SSH host was not found.", 1),
         Error::RecoveryRequired => (
             "recovery_required",
@@ -179,6 +197,9 @@ pub(super) fn failure(command: &str, error: Error) -> ExitCode {
     let (code, message, exit) = failure_details(error);
     json_error(command, code, message, exit)
 }
+fn external_receipt(e: &crate::registry::ExternalProfile) -> Value {
+    json!({"changed":true,"profile_id":e.id.to_string(),"name":e.name,"warnings":[]})
+}
 fn receipt(entry: &crate::registry::ProfileEntry) -> Value {
     json!({"changed":true,"profile_id":entry.profile.id.to_string(),"name":entry.profile.name,"warnings":[]})
 }
@@ -216,6 +237,7 @@ pub(super) fn command_name(action: &CcAction) -> &'static str {
             ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
             ProfileAction::PlanLabel(_) => "profile.plan-label",
             ProfileAction::Add { .. } => "profile.add",
+            ProfileAction::Adopt { .. } => "profile.adopt",
             ProfileAction::List => "profile.list",
             ProfileAction::Show { .. } => "profile.show",
             ProfileAction::Rename { .. } => "profile.rename",
@@ -304,8 +326,17 @@ pub(super) fn execute_json(
             ProfileAction::List => r.metadata_json(command,None),
             ProfileAction::Show {name,..} => r.metadata_json(command,Some(&name)),
             ProfileAction::Add {name,provider} => r.add(name,provider).map(|e| receipt(&e)),
-            ProfileAction::Rename {name,new_name} => r.rename(&name,new_name).map(|e| receipt(&e)),
-            ProfileAction::Forget {name,..} => r.forget(&name).map(|e| receipt(&e)),
+            ProfileAction::Adopt {provider,name,..} => crate::provider::default_home::adopt(&r,provider,name),
+            ProfileAction::Rename {name,new_name} => match r.change_external(&name,Some(new_name.clone())) {
+                Ok(Some(e)) => Ok(external_receipt(&e)),
+                Ok(None) => r.rename(&name,new_name).map(|e| receipt(&e)),
+                Err(e) => Err(e),
+            },
+            ProfileAction::Forget {name,..} => match r.change_external(&name,None) {
+                Ok(Some(e)) => Ok(external_receipt(&e)),
+                Ok(None) => r.forget(&name).map(|e| receipt(&e)),
+                Err(e) => Err(e),
+            },
             ProfileAction::Delete {name,..} => r.delete_profile(name.clone(),false).map(|id| json!({"changed":true,"profile_id":id.to_string(),"name":name,"warnings":[{"code":"keychain_retained","message":super::KEYCHAIN_RETAINED}]})),
             ProfileAction::Recover {name,..} => r.delete_profile(name.clone(),true).map(|id| json!({"changed":true,"profile_id":id.to_string(),"name":name,"warnings":[]})),
             ProfileAction::Migrate => r.migrate_profiles().map(|changed| json!({"changed":changed,"profile_id":null,"name":null,"warnings":[]})),

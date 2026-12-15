@@ -2,12 +2,11 @@ import SwiftUI
 import LarpModel
 
 enum OnboardingStep: String, CaseIterable {
-    case welcome, larp, providers, desktop, profile, done
+    case welcome, providers, desktop, profile, done
 
     var title: String {
         switch self {
         case .welcome: return "Welcome to LarpCC"
-        case .larp: return "Choose larp"
         case .providers: return "Command-line tools"
         case .desktop: return "Desktop apps"
         case .profile: return "Create a profile"
@@ -41,6 +40,10 @@ struct OnboardingView: View {
     @State private var profileName: String?
     @State private var providerBindings: Set<Provider> = []
     @State private var desktopBindings: Set<Provider> = []
+    /// The homes the open confirmation will add, fixed when it opens.
+    @State private var pendingAdoption: [ProviderDetection.DefaultHome] = []
+    @State private var pendingRevision: String?
+    @State private var adoptMessage: String?
 
     init(store: AppStore, step: OnboardingStep = .welcome) {
         self.store = store
@@ -120,6 +123,15 @@ struct OnboardingView: View {
                 step = .done
             }
         }
+        .confirmationDialog(adoptTitle, isPresented: Binding(
+            get: { !pendingAdoption.isEmpty }, set: { if !$0 { pendingAdoption = [] } }
+        ), titleVisibility: .visible) {
+            // Local metadata changed while the dialog was open: scan again before adding.
+            Button("Add") { adopt() }.disabled(store.busy || store.snapshot?.revision != pendingRevision)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(adoptMessageText)
+        }
         .sheet(item: $binding) { target in
             SetupBindingSheet(store: store, target: target) {
                 if target.desktop { desktopBindings.insert(target.provider) }
@@ -131,18 +143,7 @@ struct OnboardingView: View {
     @ViewBuilder private var content: some View {
         switch step {
         case .welcome:
-            supporting("LarpCC organizes your Claude Code and Codex profiles. Choose your local larp tool, then find installations you can connect.")
-        case .larp:
-            supporting("Choose a trusted larp build. LarpCC uses it to manage profiles and find installed tools.")
-            if let path = store.selectedPath {
-                pathLabel(path)
-                Button("Choose another…") { store.chooseExecutable() }.disabled(store.busy)
-            }
-            if store.busy {
-                ProgressView("Checking larp…").controlSize(.small)
-            } else if store.selectedPath == nil, !store.isFixture, let message = store.message {
-                supporting(message)
-            }
+            supporting("LarpCC organizes your Claude Code and Codex profiles. Next, it finds the installations on this Mac that you can connect.")
         case .providers, .desktop:
             detectionContent
         case .profile:
@@ -179,7 +180,7 @@ struct OnboardingView: View {
                     await store.refresh()
                     retry += 1
                 }
-            })
+            }, copyDiagnostics: store.copyDiagnosticsAction)
             .frame(height: 170)
             if step == .providers, store.snapshot != nil {
                 ForEach(Provider.allCases, id: \.self) { provider in
@@ -196,6 +197,7 @@ struct OnboardingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsSpacing.inset) {
                     if step == .providers {
+                        existingAccounts(scan)
                         ForEach(Provider.allCases, id: \.self) { provider in
                             providerRows(provider, in: scan)
                         }
@@ -213,6 +215,70 @@ struct OnboardingView: View {
         } else {
             LoadingPane(title: "Finding local installations…").frame(height: 210)
         }
+    }
+
+    /// The providers' own default homes. Adding them needs one confirmation; nothing is silent.
+    @ViewBuilder private func existingAccounts(_ scan: ProviderDetection) -> some View {
+        let present = scan.default_homes.filter(\.present)
+        if !present.isEmpty {
+            VStack(alignment: .leading, spacing: SettingsSpacing.inline) {
+                HStack {
+                    Text("Existing accounts").font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    let adoptable = scan.adoptableHomes(takenNames: takenNames)
+                    if !adoptable.isEmpty {
+                        Button(adoptable.count == 1 ? "Add Existing Account…" : "Add Existing Accounts…") {
+                            pendingRevision = store.snapshot?.revision
+                            pendingAdoption = adoptable
+                        }
+                        .disabled(store.busy || store.snapshot?.revision != loadedKey?.revision)
+                    }
+                }
+                ForEach(present, id: \.provider) { home in
+                    VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
+                        Text(toolName(home.provider)).font(SettingsTypography.heading)
+                        pathLabel(home.path)
+                        supporting(homeStatus(home))
+                    }
+                }
+                supporting("LarpCC uses these folders as they are and never changes them.")
+                if let adoptMessage { supporting(adoptMessage) }
+            }
+            .padding(SettingsSpacing.control)
+            .sectionBox(theme.tokens)
+        }
+    }
+
+    private func homeStatus(_ home: ProviderDetection.DefaultHome) -> String {
+        if let profile = home.profile {
+            return home.drifted ? ExternalProfile.driftedText : "Added as \(profile.name)"
+        }
+        if let reason = home.refusalText { return "\(reason) · Can't be added" }
+        if home.owner_matches != true { return "Owned by another user · Can't be added" }
+        if takenNames.contains(home.defaultName) { return AdoptionText.nameTaken(home.provider) }
+        return "Not added yet"
+    }
+
+    /// Names already used by managed profiles and existing accounts.
+    private var takenNames: Set<String> {
+        Set((store.snapshot?.profiles.map(\.name) ?? []) + (store.snapshot?.externalProfiles.map(\.name) ?? []))
+    }
+    private var adoptTitle: String {
+        let tools = pendingAdoption.map { toolName($0.provider) }.joined(separator: " and ")
+        return "Add your existing \(tools) account\(pendingAdoption.count == 1 ? "" : "s")?"
+    }
+    private var adoptMessageText: String {
+        let rows = pendingAdoption.map { "\(toolName($0.provider)) as “\($0.defaultName)”" }.joined(separator: " and ")
+        return "LarpCC adds \(rows), using \(pendingAdoption.count == 1 ? "that folder" : "those folders") as they are. "
+            + "It never changes, moves or copies them."
+    }
+
+    private func adopt() {
+        let providers = pendingAdoption.map(\.provider)
+        pendingAdoption = []
+        guard store.snapshot?.revision == pendingRevision else { return }
+        adoptMessage = nil
+        store.perform(.adopt(providers: providers)) { failure in adoptMessage = failure ?? store.message }
     }
 
     private func providerRows(_ provider: Provider, in scan: ProviderDetection) -> some View {
@@ -317,7 +383,6 @@ struct OnboardingView: View {
 
     private var primaryTitle: String {
         switch step {
-        case .larp: return store.selectedPath == nil ? "Choose…" : "Continue"
         case .profile: return "Add Profile…"
         case .done: return "Close"
         default: return "Continue"
@@ -330,10 +395,7 @@ struct OnboardingView: View {
 
     private func advance() {
         switch step {
-        case .welcome: step = .larp
-        case .larp:
-            if store.selectedPath == nil { store.chooseExecutable() }
-            else { step = .providers }
+        case .welcome: step = .providers
         case .providers: step = .desktop
         case .desktop: step = .profile
         case .profile: addingProfile = true
@@ -344,8 +406,7 @@ struct OnboardingView: View {
     private func back() {
         switch step {
         case .welcome: dismiss()
-        case .larp: step = .welcome
-        case .providers: step = .larp
+        case .providers: step = .welcome
         case .desktop: step = .providers
         case .profile: step = .desktop
         case .done: step = .profile
@@ -360,7 +421,7 @@ struct OnboardingView: View {
         guard !key.busy else { return }
         guard key.ready else {
             loadedKey = key
-            scanError = "Refresh local metadata to try again."
+            scanError = store.loadError ?? store.larpProblem ?? "Refresh local metadata to try again."
             return
         }
         do {

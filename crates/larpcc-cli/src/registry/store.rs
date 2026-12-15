@@ -27,6 +27,9 @@ pub(super) struct Data {
     pub desktop_bindings: Vec<super::model::DesktopBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_signature_cache: Option<crate::desktop::SignatureCache>,
+    /// Adopted provider default homes (v5). Managed-profile code never iterates them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_profiles: Vec<super::model::ExternalProfile>,
 }
 impl Default for Data {
     fn default() -> Self {
@@ -39,6 +42,7 @@ impl Default for Data {
             aliases: Vec::new(),
             desktop_bindings: Vec::new(),
             desktop_signature_cache: None,
+            external_profiles: Vec::new(),
         }
     }
 }
@@ -65,7 +69,7 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
         .get("version")
         .and_then(|v| v.as_u64())
         .ok_or_else(|| corrupt("missing or invalid version".into()))?;
-    if version > 4 {
+    if version > 5 {
         #[derive(Deserialize)]
         struct VersionMarker {
             version: u64,
@@ -86,7 +90,7 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
     {
         return Err(corrupt("invalid desktop signature cache".into()));
     }
-    if !matches!(data.version, 1..=4) || data.next_id == 0 {
+    if !matches!(data.version, 1..=5) || data.next_id == 0 {
         return Err(corrupt("invalid version or next_id".into()));
     }
     if (version >= 2 && probe.get("bindings").is_none())
@@ -217,7 +221,165 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
         }
         previous = profile.id.get();
     }
+    if !data.external_profiles.is_empty() && version < 5 {
+        return Err(corrupt("external profiles in a pre-v5 registry".into()));
+    }
+    let mut providers = HashSet::new();
+    for external in &data.external_profiles {
+        if external.id.get() == 0
+            || external.id.get() >= data.next_id
+            || external.name.as_str() == "larp"
+            || !external.home.path.is_absolute()
+            || external
+                .home
+                .path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || !names.insert(&external.name)
+            || !providers.insert(external.provider)
+            || data.profiles.iter().any(|p| p.id == external.id)
+            || data
+                .external_profiles
+                .iter()
+                .filter(|e| e.id == external.id)
+                .count()
+                != 1
+        {
+            return Err(corrupt("invalid external profiles".into()));
+        }
+    }
     Ok(data)
+}
+/// Fixed refusal for a name that belongs to an adopted external profile.
+pub(super) fn refuse_external(data: &Data, name: &ProfileName) -> Result<(), Error> {
+    if data.external_profiles.iter().any(|e| &e.name == name) {
+        return Err(Error::ExternalProfile { name: name.clone() });
+    }
+    Ok(())
+}
+fn name_taken(data: &Data, name: &ProfileName) -> bool {
+    data.profiles.iter().any(|p| &p.name == name)
+        || data.external_profiles.iter().any(|e| &e.name == name)
+}
+pub(super) enum External {
+    /// Requests are (provider, name); `strict` turns skips into errors.
+    Adopt(Vec<super::model::AdoptRequest>, bool),
+    Rename(ProfileName, ProfileName),
+    Forget(ProfileName),
+}
+pub(super) struct ExternalOutcome {
+    pub profiles: Vec<super::model::ExternalProfile>,
+    pub skipped: Vec<(Provider, &'static str)>,
+    pub revision: u64,
+}
+/// Registry-only changes to external records. Never touches any provider home.
+/// Rename and forget return `None` when the name is not external.
+pub(super) fn external(
+    root: &Path,
+    op: External,
+    expected: Option<u64>,
+) -> Result<Option<ExternalOutcome>, Error> {
+    let _ancestors = crate::platform::anchor(root)?.ancestors;
+    let _lock = lock(root, Duration::from_secs(10))?;
+    let _fixed = fixed(root)?;
+    let mut data = load(root)?;
+    precondition(&data, expected)?;
+    require_current_layout(&data)?;
+    if data
+        .profiles
+        .iter()
+        .any(|p| p.state == Some(super::model::ProfileState::Deleting))
+    {
+        return Err(Error::RecoveryRequired);
+    }
+    let mut outcome = ExternalOutcome {
+        profiles: Vec::new(),
+        skipped: Vec::new(),
+        revision: data.revision,
+    };
+    match op {
+        External::Adopt(requests, strict) => {
+            for request in requests {
+                let super::model::AdoptRequest {
+                    provider,
+                    name,
+                    path,
+                    dev,
+                    ino,
+                } = request;
+                let reason = if data
+                    .external_profiles
+                    .iter()
+                    .any(|e| e.provider == provider)
+                {
+                    "already_adopted"
+                } else if name.as_str() == "larp" || name_taken(&data, &name) {
+                    "name_taken"
+                } else {
+                    let id = ProfileId::new(data.next_id);
+                    data.next_id = data.next_id.checked_add(1).ok_or(Error::Exhausted)?;
+                    let record = super::model::ExternalProfile {
+                        id,
+                        name,
+                        provider,
+                        home: super::model::ExternalHome { path, dev, ino },
+                    };
+                    data.external_profiles.push(record.clone());
+                    outcome.profiles.push(record);
+                    continue;
+                };
+                if strict {
+                    return Err(match reason {
+                        "name_taken" => Error::NameTaken { name },
+                        _ => Error::Conflict,
+                    });
+                }
+                outcome.skipped.push((provider, reason));
+            }
+            if outcome.profiles.is_empty() {
+                return Ok(Some(outcome));
+            }
+            data.external_profiles
+                .sort_by_key(|e| Provider::ALL.iter().position(|p| *p == e.provider));
+            if data.version < 5 {
+                // Same installed-helper gate as the v3-to-v4 write.
+                super::alias::verify_v4_helpers(root, &data)
+                    .and_then(|()| super::usage::verify_no_capture_dependency(root))
+                    .map_err(|_| Error::UnverifiedProfileHelpers)?;
+                data.version = 5;
+            }
+        }
+        External::Rename(from, to) => {
+            let Some(index) = data.external_profiles.iter().position(|e| e.name == from) else {
+                return Ok(None);
+            };
+            if to.as_str() == "larp" {
+                return Err(Error::Conflict);
+            }
+            if name_taken(&data, &to) {
+                return Err(Error::NameTaken { name: to });
+            }
+            data.external_profiles[index].name = to;
+            outcome.profiles.push(data.external_profiles[index].clone());
+        }
+        External::Forget(name) => {
+            let Some(index) = data.external_profiles.iter().position(|e| e.name == name) else {
+                return Ok(None);
+            };
+            outcome.profiles.push(data.external_profiles.remove(index));
+        }
+    }
+    data.revision = data.revision.checked_add(1).ok_or(Error::Exhausted)?;
+    let bytes = serialize(&data)?;
+    let mut applied = false;
+    let mut created = false;
+    let result = persist(root, &bytes, &mut applied, &mut created);
+    if result.is_err() && !applied && created {
+        let _ = fs::remove_file(root.join("registry.json.tmp"));
+    }
+    result?;
+    outcome.revision = data.revision;
+    Ok(Some(outcome))
 }
 pub(super) type RegistryLock = (File, Vec<crate::platform::CheckedObject>);
 pub(super) fn snapshot(
@@ -497,7 +659,7 @@ pub(super) fn mutate_checked(
             if name.as_str() == "larp" {
                 return Err(Error::Conflict);
             }
-            if data.profiles.iter().any(|p| p.name == name) {
+            if name_taken(&data, &name) {
                 return Err(Error::NameTaken { name });
             }
             (
@@ -523,7 +685,7 @@ pub(super) fn mutate_checked(
                 .iter()
                 .position(|p| p.name == from)
                 .ok_or(Error::NotFound { name: from })?;
-            if data.profiles.iter().any(|p| p.name == to) {
+            if name_taken(&data, &to) {
                 return Err(Error::NameTaken { name: to });
             }
             data.profiles[index].name = to;

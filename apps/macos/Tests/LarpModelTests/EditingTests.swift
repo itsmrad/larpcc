@@ -91,7 +91,7 @@ final class EditingTests: XCTestCase {
             _ = try await client.snapshot()
             _ = try await client.perform(action)
         }
-        let calls = await transport.calls.filter { !["list", "matrix"].contains($0.dropFirst(2).first ?? "") && $0 != ["--help", "--json"] }
+        let calls = await transport.calls.filter { !["list", "matrix", "detect"].contains($0.dropFirst(2).first ?? "") && $0 != ["--help", "--json"] }
         XCTAssertEqual(calls.count, actions.count)
         for call in calls {
             XCTAssertEqual(Array(call.suffix(3)), ["--json", "--expected-revision", "7"])
@@ -123,7 +123,7 @@ final class EditingTests: XCTestCase {
                 XCTAssertEqual(error, expected, "\(code) \(command)")
                 XCTAssertFalse(error.errorDescription!.contains("never shown"))
             }
-            let mutations = await transport.calls.filter { $0.contains("--expected-revision") && !["list", "matrix"].contains($0[2]) }
+            let mutations = await transport.calls.filter { $0.contains("--expected-revision") && !["list", "matrix", "detect"].contains($0[2]) }
             XCTAssertEqual(mutations.count, 1, "never replayed")
         }
         XCTAssertNotEqual(ClientError.blocked(command: "profile.forget").errorDescription, ClientError.conflict.errorDescription)
@@ -213,6 +213,7 @@ private actor ExampleTransport: CLITransport {
     }
     private func ok(_ command: String) throws -> ProcessOutput {
         var e = examples.first { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
+        if command == "provider.detect" { e["revision"] = "7" } // the scan reads the listed revision
         if failed, revisionMoves, e["revision"] is String { e["revision"] = "8" }
         return ProcessOutput(stdout: try ProcessBridgeTests.bytes(e), status: 0)
     }

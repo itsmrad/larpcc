@@ -161,6 +161,16 @@ pub(super) fn routed(
     } else {
         None
     };
+    // Receivers apply the same Stage 24 refusal as local requests.
+    if receiver
+        && host.is_none()
+        && let Some(name) = super::external_target(&action)
+        && let Ok(registry) = crate::registry::Registry::locate()
+        && let Err(error @ crate::registry::Error::ExternalProfile { .. }) =
+            registry.expecting(expected).refuse_external(name)
+    {
+        return json::failure(super::guard_command(&action), error);
+    }
     let result = if let Some(host) = host {
         forward(
             &action,
@@ -372,6 +382,7 @@ fn metadata_words(action: &CcAction, is_json: bool) -> Result<(Vec<String>, bool
                 | ProfileAction::LaunchArgs(_)
                 | ProfileAction::Show { extras: true, .. }
                 | ProfileAction::PlanLabel(_)
+                | ProfileAction::Adopt { .. }
                 | ProfileAction::Delete { .. } => {
                     return Err(UNSUPPORTED.into());
                 }

@@ -27,9 +27,11 @@ struct GeneralPage: View {
             + "window frames, title bars and the menu bar follow macOS."
     }
 
-    private var executablePlaceholder: String {
-        if store.isFixture { return "None — showing sample data that resets on restart." }
-        return store.busy ? "Checking the selected executable…" : "No executable selected."
+    private var larpStatus: String {
+        if store.isFixture { return "Sample data (debug build). Changes reset on restart." }
+        if let problem = store.larpProblem { return problem }
+        if let version = store.larpVersion { return "Built into LarpCC · version \(version)" }
+        return store.selectedPath == nil ? "Checking the built-in larp…" : "Developer build of larp"
     }
 
     var body: some View {
@@ -74,19 +76,15 @@ struct GeneralPage: View {
                     Button("Run setup again") { store.sheet = .onboarding }
                 }
                 LabeledContent {
-                    HStack(spacing: SettingsSpacing.inline) {
-                        if !store.isFixture || store.snapshot == nil {
-                            Button("Use Sample Data") { store.useFixture() }
-                        }
-                        Button("Choose…") { store.chooseExecutable() }
-                    }
+                    developerControls
                 } label: {
-                    Text("larp executable")
-                    Text(store.selectedPath ?? executablePlaceholder)
-                        .foregroundStyle(SettingsTypography.supportingInk)
+                    Text("larp")
+                    Text(larpStatus)
+                        .foregroundStyle(store.larpProblem == nil ? SettingsTypography.supportingInk : SettingsTypography.warningInk)
                         .lineLimit(2)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                        .help(store.selectedPath ?? "")
                 }
                 LabeledContent {
                     Text(dataFolder)
@@ -106,7 +104,7 @@ struct GeneralPage: View {
                 ForEach(Provider.allCases, id: \.self) { provider in
                     LabeledContent {
                         Button("Bind…") { binding = BindTarget(provider: provider, kind: .tool) }
-                            .disabledReason(store.snapshot == nil ? "Load sample data or choose a larp executable to manage provider tools." : nil)
+                            .disabledReason(store.snapshot == nil ? "Local metadata must load before you can manage provider tools." : nil)
                     } label: {
                         Text("\(provider.title) executable")
                         Text("The \(provider.rawValue) program larp runs for \(provider.title) profiles.")
@@ -124,7 +122,7 @@ struct GeneralPage: View {
                             message: "Larp moves profiles to its current folder layout. Sessions should be closed first.",
                             button: "Migrate", action: .migrate)
                     }
-                    .disabledReason(store.snapshot == nil ? "Load sample data or choose a larp executable before migrating profiles." : nil)
+                    .disabledReason(store.snapshot == nil ? "Local metadata must load before you can migrate profiles." : nil)
                 } label: {
                     Text("Folder layout")
                     Text("Moves older profiles to larp's current layout.")
@@ -137,6 +135,22 @@ struct GeneralPage: View {
         .themedFormStyle()
         .bindSheet($binding, store: store)
         .confirming($confirmation, store: store)
+    }
+
+    /// After a failed load: copy fixed diagnostics. Debug builds launched with `--developer-larp`
+    /// can also switch to sample data or another larp.
+    @ViewBuilder private var developerControls: some View {
+        if store.diagnostics != nil, store.snapshot == nil {
+            Button("Copy Diagnostics") { store.copyDiagnostics() }
+        }
+        #if DEBUG
+        if CommandLine.arguments.contains("--developer-larp") {
+            HStack(spacing: SettingsSpacing.inline) {
+                Button("Use Sample Data") { store.useFixture() }
+                Button("Choose…") { store.chooseExecutable() }
+            }
+        }
+        #endif
     }
 
     private var dataFolder: String {

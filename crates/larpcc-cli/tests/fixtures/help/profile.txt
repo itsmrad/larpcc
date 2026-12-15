@@ -8,6 +8,7 @@ Commands:
   plan-label    Set or clear a profile's usage plan label
   surface       Enable or disable a profile surface (does not qualify native launch)
   add           Register a profile and create its empty state directory
+  adopt         Record an existing provider default home as an external profile (never modified)
   list          List profiles
   show          Show one profile
   rename        Rename a profile; its ID and state directory do not change

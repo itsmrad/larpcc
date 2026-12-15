@@ -398,7 +398,7 @@ struct MenuBarPanel: View {
 
     private var emptyMessage: String {
         if store.busy || store.snapshot == nil && store.isFixture { return "Loading profiles…" }
-        if store.snapshot == nil { return "Profiles are unavailable. Open Settings to choose larp or use sample data." }
+        if store.snapshot == nil { return store.larpProblem ?? "Profiles are unavailable. Open Settings and refresh." }
         return "No profiles are switched on. Turn one on in Settings."
     }
 

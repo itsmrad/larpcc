@@ -8,6 +8,8 @@ import LarpModel
 /// (real materials and glass), then falls back to drawing the window into a bitmap.
 /// `--settings-snapshot-method=cache` skips screencapture. The method used goes to stderr.
 /// `--sample-profile-ids` prints the sample profile IDs (one per line) and exits.
+/// `--window-resize-check` resizes the Settings window taller, shorter and diagonally, logs what
+/// the window allowed, and exits 0 only when every size sticks.
 /// Debug builds only; sample data only. It never runs larp or reads the user's data.
 enum SettingsSnapshot {
     private static let prefix = "--settings-snapshot="
@@ -15,10 +17,15 @@ enum SettingsSnapshot {
     static func runIfRequested() {
         if CommandLine.arguments.contains("--sample-profile-ids") {
             Task {
-                let ids = (try? await FixtureLarpClient().snapshot().profiles.map(\.id)) ?? []
+                let snapshot = try? await FixtureLarpClient().snapshot()
+                let ids = (snapshot?.profiles.map(\.id) ?? []) + (snapshot?.externalProfiles.map(\.id) ?? [])
                 print(ids.joined(separator: "\n"))
                 exit(ids.isEmpty ? 1 : 0)
             }
+            return
+        }
+        if CommandLine.arguments.contains("--window-resize-check") {
+            Task { @MainActor in exit(await checkResize() ? 0 : 1) }
             return
         }
         guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix(prefix) }) else { return }
@@ -27,14 +34,72 @@ enum SettingsSnapshot {
         Task { @MainActor in exit(await capture(to: path) ? 0 : 1) }
     }
 
-    @MainActor private static func capture(to path: String) async -> Bool {
-        var window: NSWindow?
+    @MainActor private static func settingsWindow() async -> NSWindow? {
         for _ in 0..<150 {
-            window = NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) }
-            if window != nil { break }
+            if let window = NSApp.windows.first(where: { $0.isVisible && $0.styleMask.contains(.titled) }) {
+                return window
+            }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        guard let window else { log("no Settings window"); return false }
+        log("no Settings window")
+        return nil
+    }
+
+    /// Asks for each size the way a drag does (the window delegate first), then sets it and
+    /// lets SwiftUI lay out again. A size that snaps back means the user can't drag to it.
+    @MainActor private static func checkResize() async -> Bool {
+        guard let window = await settingsWindow() else { return false }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
+        let start = window.frame.size
+        // A window that can go full screen is tiled by tiling window managers, which then pin its height.
+        let fullScreenNone = window.collectionBehavior.contains(.fullScreenNone)
+            && !window.collectionBehavior.contains(.fullScreenPrimary)
+        log("resize: fullScreenNone=\(fullScreenNone) resizable=\(window.styleMask.contains(.resizable)) frame=\(start) min=\(window.minSize) "
+            + "max=\(window.maxSize) contentMin=\(window.contentMinSize) contentMax=\(window.contentMaxSize) "
+            + "screen=\(visible.size)")
+        // Stay between the window's minimum and the screen, which can be small on CI runners.
+        let contentMinimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        let minimum = NSSize(width: max(window.minSize.width, contentMinimum.width),
+                             height: max(window.minSize.height, contentMinimum.height))
+        let low = minimum.height + (visible.height - minimum.height) / 4
+        let high = visible.height - (visible.height - minimum.height) / 4
+        let narrow = max(minimum.width, start.width - 100)
+        let wide = min(visible.width, narrow + 120)
+        let targets = [
+            ("shorter", NSSize(width: narrow, height: low)),
+            ("taller", NSSize(width: narrow, height: high)),
+            ("wider and shorter", NSSize(width: wide, height: low)),
+            ("narrower and taller", NSSize(width: narrow, height: high)),
+        ].filter { target in
+            // A size that can't fit between the minimum and the screen proves nothing.
+            let size = target.1
+            return size.width >= minimum.width && size.width <= visible.width && size.height >= minimum.height
+                && size.height <= visible.height
+        }
+        if high - low < 20 || targets.isEmpty { log("resize: screen too small to test resizing"); return false }
+        // The minimum comes from the content; a long message must never raise it past this.
+        let sensibleMinimum = minimum.height <= 600 && minimum.width <= 760
+        if !sensibleMinimum { log("resize: minimum \(minimum) is too large") }
+        var passed = fullScreenNone && sensibleMinimum && window.styleMask.contains(.resizable)
+        for (name, size) in targets {
+            let allowed = window.delegate?.windowWillResize?(window, to: size) ?? size
+            var frame = window.frame
+            frame.origin.y += frame.height - size.height
+            frame.size = size
+            window.setFrame(frame, display: true)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            window.layoutIfNeeded()
+            let result = window.frame.size
+            let ok = [allowed, result].allSatisfy { abs($0.width - size.width) < 1 && abs($0.height - size.height) < 1 }
+            log("resize: \(name) asked=\(size) delegate=\(allowed) result=\(result) \(ok ? "ok" : "FAIL")")
+            passed = passed && ok
+        }
+        return passed
+    }
+
+    @MainActor private static func capture(to path: String) async -> Bool {
+        guard let window = await settingsWindow() else { return false }
         MenuBarDockPolicy.showDockIcon()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)

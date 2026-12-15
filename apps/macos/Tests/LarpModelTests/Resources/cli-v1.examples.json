@@ -635,6 +635,28 @@
   },
   {
     "schema": 1,
+    "command": "profile.adopt",
+    "ok": true,
+    "revision": "8",
+    "data": {
+      "adopted": [
+        {
+          "id": "3",
+          "name": "claude-default",
+          "provider": "claude",
+          "home": "external"
+        }
+      ],
+      "skipped": [
+        {
+          "provider": "codex",
+          "reason": "not_owned"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
     "command": "profile.rename",
     "ok": true,
     "revision": "7",
@@ -1899,7 +1921,8 @@
           "reason": "inside provider home"
         }
       ],
-      "limited": false
+      "limited": false,
+      "default_homes": []
     }
   },
   {
@@ -1932,7 +1955,38 @@
       ],
       "desktop_apps": [],
       "skipped": [],
-      "limited": false
+      "limited": false,
+      "default_homes": [
+        {
+          "provider": "claude",
+          "path": "/fixture/home/.claude",
+          "source": "default",
+          "present": true,
+          "owner_matches": true,
+          "config_present": true,
+          "account": "unknown",
+          "refusal": null,
+          "adopted": true,
+          "drifted": false,
+          "profile": {
+            "id": "3",
+            "name": "claude-default"
+          }
+        },
+        {
+          "provider": "codex",
+          "path": "/fixture/home/.codex",
+          "source": "default",
+          "present": false,
+          "owner_matches": null,
+          "config_present": null,
+          "account": "unknown",
+          "refusal": null,
+          "adopted": false,
+          "drifted": false,
+          "profile": null
+        }
+      ]
     }
   },
   {
@@ -2011,6 +2065,15 @@
     "error": {
       "code": "qualification_pending",
       "message": "Provider operation is disabled for this combination."
+    }
+  },
+  {
+    "schema": 1,
+    "command": "profile.delete",
+    "ok": false,
+    "error": {
+      "code": "external_profile",
+      "message": "Adopted external profiles are never modified by Larp CC."
     }
   }
 ]

@@ -216,6 +216,8 @@ struct UnavailablePane: View {
     let symbol: String
     let message: String
     var retry: (() -> Void)? = nil
+    /// Copies fixed diagnostics about the failure.
+    var copyDiagnostics: (() -> Void)? = nil
 
     var body: some View {
         ContentUnavailableView {
@@ -224,6 +226,7 @@ struct UnavailablePane: View {
             Text(message)
         } actions: {
             if let retry { Button("Retry", action: retry) }
+            if let copyDiagnostics { Button("Copy Diagnostics", action: copyDiagnostics) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

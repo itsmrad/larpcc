@@ -91,6 +91,7 @@ struct CLIEnvelope: Decodable {
         case profiles([WireProfile]), profile(WireProfile), aliases([WireAlias]), bindings([Detection])
         case mcp(MCPList), skills(SkillsList), matrix(Matrix), status(Status), mutation(Mutation), receipt(Receipt), text(String), version(String)
         case usage(WireUsage)
+        case adopt(Adoption)
         init(from decoder: Decoder) throws { throw ClientError.invalidResponse }
     }
     enum CodingKeys: String, CodingKey { case schema, command, ok, revision, data, error }
@@ -115,6 +116,7 @@ struct CLIEnvelope: Decodable {
         case "status", "doctor": data = .status(try Status(from: d))
         case "app.open": data = .receipt(try Receipt(from: d))
         case "usage": data = .usage(try WireUsage(from: d))
+        case "profile.adopt": data = .adopt(try Adoption(from: d))
         case "help": data = .text(try TextData(from: d).text)
         case "version": data = .version(try VersionData(from: d).version)
         default: data = .mutation(try Mutation(from: d))
@@ -138,6 +140,15 @@ struct CLIEnvelope: Decodable {
         case let .mcp(m):
             try unique(m.servers.map(\.name)); for s in m.servers { try unique(s.switches.map(\.profile_id)); try unique(s.secret_refs.map { $0.kind + "." + $0.name }) }
         case let .skills(s): try unique(s.skills.map(\.name)); for item in s.skills { try unique(item.switches.map(\.profile_id)) }
+        case let .adopt(a):
+            try unique(a.adopted.map(\.id)); try unique(a.adopted.map(\.name))
+            guard a.adopted.allSatisfy({ $0.home == "external" }) else { throw ClientError.invalidResponse }
+        case let .providerDetect(d):
+            try unique(d.default_homes.map(\.provider.rawValue))
+            // A record is adopted or drifted (never both), and only a record carries a profile.
+            guard d.default_homes.allSatisfy({ ($0.profile != nil) == ($0.adopted || $0.drifted) && !($0.adopted && $0.drifted) })
+            else { throw ClientError.invalidResponse }
+            try unique(d.externalProfiles.map(\.id)); try unique(d.externalProfiles.map(\.name))
         case let .status(s): if let p = s.profile { try profiles([p]) }; try unique(s.detected_versions.map { $0.provider + "." + $0.surface })
         case let .mutation(m):
             let profileCommands = ["profile.add", "profile.rename", "profile.forget", "profile.delete", "profile.recover", "profile.surface", "alias.add", "alias.remove", "skills.enable", "skills.disable"]
@@ -172,3 +183,9 @@ struct Diagnostic: Decodable { let code: String; let message: String }
 struct Status: Decodable { let profile: WireProfile?; let detected_versions: [Detection]; let native_auth: String; let native_rows: [String]; let diagnostics: [Diagnostic] }
 struct Mutation: Decodable { let changed: Bool; let profile_id: String?; let name: String?; let warnings: [Diagnostic] }
 struct Receipt: Decodable { let profile_id: String; let provider: String; let surface: String; let outcome: String; let native_auth: String }
+struct Adoption: Decodable {
+    struct Adopted: Decodable { let id: String; let name: String; let provider: Provider; let home: String }
+    struct Skipped: Decodable { let provider: Provider; let reason: String }
+    let adopted: [Adopted]
+    let skipped: [Skipped]
+}

@@ -94,7 +94,7 @@ struct SettingsView: View {
         .onAppear { (AppearanceMode(rawValue: appearance) ?? .system).apply(); showRequestedProfile() }
         .onChange(of: store.requestedProfileID) { _, _ in showRequestedProfile() }
         .onChange(of: appearance) { _, value in (AppearanceMode(rawValue: value) ?? .system).apply() }
-        .onChange(of: store.snapshot?.profiles.map(\.id)) { _, ids in
+        .onChange(of: store.snapshot.map { $0.profiles.map(\.id) + $0.externalProfiles.map(\.id) }) { _, ids in
             // Leave a profile page only once the profile is really gone (e.g. after Delete).
             if case let .profile(id) = selection, let ids, !ids.contains(id) { selection = .page(.general) }
             showRequestedProfile()
@@ -140,12 +140,16 @@ struct SettingsView: View {
 
     private var detailColumn: some View {
         detail
+            // Inside the column's minimum width: when SwiftUI works out the window's minimum size
+            // it proposes a tiny width, and the message would wrap per character into a bar
+            // thousands of points tall that pins the window's height.
+            .safeAreaInset(edge: .bottom, spacing: 0) { messageBar }
             // Minimum on the detail column, not the split view: a split-view
             // minimum makes the detail snap instead of resizing as the sidebar slides in.
-            .frame(minWidth: 460, minHeight: 480)
+            // No maximum: the window resizes freely in both directions above the minimum.
+            .frame(minWidth: 460, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
             .navigationTitle(title)
             .toolbar { toolbar }
-            .safeAreaInset(edge: .bottom, spacing: 0) { messageBar }
     }
 
     /// Shows the profile the menu bar asked for. Without metadata the request waits for it;
@@ -153,7 +157,7 @@ struct SettingsView: View {
     private func showRequestedProfile() {
         guard let id = store.requestedProfileID, let profiles = store.snapshot?.profiles else { return }
         store.requestedProfileID = nil
-        guard profiles.contains(where: { $0.id == id }) else { return }
+        guard profiles.contains(where: { $0.id == id }) || store.snapshot?.externalProfiles.contains(where: { $0.id == id }) == true else { return }
         search = ""
         selection = .profile(id)
     }
@@ -163,6 +167,9 @@ struct SettingsView: View {
         let pages = SettingsPage.allCases.filter { matches($0.title + " " + $0.keywords, query: query) }
         let profiles = store.snapshot?.profiles.filter {
             matches($0.name + " " + $0.provider.title + " " + $0.aliases.joined(separator: " "), query: query)
+        } ?? []
+        let externals = store.snapshot?.externalProfiles.filter {
+            matches($0.name + " " + $0.provider.title + " existing account", query: query)
         } ?? []
 
         return List(selection: $selection) {
@@ -176,7 +183,7 @@ struct SettingsView: View {
             }
             if store.snapshot != nil {
                 Section {
-                    if profiles.isEmpty, !query.isEmpty {
+                    if profiles.isEmpty, externals.isEmpty, !query.isEmpty {
                         Text(pages.isEmpty ? "No results" : "No matching profiles")
                             .font(SettingsTypography.supporting)
                             .foregroundStyle(SettingsTypography.supportingInk)
@@ -184,6 +191,10 @@ struct SettingsView: View {
                     }
                     ForEach(profiles) { profile in
                         ProfileSidebarRow(profile: profile, usage: store.usage[profile.id])
+                            .tag(Selection.profile(profile.id))
+                    }
+                    ForEach(externals) { profile in
+                        ExternalSidebarRow(profile: profile)
                             .tag(Selection.profile(profile.id))
                     }
                 } header: {
@@ -217,8 +228,8 @@ struct SettingsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if !theme.tokens.floatingSidebar { Divider() }
-                Label(store.isFixture ? "Sample data" : "Your larp executable",
-                      systemImage: store.isFixture ? "testtube.2" : "terminal")
+                Label(store.isFixture ? "Sample data" : store.larpProblem == nil ? "Built-in larp" : "larp unavailable",
+                      systemImage: store.isFixture ? "testtube.2" : store.larpProblem == nil ? "terminal" : "exclamationmark.triangle")
                     .font(SettingsTypography.caption)
                     .foregroundStyle(Color(nsColor: .labelColor))
                     .lineLimit(1)
@@ -226,7 +237,8 @@ struct SettingsView: View {
                     .padding(.horizontal, SettingsSpacing.inset)
                     .padding(.vertical, SettingsSpacing.inline)
             }
-            .help(store.isFixture ? "Sample data: changes stay in memory and reset on restart." : "Using your larp executable")
+            .help(store.isFixture ? "Sample data: changes stay in memory and reset on restart."
+                  : store.larpProblem ?? "Using the larp built into LarpCC")
         }
     }
 
@@ -235,7 +247,7 @@ struct SettingsView: View {
     private var title: String {
         switch selection {
         case let .page(page): return page.title
-        case let .profile(id): return store.snapshot?.profiles.first { $0.id == id }?.name ?? "Profile"
+        case let .profile(id): return store.snapshot?.profileName(id) ?? "Profile"
         case nil: return "LarpCC"
         }
     }
@@ -260,6 +272,9 @@ struct SettingsView: View {
                     if let profile = snapshot.profiles.first(where: { $0.id == id }) {
                         ProfilePage(store: store, snapshot: snapshot, profile: profile)
                             .id(profile.id)
+                    } else if let profile = snapshot.externalProfiles.first(where: { $0.id == id }) {
+                        ExternalProfilePage(store: store, profile: profile)
+                            .id(profile.id)
                     } else {
                         UnavailablePane(title: "Profile unavailable", symbol: "person.crop.circle.badge.questionmark",
                                         message: "This profile is no longer in the current snapshot.")
@@ -277,13 +292,16 @@ struct SettingsView: View {
             if store.busy {
                 LoadingPane(title: "Loading local metadata…")
                     .transition(.opacity)
-            } else if store.isFixture || store.selectedPath != nil {
-                UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",
-                                message: "Refresh to try loading it again.", retry: store.startRefresh)
+            } else if let problem = store.larpProblem {
+                UnavailablePane(title: "larp unavailable", symbol: "exclamationmark.triangle", message: problem,
+                                retry: { store.startRefresh(rescan: true) },
+                                copyDiagnostics: store.copyDiagnosticsAction)
                     .transition(.opacity)
             } else {
                 UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",
-                                message: "Choose a trusted larp executable or use sample data in General.")
+                                message: store.loadError ?? "Refresh to try loading it again.",
+                                retry: { store.startRefresh(rescan: true) },
+                                copyDiagnostics: store.copyDiagnosticsAction)
                     .transition(.opacity)
             }
         }
@@ -322,7 +340,7 @@ struct SettingsView: View {
                     .help(selection == .page(.mcp) ? "Add an MCP server" : "Add a skill folder")
                     .disabled(store.snapshot == nil)
                 }
-                Button { store.startRefresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button { store.startRefresh(rescan: true) } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r", modifiers: .command)
                     .help("Reload local metadata")
             }
@@ -337,10 +355,13 @@ struct SettingsView: View {
                 HStack(spacing: SettingsSpacing.inline) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
                         .accessibilityHidden(true)
+                    // At most four lines, so a long message can never set the window's minimum height.
                     Text(message)
                         .font(SettingsTypography.supporting)
+                        .lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(message)
                     SettingsIconButton(title: "Dismiss message", symbol: "xmark", help: "Dismiss message") {
                         store.message = nil
                     }
@@ -360,7 +381,7 @@ struct SettingsView: View {
 
     private func exists(_ target: Selection) -> Bool {
         guard case let .profile(id) = target else { return true }
-        return store.snapshot?.profiles.contains { $0.id == id } ?? false
+        return store.snapshot?.profileName(id) != nil
     }
 
     /// Steps through history, skipping profiles that no longer exist.
@@ -394,6 +415,33 @@ private struct ProfileSidebarRow: View {
             SidebarReadiness(readiness: profile.readiness)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// An adopted default home: the provider's own folder, which LarpCC never changes.
+private struct ExternalSidebarRow: View {
+    let profile: ExternalProfile
+    @Environment(\.theme) private var theme
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProviderGlyph(provider: profile.provider, size: theme.tokens.sidebarIconSize - 4)
+                .accessibilityHidden(true)
+            Text(profile.name).lineLimit(1)
+            Spacer(minLength: SettingsSpacing.tight)
+            if profile.drifted {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(SettingsTypography.caption.weight(.semibold))
+                    .foregroundStyle(prominence == .increased ? Color.white : SettingsTypography.warningInk)
+            }
+            Text("Existing")
+                .font(SettingsTypography.caption)
+                .foregroundStyle(prominence == .increased ? Color.white : SettingsTypography.supportingInk)
+        }
+        .help(profile.drifted ? ExternalProfile.driftedText : "Existing account: \(profile.provider.title)'s default home")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(profile.name), \(profile.provider.title), existing account\(profile.drifted ? ", folder changed" : "")")
     }
 }
 

@@ -196,6 +196,44 @@ See [examples](cli-v1.examples.json) for SwiftUI decoding fixtures including
 profile/provider/surfaces/desktop, alias, MCP, skills, matrices, status/doctor,
 mutation, parser failure and closed desktop dispatch.
 
+## Adopted external profiles (stage 24, additive)
+
+`provider detect` data gains `default_homes`: one row per requested provider,
+Claude before Codex. Each row has these fields:
+
+- `provider`, `path` and `source` (`default` or `env`);
+- `present`;
+- nullable `owner_matches`, and nullable `config_present` (Claude only);
+- `account:"unknown"`;
+- nullable `refusal` (`relative_env`, `data_root_overlap`, `home_dir`,
+  `shared_home` or `not_owned`);
+- `adopted`, which is true only when the stored identity matches, and `drifted`;
+- nullable `profile:{id,name}`.
+
+Detection is stat-only. See [Stage 24](../stages/24-adopt-existing.md).
+
+`profile adopt claude|codex [--name NAME]` and `profile adopt --all-detected`
+return `profile.adopt` with `data:{adopted:[{id,name,provider,home:"external"}],
+skipped:[{provider,reason}]}`. A reason is `not_present`, `already_adopted`,
+`name_taken` or one of the refusal names. An explicit provider returns an error
+instead:
+
+- `not_found` when the home is missing;
+- `conflict` when the provider is already adopted or the name is taken;
+- `not_owned` when another user owns the home;
+- `unsafe_home` for any other refusal.
+
+Windows returns `unsupported` (exit 2). Remote routing returns `unsupported`.
+When the data root is a provider home or lies inside one, every adopt
+(including `--all-detected`) returns `unsafe_home`. In that case, and when a
+home is `$HOME`, `provider detect` itself returns `forbidden_source` (Stage 19
+exclusions).
+
+External profiles are not listed by `profile.list`. Clients read them from
+`default_homes[].profile`. Name-keyed commands other than `profile rename` and
+`profile forget --yes` refuse an external profile with error code
+`external_profile` (exit 1), on local requests and remote receivers alike.
+
 ## Usage limits (stage 11, additive)
 
 Additive amendment, schema stays 1. Read envelopes `usage` and `settings.usage`;

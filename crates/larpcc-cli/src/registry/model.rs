@@ -116,6 +116,34 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<Vec<String>>,
 }
+/// An adopted provider default home (registry v5). Larp CC records only the
+/// identity; the home itself is never created, read, moved or deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalProfile {
+    pub id: ProfileId,
+    pub name: ProfileName,
+    pub provider: Provider,
+    /// The home as seen at adoption. Detection reports `drifted` and a future
+    /// launch refuses when the current default home has another identity.
+    pub home: ExternalHome,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalHome {
+    pub path: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+}
+/// One provider's home to adopt, already checked by the caller.
+#[derive(Clone, Debug)]
+pub struct AdoptRequest {
+    pub provider: Provider,
+    pub name: ProfileName,
+    pub path: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Surfaces {

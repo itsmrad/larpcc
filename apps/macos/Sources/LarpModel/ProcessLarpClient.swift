@@ -5,15 +5,65 @@ public actor ProcessLarpClient: LarpClient {
     private var displayed: Snapshot?
     private var generation = 0
     private var verified = false
+    /// The last `provider detect` result and its registry revision. The scan is slow, so it runs
+    /// again only when the revision changes; a failed scan keeps the last existing accounts.
+    private var detection: (revision: String, result: ProviderDetection)?
+    private var rescan = false
+    private var failure: LarpFailure?
+    private var lastStatus: Int32?
+    private var lastCode: String?
+    public func lastFailure() async -> LarpFailure? { failure }
+
+    /// Runs `body` for one larp call and records how it failed, in fixed terms.
+    private func recording<T>(_ command: String, _ body: () async throws -> T) async throws -> T {
+        lastStatus = nil; lastCode = nil
+        do { return try await body() } catch {
+            failure = LarpFailure(command: command, status: lastStatus, code: lastCode, error: LarpFailure.errorClass(error))
+            throw error
+        }
+    }
+    public func rescanOnNextSnapshot() async { rescan = true }
     // Packaging smoke check, without CLI execution or provider access.
     public static func validateBundledContract() throws {
         let bytes = Data(#"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.0"}}"#.utf8) + Data([10])
         _ = try CLIContract.decode(bytes, exit: 0)
     }
     public init(selected: SelectedLarp) { transport = ProcessTransport(selected: selected) }
+
+    /// The top-level help must be larp's, with its `cc` command. The first line is a description,
+    /// so the usage line is matched wherever it is.
+    static func identifiesLarp(help text: String) -> Bool {
+        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.contains { $0.hasPrefix("Usage: larp") }
+            && (text.hasPrefix("Usage: larp cc") || lines.contains { $0 == "cc" || $0.hasPrefix("cc ") })
+    }
+
+    /// The handshake for the larp built into the app: it must speak this contract and report
+    /// exactly the version the bundle recorded when it was built.
+    public func verifyVersion(_ expected: String) async throws {
+        try await recording("--version") {
+            let output: ProcessOutput
+            do {
+                output = try await transport.run(["--version", "--json"], mutation: false)
+            } catch let error as ClientError where [.invalidExecutable, .invalidResponse, .outputLimit].contains(error) {
+                // The file changed or misbehaves. A timeout, a stop or a cancellation stays as it is.
+                throw ClientError.embeddedLarpInvalid
+            }
+            lastStatus = output.status
+            guard let envelope = try? CLIContract.decode(output.stdout, exit: output.status), envelope.ok,
+                  envelope.command == "version", case let .version(version) = envelope.data,
+                  version == expected else { throw ClientError.embeddedLarpInvalid }
+        }
+    }
     init(transport: any CLITransport) { self.transport = transport }
 
     private func request(_ path: [String], revision: String? = nil, mutation: Bool = false) async throws -> CLIEnvelope {
+        try await recording((["cc"] + path.prefix(2)).joined(separator: " ")) {
+            try await send(path, revision: revision, mutation: mutation)
+        }
+    }
+
+    private func send(_ path: [String], revision: String?, mutation: Bool) async throws -> CLIEnvelope {
         var argv = ["cc"] + path + ["--json"]
         if let revision { argv += ["--expected-revision", revision] }
         let result: ProcessOutput
@@ -24,7 +74,9 @@ public actor ProcessLarpClient: LarpClient {
             // The CLI may have committed part of the change before it stopped.
             throw ClientError.outcomeUnknown
         }
+        lastStatus = result.status
         let e = try CLIContract.decode(result.stdout, exit: result.status)
+        lastCode = e.error?.code
         let expected = path.prefix(2).joined(separator: ".")
         if !e.ok, e.command == "parse" {
             // Unknown command, or arguments this build rejects? Its own help tells them apart.
@@ -78,10 +130,13 @@ public actor ProcessLarpClient: LarpClient {
         let token = generation
         displayed = nil
         if !verified {
-            let helpOutput = try await transport.run(["--help", "--json"], mutation: false)
-            let help = try CLIContract.decode(helpOutput.stdout, exit: helpOutput.status)
-            guard help.command == "help", help.ok, case let .text(text) = help.data,
-                  text.hasPrefix("Usage: larp cc") else { throw ClientError.invalidExecutable }
+            try await recording("--help") {
+                let output = try await transport.run(["--help", "--json"], mutation: false)
+                lastStatus = output.status
+                let help = try CLIContract.decode(output.stdout, exit: output.status)
+                guard help.command == "help", help.ok, case let .text(text) = help.data,
+                      Self.identifiesLarp(help: text) else { throw ClientError.invalidResponse }
+            }
             verified = true
         }
         let p = try await request(["profile", "list"])
@@ -93,6 +148,24 @@ public actor ProcessLarpClient: LarpClient {
         let s = try await request(["skills", "matrix"], revision: revision)
         let list = try await request(["mcp", "list"], revision: revision)
         let skills = try await request(["skills", "list"], revision: revision)
+        // Adopted default homes are listed only by `provider detect`.
+        var externals = detection?.result.externalProfiles ?? []
+        if detection?.revision != revision || rescan {
+            rescan = false
+            do {
+                let result = try await detect(revision: revision)
+                detection = (revision, result)
+                externals = result.externalProfiles
+            } catch ClientError.timedOut, ClientError.commandUnavailable, ClientError.refused(code: "io") {
+                // A slow or failed scan keeps the last list, so existing accounts don't vanish.
+                // Anything else, such as an invalid response or a conflict, fails the snapshot.
+            }
+        }
+        if !Set(externals.map(\.id)).isDisjoint(with: profiles.map(\.id))
+            || !Set(externals.map(\.name)).isDisjoint(with: profiles.map(\.name)) {
+            if detection?.revision == revision { throw ClientError.invalidResponse }
+            externals = [] // A stale list that no longer fits.
+        }
         guard case let .matrix(mcp) = m.data, case let .matrix(skill) = s.data,
               case let .mcp(metadata) = list.data, case let .skills(skillMetadata) = skills.data else { throw ClientError.invalidResponse }
         let columns = profiles.map { Column(id: $0.id, name: $0.name, provider: $0.provider) }
@@ -113,7 +186,8 @@ public actor ProcessLarpClient: LarpClient {
                                                    detectedVersion: $0.desktop_binding.detected_version, recordedVersion: $0.desktop_binding.recorded_version),
                     recoverable: $0.state == "deleting")
         }, servers: catalog(mcp), skills: catalog(skill), syncNewServers: metadata.sync_all,
-           dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) })
+           dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) },
+           externalProfiles: externals)
         for entry in bindings {
             guard let provider = Provider(rawValue: entry.provider) else { throw ClientError.invalidResponse }
             if entry.surface == "cli", entry.binding.state == "ok" {
@@ -133,11 +207,53 @@ public actor ProcessLarpClient: LarpClient {
     }
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard let revision, displayed?.revision == revision else { throw ClientError.staleSelection }
+        if let detection, detection.revision == revision { return detection.result }
         let token = generation
+        let result = try await detect(revision: revision)
+        guard generation == token else { throw ClientError.conflict }
+        detection = (revision, result)
+        return result
+    }
+
+    private func detect(revision: String) async throws -> ProviderDetection {
         let result = try await request(["provider", "detect"], revision: revision)
-        guard generation == token, result.revision == revision else { throw ClientError.conflict }
+        guard result.revision == revision else { throw ClientError.conflict }
         guard case let .providerDetect(detection) = result.data else { throw ClientError.invalidResponse }
         return detection
+    }
+
+    /// Adopts each provider's default home in turn (`profile adopt <provider>`, never
+    /// `--all-detected`), chaining the revision each change returns.
+    private func adopt(_ providers: [Provider], revision: String) async throws -> String {
+        var revision = revision, adopted: [String] = [], nameTaken: [Provider] = [], missing: [Provider] = []
+        var notOwned: [Provider] = [], unsafe: [Provider] = [], alreadyAdded: [Provider] = []
+        for provider in providers {
+            do {
+                let result = try await request(["profile", "adopt", provider.rawValue], revision: revision, mutation: true)
+                // Strict mode adopts exactly the one provider asked for.
+                guard case let .adopt(a) = result.data, let next = result.revision, a.adopted.count == 1,
+                      a.adopted[0].provider == provider else { throw ClientError.invalidResponse }
+                adopted += a.adopted.map(\.name)
+                revision = next
+            } catch ClientError.blocked(command: "profile.adopt") {
+                // A conflict with the revision unchanged: already added, or its name is taken.
+                let row = detection?.result.default_homes.first { $0.provider == provider }
+                if row?.profile != nil { alreadyAdded.append(provider) } else { nameTaken.append(provider) }
+            } catch ClientError.refused(code: "not_found") {
+                missing.append(provider)
+            } catch ClientError.refused(code: "not_owned") {
+                notOwned.append(provider)
+            } catch ClientError.refused(code: "unsafe_home") {
+                unsafe.append(provider)
+            } catch {
+                guard !adopted.isEmpty else { throw error }
+                return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned,
+                                            unsafe: unsafe, alreadyAdded: alreadyAdded)
+                    + " Refresh before trying again."
+            }
+        }
+        return AdoptionText.message(adopted: adopted, nameTaken: nameTaken, missing: missing, notOwned: notOwned,
+                                    unsafe: unsafe, alreadyAdded: alreadyAdded)
     }
 
     public func usage(source: UsageSource) async throws -> [String: UsageReport] {
@@ -162,6 +278,16 @@ public actor ProcessLarpClient: LarpClient {
             guard let p = snapshot.profiles.first(where: { $0.id == id }) else { throw ClientError.staleSelection }
             return p.name
         }
+        // Existing accounts only take rename and forget; everything else stays with managed profiles.
+        if let external = snapshot.externalProfiles.first(where: { $0.id == action.profileID }) {
+            switch action {
+            case let .renameProfile(_, new):
+                guard LarpNames.isValidProfile(new) else { throw ClientError.invalidName }
+                return ["profile", "rename", external.name, new]
+            case .forget: return ["profile", "forget", external.name, "--yes"]
+            default: throw ClientError.refused(code: "external_profile")
+            }
+        }
         func server(_ item: String) throws -> String {
             guard snapshot.servers.contains(where: { $0.id == item }) else { throw ClientError.staleSelection }
             return item
@@ -182,6 +308,9 @@ public actor ProcessLarpClient: LarpClient {
         case let .forget(id): return ["profile", "forget", try name(id), "--yes"]
         case let .recover(id): return ["profile", "recover", try name(id), "--yes"]
         case .migrate: return ["profile", "migrate"]
+        case let .adopt(providers):
+            guard let provider = providers.first, providers.count == 1 else { throw ClientError.invalidInput }
+            return ["profile", "adopt", provider.rawValue]
         case let .open(id, surface):
             guard surface == .desktop else { throw ClientError.commandUnavailable }
             return ["app", "open", try name(id)]
@@ -226,6 +355,12 @@ public actor ProcessLarpClient: LarpClient {
     }
     public func perform(_ action: LarpAction) async throws -> String {
         guard let state = displayed, let revision = state.revision else { throw ClientError.staleSelection }
+        if case let .adopt(providers) = action {
+            guard !providers.isEmpty, Set(providers).count == providers.count else { throw ClientError.invalidInput }
+            generation += 1
+            displayed = nil
+            return try await adopt(providers, revision: revision)
+        }
         let args = try Self.arguments(action, snapshot: state)
         generation += 1
         let token = generation

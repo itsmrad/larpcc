@@ -3,7 +3,7 @@ import LarpModel
 
 @main
 struct LarpCCApp: App {
-    @StateObject private var store = AppStore(client: FixtureLarpClient())
+    @StateObject private var store = AppStore.launch()
     @AppStorage(MenuBarPreferences.shownKey) private var menuBarShown = true
     @NSApplicationDelegateAdaptor(MenuBarAppDelegate.self) private var menuBarDelegate
     init() {
@@ -11,6 +11,7 @@ struct LarpCCApp: App {
             do { try ProcessLarpClient.validateBundledContract(); exit(0) }
             catch { exit(1) }
         }
+        if CommandLine.arguments.contains("--check-larp") { exit(LarpSelfCheck.run()) }
         #if DEBUG
         MenuBarSnapshot.runIfRequested()
         SettingsSnapshot.runIfRequested()
@@ -37,8 +38,11 @@ struct LarpCCApp: App {
                 .themed()
                 .onAppear { fitWindowOnScreen() }
                 .background { UsageWindowVisibility(store: store, usageView: .settings) }
+                .background { SettingsWindowBehavior() }
         }
         .defaultSize(width: 900, height: 680)
+        // Only a minimum comes from the content, so height and diagonal drags work as well as width.
+        .windowResizability(.contentMinSize)
         .defaultPosition(.center)
         .windowToolbarStyle(.unified)
         .commands {
@@ -61,8 +65,29 @@ struct LarpCCApp: App {
     }
 }
 
-/// Keeps the window fully on the screen it opens on, in case a restored or
-/// default frame lands partly off-screen (e.g. after a display change).
+/// Makes the Settings window a settings window rather than a document window: it never goes
+/// full screen (the green button zooms instead), as with the system's own Settings windows,
+/// and it stays freely resizable above its minimum. Tiling window managers treat a window that
+/// can't go full screen as a floating panel, so they don't tile it and snap its height back.
+/// The behavior is set when the content joins the window, before the window first shows.
+private struct SettingsWindowBehavior: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.collectionBehavior.remove([.fullScreenPrimary, .fullScreenAuxiliary])
+            window.collectionBehavior.insert(.fullScreenNone)
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe(frame: .zero) }
+    func updateNSView(_ view: Probe, context: Context) {}
+}
+
+/// Keeps the window fully on the screen it opens on, in case a restored or default frame lands
+/// partly off-screen or is taller than the screen (e.g. a frame saved before a display change).
+/// It runs only when the Settings content appears (opening the window), never during or after
+/// a resize.
 @MainActor private func fitWindowOnScreen() {
     DispatchQueue.main.async {
         for window in NSApp.windows where window.isVisible && window.styleMask.contains(.titled) {
@@ -109,31 +134,48 @@ enum AppSheet: String, Identifiable {
 @MainActor
 final class AppStore: ObservableObject {
     @Published var sheet: AppSheet?
-    private var offeredSetup = false
+    private static let setupOfferedKey = "setupOffered"
 
+    /// Offers setup once, the first time the built-in larp has loaded local metadata.
     func offerSetup() {
         #if DEBUG
         guard !CommandLine.arguments.contains(where: { $0.hasPrefix("--settings-snapshot=") }) else { return }
         #endif
-        guard !offeredSetup, selectedPath == nil, sheet == nil else { return }
-        offeredSetup = true
+        guard !isFixture, snapshot != nil, sheet == nil,
+              !UserDefaults.standard.bool(forKey: Self.setupOfferedKey) else { return }
+        UserDefaults.standard.set(true, forKey: Self.setupOfferedKey)
         sheet = .onboarding
     }
 
     func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard let snapshot, snapshot.revision == revision else { throw ClientError.staleSelection }
         let token = generation
-        let detection = try await client.detectProviders(revision: revision)
-        guard generation == token else { throw ClientError.conflict }
-        return detection
+        do {
+            let detection = try await client.detectProviders(revision: revision)
+            guard generation == token else { throw ClientError.conflict }
+            return detection
+        } catch {
+            let failure = await client.lastFailure()
+                ?? LarpFailure(command: "cc provider detect", status: nil, code: nil, error: LarpFailure.errorClass(error))
+            diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+            throw error
+        }
     }
     @Published var snapshot: Snapshot?
     @Published var busy = false
     @Published var message: String?
     /// A profile the menu bar asked Settings to show.
     @Published var requestedProfileID: String?
-    @Published private(set) var isFixture = true
+    @Published private(set) var isFixture = false
     @Published private(set) var selectedPath: String?
+    /// Why the larp built into LarpCC can't be used; the only fix is reinstalling the app.
+    @Published private(set) var larpProblem: String?
+    /// The version of the larp built into LarpCC, once it passed its checks.
+    @Published private(set) var larpVersion: String?
+    /// Why local metadata didn't load, in fixed text per error class; nil after a good read.
+    @Published private(set) var loadError: String?
+    /// Fixed text for "Copy Diagnostics" after a failure.
+    @Published private(set) var diagnostics: String?
     /// Usage limits keyed by profile ID, from the last usage read.
     @Published private(set) var usage: [String: UsageReport] = [:]
     @Published private(set) var usageError: String?
@@ -143,23 +185,99 @@ final class AppStore: ObservableObject {
     private var liveRefresh: Task<Void, Never>?
     enum UsageView { case settings, menuBar }
     private var visibleUsageViews: Set<UsageView> = []
-    var modeTitle: String { isFixture ? "Sample mode" : "Local Larp CLI" }
     private var client: any LarpClient
     private var operation: Task<Void, Never>?
     private var generation = 0
-    init(client: any LarpClient) { self.client = client }
+    /// Loads the built-in larp: its client, path and version. Tests replace it.
+    typealias EmbeddedLoader = @Sendable () async throws -> (client: any LarpClient, path: String, version: String)
+    private let loadEmbedded: EmbeddedLoader
+    /// True while the store should use the built-in larp; Refresh retries it until it is selected.
+    private var usesEmbeddedLarp = false
+    init(client: any LarpClient, loadEmbedded: @escaping EmbeddedLoader = { try await AppStore.loadBundledLarp() }) {
+        self.client = client
+        self.loadEmbedded = loadEmbedded
+        #if DEBUG
+        isFixture = client is FixtureLarpClient
+        #endif
+    }
 
+    /// Release builds always start with the larp built into the app. Debug builds start with
+    /// sample data unless launched with `--embedded-larp`.
+    static func launch() -> AppStore {
+        #if DEBUG
+        if !CommandLine.arguments.contains("--embedded-larp") {
+            let store = AppStore(client: FixtureLarpClient())
+            // `--settings-notice=<text>` shows a message bar, e.g. to check a long one in the resize check.
+            if let notice = CommandLine.arguments.first(where: { $0.hasPrefix("--settings-notice=") }) {
+                store.message = String(notice.dropFirst("--settings-notice=".count))
+            }
+            return store
+        }
+        #endif
+        let store = AppStore(client: UnavailableLarpClient())
+        store.useEmbeddedLarp()
+        return store
+    }
+
+    /// `Contents/Helpers/larp` in this app, after its file checks and version handshake.
+    nonisolated static func loadBundledLarp() async throws -> (client: any LarpClient, path: String, version: String) {
+        guard let expected = Bundle.main.object(forInfoDictionaryKey: "LarpCCLarpVersion") as? String else {
+            throw ClientError.embeddedLarpInvalid
+        }
+        let selected = try SelectedLarp.embedded(in: Bundle.main.bundleURL)
+        let client = ProcessLarpClient(selected: selected)
+        try await client.verifyVersion(expected)
+        return (client, selected.path, expected)
+    }
+
+    /// Selects the built-in larp without asking. Only failed file checks or a version mismatch
+    /// say to reinstall; a timeout or a cancelled check can be retried with Refresh.
+    func useEmbeddedLarp() {
+        guard !busy else { return }
+        usesEmbeddedLarp = true
+        larpProblem = nil
+        let token = generation
+        busy = true
+        let load = loadEmbedded
+        operation = Task {
+            do {
+                let loaded = try await Task.detached { try await load() }.value
+                guard generation == token, !Task.isCancelled else { return }
+                client = loaded.client
+                isFixture = false
+                // Selected from here on: a failed first read is retried by an ordinary Refresh.
+                selectedPath = loaded.path
+                larpVersion = loaded.version
+                busy = false
+                await refresh(admitting: loaded.path)
+            } catch {
+                guard generation == token else { return }
+                busy = false
+                larpProblem = (error as? ClientError)?.errorDescription
+                    ?? "LarpCC couldn't start its built-in larp. Try again."
+                diagnostics = Self.diagnosticsText(LarpFailure(command: "built-in larp check", status: nil, code: nil,
+                                                           error: LarpFailure.errorClass(error)),
+                                               larpVersion: nil)
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Developer override (debug builds, `--developer-larp`): use another trusted larp build.
     func chooseExecutable() {
         let panel = NSOpenPanel()
-        panel.title = "Choose your local larp executable"
+        panel.title = "Choose a larp executable"
         panel.message = "Only choose a trusted Larp build. This executable can change managed profile folders."
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         cancel()
         isFixture = false
+        usesEmbeddedLarp = false
         snapshot = nil
         selectedPath = nil
+        larpVersion = nil
+        larpProblem = nil
         let token = generation
         busy = true
         operation = Task {
@@ -174,6 +292,7 @@ final class AppStore: ObservableObject {
             }
         }
     }
+    #endif
     /// Reads usage for every profile from the current source.
     func refreshUsage() {
         refreshUsage(scheduledInterval: nil)
@@ -192,12 +311,12 @@ final class AppStore: ObservableObject {
             }
             if let scheduledInterval, !canRefreshLive(every: scheduledInterval) { return }
             do {
-                let value = if let fixture = client as? FixtureLarpClient {
-                    // Exercise the LIVE report layout using synthetic data only.
-                    try await fixture.usage(source: .live)
-                } else {
-                    try await client.usage(source: source)
-                }
+                #if DEBUG
+                // Exercise the LIVE report layout using synthetic data only.
+                let value = try await client.usage(source: isFixture ? .live : source)
+                #else
+                let value = try await client.usage(source: source)
+                #endif
                 guard !Task.isCancelled else { return }
                 usage = value; usageError = nil
             } catch {
@@ -244,13 +363,15 @@ final class AppStore: ObservableObject {
             && UsagePreferences.source == .live && minutes > 0 && UsagePreferences.intervalMinutes == minutes
     }
 
+    #if DEBUG
     func useFixture() {
         cancel()
-        isFixture = true; selectedPath = nil; snapshot = nil
+        isFixture = true; usesEmbeddedLarp = false; selectedPath = nil; snapshot = nil; larpVersion = nil; larpProblem = nil
         client = FixtureLarpClient()
         scheduleLiveRefresh()
         operation = Task { await refresh() }
     }
+    #endif
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
@@ -265,7 +386,16 @@ final class AppStore: ObservableObject {
         message = mutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Refresh before choosing another action."
         mutating = false
     }
-    func startRefresh() { operation = Task { await refresh() } }
+    /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
+    /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
+    func startRefresh(rescan: Bool = false) {
+        if usesEmbeddedLarp, selectedPath == nil { useEmbeddedLarp(); return }
+        let client = client
+        operation = Task {
+            if rescan { await client.rescanOnNextSnapshot() }
+            await refresh()
+        }
+    }
     func refresh(admitting path: String? = nil) async {
         guard !busy, isFixture || selectedPath != nil || path != nil else { return }
         busy = true
@@ -276,18 +406,50 @@ final class AppStore: ObservableObject {
             let value = try await client.snapshot()
             guard generation == token, !Task.isCancelled else { return }
             snapshot = value
-            if let path {
-                selectedPath = path
-                scheduleLiveRefresh()
-            }
+            loadError = nil; diagnostics = nil
+            offerSetup()
+            if let path { selectedPath = path }
+            // Start the opt-in interval after the first successful read, even after a failed one.
+            if path != nil || liveRefresh == nil { scheduleLiveRefresh() }
             // Local usage is data already on this Mac, so it follows every refresh.
             // Live usage is only read on request or on the user's chosen interval.
             if UsagePreferences.source == .local { refreshUsage() }
         } catch {
             guard generation == token else { return }
             snapshot = nil
-            message = (error as? ClientError)?.errorDescription ?? "Could not refresh local metadata."
+            let text = (error as? ClientError)?.errorDescription ?? "Could not refresh local metadata."
+            message = text
+            loadError = text
+            let failure = await client.lastFailure()
+                ?? LarpFailure(command: "snapshot", status: nil, code: nil, error: LarpFailure.errorClass(error))
+            diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
         }
+    }
+
+    /// Fixed diagnostics for "Copy Diagnostics": versions and how the last larp call failed.
+    /// No raw output, OS error text or paths.
+    nonisolated static func diagnosticsText(_ failure: LarpFailure, larpVersion: String?) -> String {
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return [
+            "LarpCC \(app)", "larp \(larpVersion ?? "unknown")",
+            "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+            "command: \(failure.command)", "exit status: \(failure.status.map(String.init) ?? "none")",
+            "error code: \(failure.code ?? "none")", "error: \(failure.error)",
+        ].joined(separator: "\n")
+    }
+
+    /// The "Copy Diagnostics" action, or nil when there is nothing to copy.
+    var copyDiagnosticsAction: (() -> Void)? {
+        guard diagnostics != nil else { return nil }
+        let action: () -> Void = { [weak self] in self?.copyDiagnostics() }
+        return action
+    }
+
+    func copyDiagnostics() {
+        guard let diagnostics else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(diagnostics, forType: .string)
     }
     /// Runs one user intent. `completion` gets nil on success or the safe error text;
     /// when given, the caller shows the error inline instead of the message bar.
@@ -326,5 +488,56 @@ final class AppStore: ObservableObject {
             }
             completion?(nil)
         }
+    }
+}
+
+/// Stands in until the built-in larp passes its checks; every request is unavailable.
+private struct UnavailableLarpClient: LarpClient {
+    func detectProviders(revision: String?) async throws -> ProviderDetection { throw ClientError.commandUnavailable }
+    func snapshot() async throws -> Snapshot { throw ClientError.commandUnavailable }
+    func perform(_ action: LarpAction) async throws -> String { throw ClientError.commandUnavailable }
+    func usage(source: UsageSource) async throws -> [String: UsageReport] { throw ClientError.commandUnavailable }
+    func rescanOnNextSnapshot() async {}
+    func lastFailure() async -> LarpFailure? { nil }
+}
+
+/// `LarpCC --check-larp`: runs the built-in larp the way the app does (checks, version, local
+/// metadata, discovery), prints fixed diagnostics and exits 0 when everything loads. Read only.
+enum LarpSelfCheck {
+    static func run() -> Int32 {
+        let done = DispatchSemaphore(value: 0)
+        let result = Box()
+        Task.detached {
+            result.set(await check())
+            done.signal()
+        }
+        done.wait()
+        let (status, text) = result.value
+        print(text)
+        return status
+    }
+
+    private static func check() async -> (Int32, String) {
+        var version: String?
+        var client: (any LarpClient)?
+        do {
+            let loaded = try await AppStore.loadBundledLarp()
+            version = loaded.version; client = loaded.client
+            let snapshot = try await loaded.client.snapshot()
+            let detection = try await loaded.client.detectProviders(revision: snapshot.revision)
+            return (0, "ok: larp \(loaded.version), \(snapshot.profiles.count) profiles, "
+                + "\(detection.externalProfiles.count) existing accounts, \(detection.default_homes.count) default homes")
+        } catch {
+            let failure = await client?.lastFailure()
+                ?? LarpFailure(command: "built-in larp check", status: nil, code: nil, error: LarpFailure.errorClass(error))
+            return (1, "failed:\n" + AppStore.diagnosticsText(failure, larpVersion: version))
+        }
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: (Int32, String) = (1, "failed: no result")
+        var value: (Int32, String) { lock.lock(); defer { lock.unlock() }; return stored }
+        func set(_ value: (Int32, String)) { lock.lock(); stored = value; lock.unlock() }
     }
 }

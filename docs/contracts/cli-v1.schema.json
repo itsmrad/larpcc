@@ -625,7 +625,10 @@
             "catalog_unavailable",
             "live_disabled",
             "statusline_exists",
-            "statusline_unverifiable"
+            "statusline_unverifiable",
+            "external_profile",
+            "not_owned",
+            "unsafe_home"
           ]
         },
         "message": {
@@ -1721,13 +1724,192 @@
         },
         "limited": {
           "type": "boolean"
+        },
+        "default_homes": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/default_home"
+          }
         }
       },
       "required": [
         "executables",
         "desktop_apps",
         "skipped",
-        "limited"
+        "limited",
+        "default_homes"
+      ],
+      "additionalProperties": false
+    },
+    "default_home": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "default",
+            "env"
+          ]
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "owner_matches": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "config_present": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "account": {
+          "const": "unknown"
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "enum": [
+                "relative_env",
+                "data_root_overlap",
+                "home_dir",
+                "shared_home",
+                "not_owned"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "adopted": {
+          "type": "boolean"
+        },
+        "drifted": {
+          "type": "boolean"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "path",
+        "source",
+        "present",
+        "owner_matches",
+        "config_present",
+        "account",
+        "refusal",
+        "adopted",
+        "drifted",
+        "profile"
+      ],
+      "additionalProperties": false
+    },
+    "adoption": {
+      "type": "object",
+      "properties": {
+        "adopted": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/$defs/provider"
+              },
+              "home": {
+                "const": "external"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "provider",
+              "home"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "$ref": "#/$defs/provider"
+              },
+              "reason": {
+                "enum": [
+                  "not_present",
+                  "already_adopted",
+                  "name_taken",
+                  "relative_env",
+                  "data_root_overlap",
+                  "home_dir",
+                  "shared_home",
+                  "not_owned"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "adopted",
+        "skipped"
       ],
       "additionalProperties": false
     }
@@ -2395,6 +2577,42 @@
         },
         "data": {
           "$ref": "#/$defs/mutation"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "profile.adopt"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/adoption"
         }
       },
       "required": [
@@ -3954,6 +4172,7 @@
             "help",
             "version",
             "profile.add",
+            "profile.adopt",
             "profile.rename",
             "profile.forget",
             "profile.delete",
