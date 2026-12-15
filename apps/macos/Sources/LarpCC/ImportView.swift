@@ -98,7 +98,7 @@ struct ImportView: View {
                 Spacer()
                 Button(selectionCount == 0 ? "Import" : "Import \(selectionCount)") { importSelected() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(selectionCount == 0 || store.busy || phase == .importing)
+                    .disabled(selectionCount == 0 || store.busy || store.snapshot == nil || phase == .importing)
                     .accessibilityHint("Imports the ticked items into LarpCC")
             }
         }
@@ -223,8 +223,6 @@ struct ImportView: View {
     }
 
     /// Imports in batches of at most 256 IDs (larp's limit), one kind after the other.
-    private static let batchSize = 256
-
     private func importSelected() {
         error = nil
         results = []
@@ -233,16 +231,17 @@ struct ImportView: View {
         guard store.snapshot?.revision == scanRevision else {
             Task {
                 await scan(keeping: selected)
-                error = "Your setup changed, so LarpCC read the list again. Check it, then choose Import."
+                // Only when the rescan worked; otherwise its own error stays.
+                if phase == .ready {
+                    error = "Your setup changed, so LarpCC read the list again. Check it, then choose Import."
+                }
             }
             return
         }
         var batches: [(CatalogKind, [String])] = []
         for kind in kinds {
             let ids = (scans[kind]?.items ?? []).map(\.id).filter { selected[kind]?.contains($0) == true }
-            stride(from: 0, to: ids.count, by: Self.batchSize).forEach {
-                batches.append((kind, Array(ids[$0..<min($0 + Self.batchSize, ids.count)])))
-            }
+            batches += ImportIDs.batches(ids).map { (kind, $0) }
         }
         phase = .importing
         importNext(batches)

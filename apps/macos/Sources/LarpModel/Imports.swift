@@ -212,6 +212,14 @@ struct ImportResult: Decodable {
 }
 
 public enum ImportIDs {
+    /// larp takes at most 256 IDs per import.
+    public static let batchSize = 256
+
+    /// IDs in order, split into imports of at most `batchSize`.
+    public static func batches(_ ids: [String], size: Int = batchSize) -> [[String]] {
+        stride(from: 0, to: ids.count, by: max(size, 1)).map { Array(ids[$0..<min($0 + size, ids.count)]) }
+    }
+
     /// Item IDs as the CLI issues them: `<source>:<name>` or `<source>:~<12 hex>`.
     public static func isValid(_ id: String, kind: CatalogKind) -> Bool {
         let source = kind == .skill ? "(claude|codex|agents)" : "(claude|codex|project-[0-9a-f]{12})"

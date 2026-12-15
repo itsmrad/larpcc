@@ -171,6 +171,31 @@ final class ChoicesTests: XCTestCase {
         XCTAssertEqual(LarpAction.importItems(kind: .mcp, ids: ["claude:docs"]).commandWords, "cc mcp import")
     }
 
+    func testImportBatchesAndInstallReceiptVersion() throws {
+        let ids = (0..<257).map { "agents:s\($0)" }
+        let batches = ImportIDs.batches(ids)
+        XCTAssertEqual(batches.map(\.count), [256, 1])
+        XCTAssertEqual(batches.flatMap { $0 }, ids)
+        XCTAssertTrue(ImportIDs.batches([]).isEmpty)
+
+        let example = try XCTUnwrap(ProcessBridgeTests.examples().first {
+            $0["command"] as? String == "provider.install" && $0["ok"] as? Bool == true
+        })
+        guard case let .managedInstall(receipt)? = try CLIContract.decode(ProcessBridgeTests.bytes(example), exit: 0).data
+        else { return XCTFail() }
+        let installed = receipt.install.version
+        XCTAssertNoThrow(try ProcessLarpClient.installMessage(receipt, for: .installProvider(provider: receipt.install.provider)))
+        XCTAssertNoThrow(try ProcessLarpClient.installMessage(receipt, for: .installProvider(provider: receipt.install.provider,
+                                                                                               version: installed)))
+        // A receipt for another version than the kept one asked for is refused.
+        XCTAssertThrowsError(try ProcessLarpClient.installMessage(receipt, for: .installProvider(provider: receipt.install.provider,
+                                                                                                  version: "9.9.9"))) {
+            XCTAssertEqual($0 as? ClientError, .invalidResponse)
+        }
+        let other: Provider = receipt.install.provider == .claude ? .codex : .claude
+        XCTAssertThrowsError(try ProcessLarpClient.installMessage(receipt, for: .installProvider(provider: other)))
+    }
+
     func testSampleInstallAndImport() async throws {
         let client = FixtureLarpClient()
         let revision = try await client.snapshot().revision

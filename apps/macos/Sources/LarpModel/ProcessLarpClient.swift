@@ -237,6 +237,13 @@ public actor ProcessLarpClient: LarpClient {
         return result
     }
 
+    /// The install receipt must describe the provider (and the kept version) that was asked for.
+    static func installMessage(_ receipt: ManagedInstallReceipt, for action: LarpAction) throws -> String {
+        guard case let .installProvider(provider, version) = action, receipt.install.provider == provider,
+              version == nil || receipt.install.version == version else { throw ClientError.invalidResponse }
+        return receipt.message
+    }
+
     /// The profile as a whole needs attention. Desktop app state (an unbound or not yet
     /// qualified app) shows only on the desktop row, never here.
     static func needsAttention(_ p: WireProfile) -> Bool {
@@ -476,11 +483,7 @@ public actor ProcessLarpClient: LarpClient {
                   state.profiles.contains(where: { $0.id == requested && $0.provider.rawValue == r.provider }) else { throw ClientError.invalidResponse }
             return "Larp reports local app \(r.outcome). Authentication, readiness and isolation were not observed."
         }
-        if case let .managedInstall(receipt) = result.data {
-            guard case let .installProvider(provider, version) = action, receipt.install.provider == provider,
-                  version == nil || receipt.install.version == version else { throw ClientError.invalidResponse }
-            return receipt.message
-        }
+        if case let .managedInstall(receipt) = result.data { return try Self.installMessage(receipt, for: action) }
         if case let .shellSetup(setup) = result.data {
             guard shell else { throw ClientError.invalidResponse }
             return setup.message

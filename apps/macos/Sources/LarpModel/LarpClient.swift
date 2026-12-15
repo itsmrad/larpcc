@@ -243,7 +243,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "not_owned": return "That folder is owned by another user, so it can't be added."
             case "unsafe_home": return "LarpCC can't add that folder safely."
             case "install_busy": return "Another download of this tool is already running. Wait for it to finish, then try again."
-            case "install_unsupported": return "LarpCC can't download a fresh copy on this Mac. Nothing was changed."
+            case "install_unsupported": return "LarpCC can't download and check this release here. Nothing was changed."
             case "install_not_found": return "That version isn't available from the publisher. Nothing was changed."
             case "offline": return "LarpCC can't reach the download server. Check your internet connection and try again. Nothing was changed."
             case "network": return "The download didn't finish. Try again. Nothing was changed."
@@ -441,7 +441,10 @@ public actor FixtureLarpClient: LarpClient {
     private static func managedPath(_ provider: Provider) -> String { "/fixture/LarpCC/tools/\(provider.rawValue)/bin/\(provider.rawValue)" }
     private static let claudeApp = DesktopBinding(state: .ok, displayPath: "/Applications/Claude.app", detectedVersion: nil, recordedVersion: nil)
     private static let chatGPTApp = DesktopBinding(state: .unbound, displayPath: nil, detectedVersion: nil, recordedVersion: nil)
-    public init() {
+    /// Tests only: how long each change takes, so Stop can be exercised on sample data.
+    private let performDelay: UInt64
+    public init(performDelay: UInt64 = 0) {
+        self.performDelay = performDelay
         let profiles = [
             Profile(id: "1", name: "personal", provider: .claude, cliEnabled: true, desktopEnabled: true,
                     needsAttention: false, aliases: ["claude-personal"], desktopBinding: Self.claudeApp),
@@ -550,6 +553,7 @@ public actor FixtureLarpClient: LarpClient {
     }
 
     public func perform(_ action: LarpAction) async throws -> String {
+        if performDelay > 0 { try await Task.sleep(nanoseconds: performDelay) }
         if let i = state.externalProfiles.firstIndex(where: { $0.id == action.profileID }) {
             // Existing accounts: only rename and remove from LarpCC.
             switch action {

@@ -351,22 +351,30 @@ struct ChooseInstallSheet: View {
         }
         let revision = snapshot.revision
         loadError = nil
+        // A newer load (a later revision) cancels this one; a cancelled load never writes state.
         do {
             let found = try await store.detectProviders(revision: revision)
+            guard !Task.isCancelled else { return }
             if kind == .tool { await loadManaged(revision: revision) }
+            guard !Task.isCancelled else { return }
             scan = found
         } catch {
+            guard !Task.isCancelled else { return }
             loadError = (error as? ClientError)?.errorDescription ?? "LarpCC couldn't look for installations."
         }
     }
 
     private func loadManaged(revision: String?) async {
         do {
-            managed = try await store.managedVersions(provider, revision: revision)
+            let versions = try await store.managedVersions(provider, revision: revision)
+            guard !Task.isCancelled else { return }
+            managed = versions
             managedUnavailable = nil
         } catch ClientError.unsupportedCommand {
+            guard !Task.isCancelled else { return }
             managedUnavailable = "This version of LarpCC can't download a fresh copy yet."
         } catch {
+            guard !Task.isCancelled else { return }
             // Unknown: still offer the download; installing reports any problem itself.
             managed = nil
         }

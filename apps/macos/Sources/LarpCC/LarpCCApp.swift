@@ -715,6 +715,8 @@ final class AppStore: ObservableObject {
                 })
             } catch {
                 guard generation == token else { return }
+                // The change is over: Stop from here on must not report it a second time.
+                pendingCompletion = nil
                 lastError = error as? ClientError
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
                 // Every failed action can be copied as fixed diagnostics (command words only).
@@ -730,6 +732,7 @@ final class AppStore: ObservableObject {
             }
             guard generation == token, !Task.isCancelled else { return }
             mutating = false
+            pendingCompletion = nil
             diagnostics = nil
             lastError = nil
             // The change succeeded; a failed follow-up read is reported on its own.
