@@ -190,9 +190,9 @@ final class AppStore: ObservableObject {
     }
 
     /// A profile's sign-in state. Read only; runs only when its page opens or the app is focused.
-    func signInState(profileID: String, revision: String?) async throws -> SignInState {
+    func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo {
         try await read("cc status account", revision: revision) {
-            try await $0.signInState(profileID: profileID, revision: revision)
+            try await $0.signInInfo(profileID: profileID, revision: revision)
         }
     }
 
@@ -451,6 +451,17 @@ final class AppStore: ObservableObject {
 
     @Published var snapshot: Snapshot?
     @Published var busy = false
+    /// Customized badge initials and colours by profile ID (D72).
+    @Published private(set) var badgeOverrides: [String: [String: String]] = ProfileBadges.load()
+
+    /// Saves a profile's own initials or colour; nil or empty goes back to the default.
+    func setBadge(profileID: String, initials: String? = nil, color: BadgeColor? = nil) {
+        var entry = badgeOverrides[profileID] ?? [:]
+        if let initials { entry["initials"] = ProfileInitials.clean(initials) }
+        if let color { entry["color"] = color.rawValue }
+        badgeOverrides[profileID] = entry.isEmpty ? nil : entry
+        if !isFixture { ProfileBadges.save(badgeOverrides) }
+    }
     /// What the running change is doing, in plain words, for progress rows.
     @Published private(set) var activity: String?
     /// The latest install progress event while a fresh copy downloads.

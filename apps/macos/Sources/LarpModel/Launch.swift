@@ -55,9 +55,22 @@ struct ShellSetupResult: Decodable {
     }
 }
 
+/// The sign-in state plus the account's email and plan when the official client reports them
+/// (display only, never stored: D25/D26).
+public struct SignInInfo: Sendable, Equatable {
+    public let state: SignInState
+    public let email: String?
+    public let plan: String?
+    public init(state: SignInState, email: String? = nil, plan: String? = nil) {
+        self.state = state
+        self.email = state == .signedIn ? email : nil
+        self.plan = state == .signedIn ? plan : nil
+    }
+}
+
 /// `status.account` data; only what the app shows is decoded.
 struct AccountStatus: Decodable {
-    struct Account: Decodable { let state: String }
+    struct Account: Decodable { let state: String; let email: String?; let plan: String? }
     let profile: WireProfile
     let account: Account
 }
@@ -125,5 +138,29 @@ public enum TerminalScript {
         #else
         return Glibc.write(fd, buffer, count)
         #endif
+    }
+}
+
+/// A profile's initials badge (D72), drawn over its provider logo inside LarpCC only.
+public enum ProfileInitials {
+    /// From the name: the first letter plus a trailing number ("codex1" → C1, "claude-2" → C2),
+    /// or the first letters of the first two words ("codex-work" → CW, "Anupam Das" → AD).
+    public static func derive(_ name: String) -> String {
+        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        guard let first = words.first, let initial = first.first else { return "?" }
+        if words.count >= 2 {
+            let second = words[1]
+            let tail = second.allSatisfy(\.isNumber) ? String(second.prefix(2)) : String(second.prefix(1))
+            return (String(initial) + tail).uppercased()
+        }
+        let digits = String(first.reversed().prefix(while: \.isNumber).reversed())
+        if !digits.isEmpty, digits.count < first.count { return (String(initial) + String(digits.suffix(2))).uppercased() }
+        return String(initial).uppercased()
+    }
+
+    /// The user's own initials: letters and digits only, uppercased, at most 3; nil when empty.
+    public static func clean(_ custom: String) -> String? {
+        let kept = String(custom.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(3))
+        return kept.isEmpty ? nil : kept
     }
 }

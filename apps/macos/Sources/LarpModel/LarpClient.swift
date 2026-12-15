@@ -441,6 +441,8 @@ public protocol LarpClient: Sendable {
     func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions
     /// A profile's sign-in state from the official client's status. Read only, never stored.
     func signInState(profileID: String, revision: String?) async throws -> SignInState
+    /// The same, with the account email and plan when the official client reports them.
+    func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo
 }
 
 extension LarpClient {
@@ -451,6 +453,9 @@ extension LarpClient {
     public func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan { throw ClientError.unsupportedCommand }
     public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions { throw ClientError.unsupportedCommand }
     public func signInState(profileID: String, revision: String?) async throws -> SignInState { throw ClientError.unsupportedCommand }
+    public func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo {
+        SignInInfo(state: try await signInState(profileID: profileID, revision: revision))
+    }
 }
 
 

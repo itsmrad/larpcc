@@ -185,7 +185,7 @@ struct SettingsView: View {
                             .selectionDisabled()
                     }
                     ForEach(profiles) { profile in
-                        ProfileSidebarRow(profile: profile, usage: store.usage[profile.id])
+                        ProfileSidebarRow(profile: profile, usage: store.usage[profile.id], badge: store.badge(for: profile))
                             .tag(Selection.profile(profile.id))
                     }
                     ForEach(externals) { profile in
@@ -408,11 +408,14 @@ struct SettingsView: View {
 private struct ProfileSidebarRow: View {
     let profile: Profile
     let usage: UsageReport?
+    let badge: BadgeStyle
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: 10) {
             ProviderGlyph(provider: profile.provider, size: theme.tokens.sidebarIconSize - 4)
+                .initialsBadge(badge, height: 10)
+                .padding(.trailing, 3)
                 .accessibilityHidden(true)
             Text(profile.name)
                 .lineLimit(1)

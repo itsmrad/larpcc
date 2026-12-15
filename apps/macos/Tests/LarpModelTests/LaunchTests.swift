@@ -115,6 +115,25 @@ final class LaunchTests: XCTestCase {
         }
     }
 
+    func testAccountEmailAndPlanShowOnlyWhenSignedIn() throws {
+        XCTAssertEqual(SignInInfo(state: .signedIn, email: "user@example.com", plan: "Plus").email, "user@example.com")
+        XCTAssertNil(SignInInfo(state: .signedOut, email: "user@example.com", plan: "Plus").email)
+        XCTAssertNil(SignInInfo(state: .unknown, email: nil, plan: "Plus").plan)
+        let rows = try ProcessBridgeTests.examples().filter { $0["command"] as? String == "status.account" && $0["ok"] as? Bool == true }
+        let withEmail = try XCTUnwrap(rows.first { (($0["data"] as? [String: Any])?["account"] as? [String: Any])?["email"] is String })
+        guard case let .account(status)? = try CLIContract.decode(ProcessBridgeTests.bytes(withEmail), exit: 0).data else { return XCTFail() }
+        XCTAssertNotNil(status.account.email)
+    }
+
+    func testInitialsComeFromTheName() {
+        let cases = ["codex1": "C1", "codex-work": "CW", "Anupam Das": "AD", "claude2": "C2", "codex-1": "C1",
+                     "claude-12": "C12", "personal": "P", "123": "1", "": "?"]
+        for (name, initials) in cases { XCTAssertEqual(ProfileInitials.derive(name), initials, name) }
+        XCTAssertEqual(ProfileInitials.clean(" ab-c9 "), "ABC")
+        XCTAssertEqual(ProfileInitials.clean("x"), "X")
+        XCTAssertNil(ProfileInitials.clean(" - "))
+    }
+
     func testDesktopStateNeverMarksTheWholeProfile() throws {
         let example = try XCTUnwrap(ProcessBridgeTests.examples().first {
             $0["command"] as? String == "profile.list" && $0["ok"] as? Bool == true

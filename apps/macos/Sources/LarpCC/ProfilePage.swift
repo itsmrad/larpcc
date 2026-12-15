@@ -11,6 +11,9 @@ struct ProfilePage: View {
     @State private var confirmation: Confirmation?
     @State private var gate: UnverifiedGateRequest?
     @State private var signIn: SignInState?
+    /// Email and plan from the last check, never stored; the email stays hidden until clicked.
+    @State private var account: SignInInfo?
+    @State private var emailShown = false
     /// Why the last check failed (the read itself, not the official client's answer).
     @State private var signInError: String?
     @State private var checking = false
@@ -18,6 +21,7 @@ struct ProfilePage: View {
     /// The "Terminal command" field; starts as the profile's command (its first alias).
     @State private var commandName = ""
     @FocusState private var commandFocused: Bool
+    @State private var initials = ""
 
     var body: some View {
         Form {
@@ -96,7 +100,10 @@ struct ProfilePage: View {
             await loadSignIn()
             store.refreshLiveUsageIfDue()
         }
-        .onAppear { commandName = profile.terminalCommand ?? "" }
+        .onAppear {
+            commandName = profile.terminalCommand ?? ""
+            initials = store.badgeOverrides[profile.id]?["initials"] ?? ""
+        }
         .onChange(of: profile.aliases) { _, _ in if !commandFocused { commandName = profile.terminalCommand ?? "" } }
         // After any change (or a failed one), the field shows the command larp really has.
         .onChange(of: store.busy) { _, busy in if !busy && !commandFocused { commandName = profile.terminalCommand ?? "" } }
@@ -144,6 +151,39 @@ struct ProfilePage: View {
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
             LabeledContent {
+                TextField("Initials", text: $initials, prompt: Text(ProfileInitials.derive(profile.name)))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 70)
+                    .onSubmit { store.setBadge(profileID: profile.id, initials: initials) }
+                    .onChange(of: initials) { _, value in
+                        // Saved as typed: letters and digits only, at most 3.
+                        if let clean = ProfileInitials.clean(value), clean != value { initials = clean }
+                        store.setBadge(profileID: profile.id, initials: value)
+                    }
+            } label: {
+                Text("Initials")
+                Text("Shown on this profile's logo in LarpCC. Empty uses \(ProfileInitials.derive(profile.name)) from its name.")
+                    .foregroundStyle(SettingsTypography.supportingInk)
+            }
+            Picker(selection: Binding(
+                get: { store.badge(for: profile).color },
+                set: { store.setBadge(profileID: profile.id, color: $0) }
+            )) {
+                ForEach(BadgeColor.allCases) { color in
+                    Label {
+                        Text(color.title)
+                    } icon: {
+                        Image(systemName: "circle.fill").foregroundStyle(color.color)
+                    }
+                    .tag(color)
+                }
+            } label: {
+                Text("Color")
+                Text("The badge colour for this profile.")
+                    .foregroundStyle(SettingsTypography.supportingInk)
+            }
+            LabeledContent {
                 Button("Change…") {
                     if bindingNeedsOptIn {
                         store.gated($gate) { binding = BindTarget(provider: profile.provider, kind: .app) }
@@ -179,6 +219,7 @@ struct ProfilePage: View {
         }
         return HStack(spacing: SettingsSpacing.control) {
             ProviderTile(provider: profile.provider, size: 44)
+                .initialsBadge(store.badge(for: profile), height: 18)
             VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
                 Text(profile.name)
                     .font(SettingsTypography.title)
@@ -278,13 +319,33 @@ struct ProfilePage: View {
             Text("Account")
             HStack(spacing: SettingsSpacing.tight) {
                 StatusDot(color: signInColor(state))
-                Text(signInDetail(state))
-                    .fixedSize(horizontal: false, vertical: true)
+                if state == .signedIn, signInError == nil, let account, account.email != nil || account.plan != nil {
+                    signedInAs(account)
+                } else {
+                    Text(signInDetail(state))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .font(SettingsTypography.supporting)
             .foregroundStyle(SettingsTypography.supportingInk)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
         }
+    }
+
+    /// "Signed in as <email> · <plan>". The email is blurred until clicked (D25).
+    @ViewBuilder private func signedInAs(_ account: SignInInfo) -> some View {
+        Text("Signed in" + (account.email == nil ? "" : " as"))
+        if let email = account.email {
+            Button { emailShown.toggle() } label: {
+                Text(email)
+                    .blur(radius: emailShown ? 0 : 4)
+            }
+            .buttonStyle(.plain)
+            .help(emailShown ? "Hide the email" : "Show the email")
+            .accessibilityLabel(emailShown ? "Account email \(email)" : "Account email, hidden")
+            .accessibilityHint(emailShown ? "Hides the email" : "Shows the email")
+        }
+        if let plan = account.plan { Text("· \(plan)") }
     }
 
     private func signInColor(_ state: SignInState?) -> Color {
@@ -319,8 +380,10 @@ struct ProfilePage: View {
         checking = true
         defer { checking = false }
         do {
-            let state = try await store.signInState(profileID: profile.id, revision: snapshot.revision)
+            let info = try await store.signInInfo(profileID: profile.id, revision: snapshot.revision)
+            let state = info.state
             guard !Task.isCancelled else { return }
+            account = info
             let justSignedIn = state == .signedIn && signIn != nil && signIn != .signedIn
             signIn = state
             signInError = nil

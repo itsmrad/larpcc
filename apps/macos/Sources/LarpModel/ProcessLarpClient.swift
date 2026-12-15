@@ -296,12 +296,16 @@ public actor ProcessLarpClient: LarpClient {
 
     /// `status NAME --json` (`status.account`) with both preconditions from the displayed snapshot.
     public func signInState(profileID: String, revision: String?) async throws -> SignInState {
+        try await signInInfo(profileID: profileID, revision: revision).state
+    }
+
+    public func signInInfo(profileID: String, revision: String?) async throws -> SignInInfo {
         guard let revision, let state = displayed, state.revision == revision,
               let profile = state.profiles.first(where: { $0.id == profileID }) else { throw ClientError.staleSelection }
         let result = try await request(["status", profile.name, "--expected-profile-id", profileID], revision: revision,
                                        command: "status.account")
         guard case let .account(status) = result.data, status.profile.id == profileID else { throw ClientError.invalidResponse }
-        return SignInState(wire: status.account.state)
+        return SignInInfo(state: SignInState(wire: status.account.state), email: status.account.email, plan: status.account.plan)
     }
 
     /// What could be imported from the user's existing setup (read only).
