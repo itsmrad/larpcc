@@ -38,6 +38,9 @@ pub(super) struct LaunchArgs {
 }
 
 impl DisplayName {
+    pub(super) fn target_profile(&self) -> &ProfileName {
+        &self.name
+    }
     pub(super) fn edit(self, separator: bool) -> Result<(ProfileName, Edit), Error> {
         let value = match (self.clear, separator, self.label, self.literal) {
             (true, false, None, None) => None,
@@ -53,6 +56,9 @@ impl DisplayName {
 }
 
 impl LaunchArgs {
+    pub(super) fn target_profile(&self) -> &ProfileName {
+        &self.name
+    }
     pub(super) fn edit(self, separator: bool) -> Result<(ProfileName, Edit), Error> {
         let value = match (self.clear, separator, self.args.is_empty()) {
             (true, false, true) => None,

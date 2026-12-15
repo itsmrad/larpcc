@@ -359,6 +359,18 @@ enum ProfileAction {
         #[arg(long, value_name = "PROVIDER", value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
         provider: Provider,
     },
+    /// Record an existing provider default home as an external profile (never modified)
+    Adopt {
+        /// Provider whose default home to adopt
+        #[arg(required_unless_present = "all_detected", conflicts_with = "all_detected", value_parser = PossibleValuesParser::new(Provider::ALL.map(Provider::as_str)).try_map(|s| s.parse::<Provider>().map_err(|_| "invalid provider")))]
+        provider: Option<Provider>,
+        /// Profile name (default: claude-default or codex-default)
+        #[arg(long, value_parser = ProfileName::parse_new, conflicts_with = "all_detected")]
+        name: Option<ProfileName>,
+        /// Adopt every detected default home that is not yet adopted
+        #[arg(long)]
+        all_detected: bool,
+    },
     /// List profiles
     List,
     /// Show one profile
@@ -571,6 +583,18 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
         && let Some(discriminator) = windows_usage_command(&command)
     {
         return windows_usage_output(cli.json, discriminator);
+    }
+    if let Some(name) = external_target(&command)
+        && let Ok(registry) = Registry::locate()
+        && let Err(error @ Error::ExternalProfile { .. }) = registry
+            .expecting(cli.expected_revision)
+            .refuse_external(name)
+    {
+        return if cli.json {
+            json::failure(guard_command(&command), error)
+        } else {
+            operational_error(error)
+        };
     }
     let read_clock = usage_clock::now();
     if let CcAction::Status { name, no_account } = &command {
@@ -856,6 +880,16 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
     };
     // Confirmation is read-only, including when the selected profile is missing.
     if let ProfileAction::Forget { name, yes: false } = &command {
+        if registry
+            .externals()
+            .is_ok_and(|e| e.iter().any(|e| &e.name == name))
+        {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "error: refusing to forget profile {name} without --yes\nhint: only the registry record would be removed; the provider's default home is never touched"
+            );
+            return ExitCode::from(2);
+        }
         return match registry.get(name) {
             Ok(entry) => {
                 let _ = writeln!(
@@ -971,6 +1005,56 @@ fn escape_error_values(error: &mut clap::Error) {
     }
 }
 
+/// The profile a command would act on, for the Stage 24 external-profile refusal.
+/// `profile rename` and `profile forget` change only the registry record and are absent.
+fn external_target(command: &CcAction) -> Option<&ProfileName> {
+    match command {
+        CcAction::Run { name, .. }
+        | CcAction::Login { name, .. }
+        | CcAction::Logout { name, .. }
+        | CcAction::Status { name, .. }
+        | CcAction::App {
+            command: AppCommand::Open { name },
+        } => Some(name),
+        CcAction::Skills {
+            command: SkillsCommand::Enable { profile, .. } | SkillsCommand::Disable { profile, .. },
+        }
+        | CcAction::Alias {
+            command: AliasCommand::Add { profile, .. },
+        } => Some(profile),
+        CcAction::Mcp { command } => command.target_profile(),
+        CcAction::Usage(args) => args.target_profile(),
+        CcAction::Settings { command } => command.target_profile(),
+        CcAction::Doctor { profile, .. } => profile.as_ref(),
+        CcAction::Profile { command } => match command {
+            ProfileAction::DisplayName(args) => Some(args.target_profile()),
+            ProfileAction::LaunchArgs(args) => Some(args.target_profile()),
+            ProfileAction::PlanLabel(args) => Some(args.target_profile()),
+            ProfileAction::Surface { name, .. }
+            | ProfileAction::Show { name, .. }
+            | ProfileAction::Delete { name, .. }
+            | ProfileAction::Recover { name, .. } => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn guard_command(command: &CcAction) -> &'static str {
+    match command {
+        CcAction::Profile {
+            command: ProfileAction::DisplayName(_),
+        } => extras::DISPLAY_NAME,
+        CcAction::Profile {
+            command: ProfileAction::LaunchArgs(_),
+        } => extras::LAUNCH_ARGS,
+        CcAction::Profile {
+            command: ProfileAction::Show { extras: true, .. },
+        } => extras::SHOW,
+        command => json::command_name(command),
+    }
+}
+
 fn execute(command: ProfileAction, registry: &Registry) -> Result<String, Error> {
     Ok(match command {
         ProfileAction::PlanLabel(args) => {
@@ -993,13 +1077,37 @@ fn execute(command: ProfileAction, registry: &Registry) -> Result<String, Error>
             render::show(&entry)
         }
         ProfileAction::Add { name, provider } => render::added(&registry.add(name, provider)?),
-        ProfileAction::List => render::list(registry.list()?),
+        ProfileAction::Adopt { provider, name, .. } => crate::provider::default_home::adopt_human(
+            &crate::provider::default_home::adopt(registry, provider, name)?,
+        ),
+        ProfileAction::List => {
+            let mut output = render::list(registry.list()?);
+            for e in registry.externals()? {
+                output.push_str(&format!(
+                    "{} ({}, ID {}): external, the provider's own default home\n",
+                    e.name, e.provider, e.id
+                ));
+            }
+            output
+        }
         ProfileAction::Show { name, .. } => render::show_with_extras(&registry.get(&name)?),
         ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),
         ProfileAction::Rename { name, new_name } => {
-            render::renamed(&name, &registry.rename(&name, new_name)?)
+            match registry.change_external(&name, Some(new_name.clone()))? {
+                Some(e) => format!(
+                    "Renamed external profile {name} to {} (ID {}).\n",
+                    e.name, e.id
+                ),
+                None => render::renamed(&name, &registry.rename(&name, new_name)?),
+            }
         }
-        ProfileAction::Forget { name, .. } => render::forgotten(&registry.forget(&name)?),
+        ProfileAction::Forget { name, .. } => match registry.change_external(&name, None)? {
+            Some(e) => format!(
+                "Forgot external profile {name} (ID {}). The provider's default home was not touched.\n",
+                e.id
+            ),
+            None => render::forgotten(&registry.forget(&name)?),
+        },
         ProfileAction::Delete { name, .. } => {
             let id = registry.delete_profile(name.clone(), false)?;
             let _ = writeln!(io::stderr().lock(), "warning: {KEYCHAIN_RETAINED}");

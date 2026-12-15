@@ -362,7 +362,11 @@ fn stage19_skipped_path_matches_frozen_detection_fixture() {
     let mut scan = scan(Path::new("/fixture"));
     assert!(scan.locate(Provider::Codex, path, true).is_none());
     let data = scan.results(Vec::new()).unwrap();
-    assert_eq!(&data, &expected["data"]);
+    // `default_homes` is added by the caller from the provider's own env (Stage 24).
+    let mut expected = expected["data"].clone();
+    assert_eq!(expected["default_homes"], serde_json::json!([]));
+    expected.as_object_mut().unwrap().remove("default_homes");
+    assert_eq!(data, expected);
 }
 
 #[test]
