@@ -429,8 +429,8 @@ impl Registry {
         let (data, lock) = store::snapshot(self.root(), self.expected)?;
         self.observed.set(Some(data.revision));
         let settings = load(self.root())?;
-        let can_read_live =
-            settings.live.acknowledged() && crate::launch::admission::usage_qualified();
+        let can_read_live = settings.live.acknowledged()
+            && crate::launch::admission::usage_admissible(data.unverified_launch);
         if force_live && !can_read_live {
             return Err(Error::LiveDisabled);
         }
@@ -516,7 +516,9 @@ impl Registry {
         if matches!(mutation, Mutation::Live(_)) && !crate::launch::admission::usage_qualified() {
             let (data, _lock) = store::snapshot(root, self.expected)?;
             self.observed.set(Some(data.revision));
-            return Err(Error::LiveDisabled);
+            if !crate::launch::admission::usage_admissible(data.unverified_launch) {
+                return Err(Error::LiveDisabled);
+            }
         }
         // An absent registry is at revision zero. Refuse a stale write
         // without creating its lock. Existing registries use the writer lock.
@@ -597,7 +599,7 @@ impl Registry {
             }
             Mutation::Mode(_, Mode::Live)
                 if !settings.live.acknowledged()
-                    || !crate::launch::admission::usage_qualified() =>
+                    || !crate::launch::admission::usage_admissible(data.unverified_launch) =>
             {
                 return Err(Error::LiveDisabled);
             }

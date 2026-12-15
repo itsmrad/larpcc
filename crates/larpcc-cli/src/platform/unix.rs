@@ -622,6 +622,7 @@ pub fn execve(
     argv0: &std::ffi::OsStr,
     args: &[std::ffi::OsString],
     delta: &[(std::ffi::OsString, std::ffi::OsString)],
+    remove: &[std::ffi::OsString],
 ) -> Result<u32, Error> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let launch = |source| Error::Launch {
@@ -643,6 +644,7 @@ pub fn execve(
         argv.push(cstring(arg.as_bytes())?);
     }
     let mut environment = std::env::vars_os().collect::<Vec<_>>();
+    environment.retain(|(name, _)| !remove.contains(name));
     for (key, value) in delta {
         environment.retain(|(name, _)| name != key);
         environment.push((key.clone(), value.clone()));
@@ -981,6 +983,7 @@ impl AuthExec {
         } else {
             std::env::vars_os().collect::<Vec<_>>()
         };
+        inherited.retain(|(k, _)| !plan.env_remove.contains(k));
         for (key, value) in &plan.env_delta {
             inherited.retain(|(k, _)| k != key);
             inherited.push((key.clone(), value.clone()));
@@ -1535,6 +1538,7 @@ mod tests {
             Path::new("/nonexistent-synthetic-native"),
             std::ffi::OsStr::new("native"),
             &[std::ffi::OsString::from("bad\0arg")],
+            &[],
             &[],
         )
         .unwrap_err();

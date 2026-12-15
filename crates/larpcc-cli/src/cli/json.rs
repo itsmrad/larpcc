@@ -71,6 +71,9 @@ pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) 
             "This usage operation is unavailable on remote requests.",
             2,
         ),
+        Error::UnverifiedConfirmation => {
+            ("usage", "Turning on unverified launch requires --yes.", 2)
+        }
         Error::UsageConfirmation => (
             "confirmation_required",
             "Enabling LIVE usage requires --acknowledge-risk.",
@@ -246,6 +249,7 @@ pub(super) fn command_name(action: &CcAction) -> &'static str {
             command: ProviderAction::Uninstall { .. },
         } => "provider.uninstall",
         CcAction::Doctor { .. } => "doctor",
+        CcAction::ShellSetup { .. } => "shell-setup",
         CcAction::Provider { .. } => "provider.bind",
         CcAction::Profile { command } => match command {
             ProfileAction::DisplayName(_) | ProfileAction::LaunchArgs(_) => unreachable!(),

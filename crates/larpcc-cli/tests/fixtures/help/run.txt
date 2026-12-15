@@ -1,4 +1,4 @@
-Launch a profile (qualification pending; disabled in this build)
+Launch a profile (needs a qualification row or unverified launch)
 
 Usage: larp cc run [OPTIONS] <NAME> [-- <ARGS>...]
 

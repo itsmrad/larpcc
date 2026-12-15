@@ -173,3 +173,20 @@ LarpCC's first network download (D63).
 | Concurrent installs or multi-user data roots | A per-provider `flock` gives `busy`. Folders are 0700 and owned by the user. The ancestry and ownership checks of the data root are unchanged. |
 | Uninstall removes what is in use | Uninstall never removes the bound copy (`conflict`, or kept as `kept_bound`). It checks the data root's ancestry and the `managed` and provider folders first. It then holds the registry lock from the bound-version check through the deletes, so a concurrent bind cannot select a version being removed. Only valid version folder names inside `managed/<provider>` are removed, and no user path is accepted. |
 | Touching the user's own installs | LarpCC writes only under `<data root>/managed`. It never touches Homebrew, npm, `~/.local/bin`, `/usr/local`, `~/.claude*` or `~/.codex*`, and runs no vendor install script. |
+
+## Unverified launch (stage 29)
+
+These controls apply to [Stage 29](../stages/29-unverified-launch.md). The
+user chose (D66, D66b, D67, D68) to run, sign in and read LIVE usage before
+isolation is verified.
+
+| Threat | Required control and discriminating acceptance |
+|---|---|
+| A launch the user did not opt into | The opt-in is one registry field, off by default, and turning it on needs `--yes`. Off gives `QualificationPending` exactly as before, including for unknown profiles and missing roots, with no root creation. Tests cover it off, on and on-then-off. |
+| An unverified plan mistaken for qualification | The JSON results carry `unverified: true`, and the human notice is printed before each child. A reviewed row still wins and still needs its digest. An unreviewed version under a provider that has rows stays `ArtifactInvalid`. |
+| Profile cross-talk (one profile signs another out) | This is accepted as unverified by the user. Only `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set. The inherited variable still refuses, and every home-safety, binding, digest, guard, confirmation and revalidation check stays. The app tells the user that signing in again is the remedy. |
+| Account data or tokens leaking through status | Only the exit code is read. Captured output is bounded and dropped unread, and email, plan and version stay null. LarpCC opens no credential file and reads no keychain. |
+| Forwarded arguments abused or logged | Arguments go to the official CLI unchanged, without a shell or logging, and the user typed them. JSON native IO stays refused. |
+| One ambient credential shared by every profile | An unverified plan removes the provider's credential variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`; `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`) from run, alias, login, logout and status children, and prints one names-only notice outside JSON mode. LIVE usage keeps stage 11's fixed allowlist. Tests use fake values and assert the child never sees them and no value is printed. |
+| A PATH entry the user does not control | shell-setup refuses a root with `:` (which would split PATH) or a character that cannot be quoted, a missing root, a root with untrusted ancestry or a non-private `bin`, before printing or writing anything. |
+| An rc edit that damages the user's shell | It needs explicit `--apply --yes` (the app asks once). A private exclusive backup is made first. The block is marked, idempotent and appended only. A different block is never rewritten. LarpCC refuses rc files that are unowned, group/world-writable, multi-link or oversized, symlinks into writable directories, dangling links, roots that cannot be quoted, and files that change mid-update. |

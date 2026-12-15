@@ -79,6 +79,12 @@ fn run() -> io::Result<u32> {
         "LOCALAPPDATA",
         "PWD",
         "LARPCC_TEST_VALUE",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
     ] {
         record[key] = std::env::var_os(key)
             .map(|v| serde_json::Value::String(encoded(&v)))

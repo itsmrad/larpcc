@@ -28,6 +28,7 @@ pub fn plan(
         argv: args,
         cwd: None,
         env_delta: vec![(variable.into(), t.state_dir.as_os_str().to_owned())],
+        env_remove: Vec::new(),
         identity: t.identity.clone(),
     })
 }
@@ -112,7 +113,13 @@ pub fn execute(plan: &LaunchPlan) -> Result<u32, Error> {
     }
     #[cfg(unix)]
     {
-        crate::platform::execve(&plan.executable, &plan.argv0, &plan.argv, &plan.env_delta)
+        crate::platform::execve(
+            &plan.executable,
+            &plan.argv0,
+            &plan.argv,
+            &plan.env_delta,
+            &plan.env_remove,
+        )
     }
 }
 
@@ -273,7 +280,7 @@ mod replacement_tests {
             .bind(Provider::Claude, alias.clone(), false)
             .unwrap();
         let first = registry
-            .admission_snapshot(&"work".parse().unwrap(), |_| true)
+            .admission_snapshot(&"work".parse().unwrap(), |_, _| true)
             .map(|s| s.target)
             .unwrap();
         let original = plan(&first, vec!["prompt".into()], &[]).unwrap();
@@ -282,7 +289,7 @@ mod replacement_tests {
         assert_eq!(original.executable, a);
         assert!(validate_identity(&original, &root).is_ok());
         let updated = registry
-            .admission_snapshot(&"work".parse().unwrap(), |_| true)
+            .admission_snapshot(&"work".parse().unwrap(), |_, _| true)
             .map(|s| s.target)
             .unwrap();
         assert_eq!(updated.resolved_executable, b);
