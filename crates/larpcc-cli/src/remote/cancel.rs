@@ -55,6 +55,17 @@ unsafe extern "system" fn request(control: u32) -> i32 {
     0
 }
 
+/// True when `signal` is currently ignored. Queried without changing it, so there is no
+/// window in which an ignored signal would be caught.
+#[cfg(unix)]
+fn ignored(signal: libc::c_int) -> bool {
+    // SAFETY: an all-zero sigaction is a valid out-parameter.
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action only reads the current disposition into `current`.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) };
+    read == 0 && current.sa_sigaction == libc::SIG_IGN
+}
+
 impl Guard {
     pub(crate) fn install() -> io::Result<Self> {
         REQUESTED.store(false, Ordering::Relaxed);
@@ -62,6 +73,11 @@ impl Guard {
         {
             let mut previous = [libc::SIG_DFL; SIGNALS.len()];
             for (index, signal) in SIGNALS.into_iter().enumerate() {
+                // A signal the parent set to ignore (nohup, `trap '' TERM`) stays ignored.
+                if ignored(signal) {
+                    previous[index] = libc::SIG_IGN;
+                    continue;
+                }
                 // SAFETY: each signal permits a handler. The handler uses only a lock-free atomic.
                 let handler =
                     unsafe { libc::signal(signal, request as *const () as libc::sighandler_t) };

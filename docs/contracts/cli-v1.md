@@ -470,14 +470,20 @@ was unchanged.
 
 A different existing binding without `--replace` is `conflict` (exit 2). It is
 returned before anything is downloaded. A release without a published digest
-is `unsupported` (exit 1). A run cancelled by SIGINT, SIGTERM or SIGHUP prints
-no envelope: it cleans up and exits by the signal.
+is `unsupported` (exit 1), and so is an archive with no regular executable
+under the expected member name. A run cancelled by SIGINT, SIGTERM or SIGHUP
+before the bind prints no envelope: it cleans up and exits by the signal, and
+the binding is unchanged. A signal ignored by the parent (`nohup`) stays
+ignored. Once the bind starts it completes, and the run reports as usual.
 
 With `--progress`, stderr carries NDJSON events:
 
 - `{"event":"phase","phase":"resolve|metadata|download|verify|extract|install|bind"}`
 - `{"event":"download","received":"<n>","total":"<n>"|null}`
 
+The stream is bounded. A phase event is sent once per phase change. While a
+download runs, a download event is sent at most once per second, and only when
+`received` changed. One final download event always follows the transfer.
 Stdout stays exactly one envelope.
 
 **`provider install PROVIDER --list-versions [--yes] --json`** returns

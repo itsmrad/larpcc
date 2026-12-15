@@ -9,7 +9,7 @@ use std::{
 };
 
 pub(super) const METADATA_CAP: u64 = 1024 * 1024;
-pub(super) const ARTIFACT_CAP: u64 = 512 * 1024 * 1024;
+const ARTIFACT_CAP: u64 = 512 * 1024 * 1024;
 const CURL: &[&str] = &["/usr/bin/curl"];
 /// Passed through so corporate proxies and CA bundles keep working.
 const KEPT_ENV: &[&str] = &[
@@ -32,10 +32,25 @@ pub(super) const METADATA: Limits = Limits {
     cap: METADATA_CAP,
     max_time: Duration::from_secs(60),
 };
-pub(super) const ARTIFACT: Limits = Limits {
-    cap: ARTIFACT_CAP,
-    max_time: Duration::from_secs(30 * 60),
-};
+pub(super) fn artifact() -> Limits {
+    Limits {
+        cap: artifact_cap(),
+        max_time: Duration::from_secs(30 * 60),
+    }
+}
+
+/// The artifact size cap. Test builds may lower it so the cap itself can be exercised.
+pub(super) fn artifact_cap() -> u64 {
+    #[cfg(feature = "synthetic-launch")]
+    if let Some(cap) = std::env::var("LARPCC_SYNTHETIC_ARTIFACT_CAP")
+        .ok()
+        .and_then(|c| c.parse::<u64>().ok())
+        .filter(|c| (1..ARTIFACT_CAP).contains(c))
+    {
+        return cap;
+    }
+    ARTIFACT_CAP
+}
 
 fn curl() -> Result<&'static str, InstallError> {
     CURL.iter()
@@ -74,14 +89,15 @@ pub(super) fn isolate(command: &mut Command) {
     {
         // SAFETY: getpid has no preconditions.
         let parent = unsafe { libc::getpid() };
-        // SAFETY: the closure runs in the forked child before exec and calls only
-        // async-signal-safe functions (prctl, getppid).
+        // SAFETY: the closure runs in the forked child before exec, calls only
+        // async-signal-safe functions (prctl, getppid) and does not allocate.
         unsafe {
             command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
                     || libc::getppid() != parent
                 {
-                    return Err(std::io::Error::other("parent exited before exec"));
+                    // The parent already exited: refuse to run orphaned.
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
                 }
                 Ok(())
             });
@@ -107,12 +123,20 @@ pub(super) fn cancelled() -> bool {
     crate::remote::cancel::requested()
 }
 
+/// The least time between two in-flight progress reports. Bounds the progress stream
+/// (the app caps it) however long a slow download runs.
+pub(super) const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// `%{http_code}` is always exactly three digits.
+const STATUS_LEN: u64 = 3;
+
 enum Sink<'a> {
     File(&'a Path),
     Memory,
 }
 
-/// Downloads `url` into the new file `out`, calling `progress(received)` while it runs.
+/// Downloads `url` into the new file `out`, calling `progress(received)` while it runs:
+/// at most once per [`PROGRESS_EVERY`] and only when `received` changed, plus once at the end.
 pub(super) fn download(
     url: &str,
     out: &Path,
@@ -152,17 +176,14 @@ fn transfer(
         .arg(limits.max_time.as_secs().to_string())
         .arg("--max-filesize")
         .arg(limits.cap.to_string())
-        // The status goes to stderr so stdout can carry a metadata body.
-        .args(["--write-out", "%{stderr}%{http_code}"])
+        // The status is always three digits ("000" when there is none) and comes
+        // last on stdout, after a metadata body. This works with any curl since 7.18.
+        .args(["--write-out", "%{http_code}"])
         .stdin(Stdio::null())
-        .stderr(Stdio::piped());
-    match sink {
-        Sink::File(out) => {
-            command.arg("--output").arg(out).stdout(Stdio::null());
-        }
-        Sink::Memory => {
-            command.stdout(Stdio::piped());
-        }
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Sink::File(out) = sink {
+        command.arg("--output").arg(out);
     }
     command.arg("--").arg(url);
     for key in KEPT_ENV {
@@ -178,11 +199,12 @@ fn transfer(
         std::thread::spawn(move || {
             use std::io::Read;
             let mut body = Vec::new();
-            let _ = stdout.take(cap + 1).read_to_end(&mut body);
+            let _ = stdout.take(cap + 1 + STATUS_LEN).read_to_end(&mut body);
             body
         })
     });
     let deadline = Instant::now() + limits.max_time + Duration::from_secs(30);
+    let mut reported: Option<(Instant, u64)> = None;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|_| InstallError::Tool("curl"))? {
             break status;
@@ -210,21 +232,26 @@ fn transfer(
             }
             return Err(failure);
         }
-        progress(received);
+        if reported.is_none_or(|(at, n)| n != received && at.elapsed() >= PROGRESS_EVERY) {
+            progress(received);
+            reported = Some((Instant::now(), received));
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let body = reader
+    let mut body = reader
         .map(|r| r.join().unwrap_or_default())
         .unwrap_or_default();
-    let mut code = String::new();
-    if let Some(stderr) = child.stderr.take() {
-        use std::io::Read;
-        let _ = stderr.take(16).read_to_string(&mut code);
-    }
     if cancelled() {
         return Err(InstallError::Cancelled);
     }
-    let http: u16 = code.trim().parse().unwrap_or(0);
+    if body.len() as u64 > cap + STATUS_LEN {
+        return Err(InstallError::TooLarge);
+    }
+    let code = body.split_off(body.len().saturating_sub(STATUS_LEN as usize));
+    let http: u16 = std::str::from_utf8(&code)
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
     let received = match sink {
         Sink::File(out) => std::fs::metadata(out).map_or(0, |m| m.len()),
         Sink::Memory => body.len() as u64,

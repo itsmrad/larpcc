@@ -114,9 +114,15 @@ LarpCC then extracts exactly one member, named `codex-<target>`. The system
 This has three consequences:
 
 - nothing else in the archive is ever written;
-- a symlink or hardlink member cannot place a link, because GNU tar streams no
-  bytes for it and an empty result is refused;
-- the 512 MiB cap applies while streaming.
+- a symlink or hardlink member cannot place a link. GNU tar streams no bytes
+  for it, and an empty result is refused as `unsupported`;
+- the 512 MiB cap and cancel apply while streaming.
+
+If the archive held that name more than once, or as a directory, tar would
+stream the contents of every matching regular file one after another. The
+result is still a single file that LarpCC wrote. The archive itself already
+matched the vendor's digest, and the bind validator then requires a native
+executable.
 
 The `prerelease` flag becomes a `prerelease` warning. It is stored in the
 receipt, so a reused copy reports it too.
@@ -135,15 +141,17 @@ is a different host from the one serving the bytes. The vendor also publishes
     install.json                           0600 receipt
 ```
 
-1. If a different binding exists and `--replace` was not given, LarpCC
-   refuses with `conflict` before anything is downloaded.
-2. LarpCC takes a per-provider lock. While another install or uninstall holds
+1. LarpCC takes a per-provider lock. While another install or uninstall holds
    it, the result is `busy`. Listing never takes this lock: it reads metadata
    into memory and writes nothing, so it works while an install runs.
-3. It sweeps staging folders left over by earlier runs.
-4. It downloads into `.staging-<version>-<pid>/`, verifies the bytes, extracts
+2. It sweeps staging folders left over by earlier runs.
+3. It resolves the version: the one given, else the newest qualified row, else
+   the vendor's stable pointer.
+4. If a different binding exists and `--replace` was not given, it refuses with
+   `conflict`. This happens before anything is downloaded.
+5. It downloads into `.staging-<version>-<pid>/`, verifies the bytes, extracts
    if needed, sets the mode to 0755 and fsyncs the file.
-5. It writes the receipt, renames the staging folder to `<version>/` and fsyncs
+6. It writes the receipt, renames the staging folder to `<version>/` and fsyncs
    the parent. If a damaged copy of that version is already there, it is first
    renamed aside (`.staging-old-…`), the new folder is renamed in, and only
    then is the old one deleted. At every point either the old or the new folder
@@ -159,7 +167,20 @@ Any failure removes the staging folder.
   outright;
 - on a signal, LarpCC kills the helper's process group, removes the staging
   folder, and then dies by that same signal. A cancelled run prints no
-  envelope and leaves nothing behind.
+  envelope.
+- a signal that the parent set to be ignored (for example SIGHUP under
+  `nohup`) stays ignored.
+
+Cancel is checked up to the bind, never during or after it:
+
+- **Before the verified copy is moved into place:** nothing is left behind.
+- **After the move, before the bind:** the run still dies by the signal and
+  the binding is unchanged. The verified copy stays in `<version>/`, unbound.
+  The next install reuses it without downloading, and `uninstall` removes it.
+- **Once the bind starts:** it runs to completion. The signal is not acted on,
+  and the run prints its result and exits as usual, so a bind is never left
+  half-done. A signal after the guard is released, while the result is being
+  printed, has its default effect.
 
 Only `SIGKILL` of larp can leave a staging folder. The next install or
 uninstall sweeps it.
