@@ -325,13 +325,14 @@ final class AppStore: ObservableObject {
 
     /// After a profile is created: give it a terminal command with its own name (never the
     /// desktop app), then ask once whether to add LarpCC's commands to the terminal.
-    func profileCreated(_ name: String) {
+    /// `done` ends the caller's sequence (see `inSequence`) once the command is added or skipped.
+    func profileCreated(_ name: String, done: @escaping () -> Void = {}) {
         // After the create finishes: the store runs one change at a time.
         Task { @MainActor [weak self] in
             guard let self, let id = self.snapshot?.profiles.first(where: { $0.name == name })?.id,
-                  LarpNames.isValidAlias(name) else { return }
-            if self.snapshot?.profiles.contains(where: { $0.aliases.contains(name) }) == true { return }
-            self.addTerminalCommand(name, profileID: id)
+                  LarpNames.isValidAlias(name),
+                  self.snapshot?.profiles.contains(where: { $0.aliases.contains(name) }) != true else { done(); return }
+            self.addTerminalCommand(name, profileID: id, finished: done)
         }
     }
 
@@ -341,8 +342,9 @@ final class AppStore: ObservableObject {
 
     /// Adds a terminal command for a profile (never the desktop app). An existing command with
     /// that name is shadowed only after asking.
-    func addTerminalCommand(_ name: String, profileID: String, shadow: Bool = false) {
+    func addTerminalCommand(_ name: String, profileID: String, shadow: Bool = false, finished: @escaping () -> Void = {}) {
         perform(.addAlias(name: name, profileID: profileID, shadow: shadow)) { [weak self] failure in
+            defer { finished() }
             guard let self else { return }
             if failure != nil, !shadow, self.lastError == .blocked(command: "alias.add") {
                 self.message = nil
@@ -374,37 +376,80 @@ final class AppStore: ObservableObject {
             message = "Use a lowercase name: letters, digits, - or _, up to 32 characters (not claude or codex)."
             return
         }
-        guard let old else { addTerminalCommand(new, profileID: profile.id); return }
+        guard let old else { inSequence { done in addTerminalCommand(new, profileID: profile.id, finished: done) }; return }
         replaceTerminalCommand(old, with: new, profileID: profile.id)
     }
 
-    /// Removes a command, then adds `new` (if any). A failure is said plainly; the profile page
-    /// then shows the command larp really has.
-    private func replaceTerminalCommand(_ old: String, with new: String, profileID: String) {
-        perform(.removeAlias(name: old)) { [weak self] failure in
-            guard let self else { return }
-            if let failure {
-                self.message = "The terminal command “\(old)” couldn't be changed. \(failure)"
-                return
+    // MARK: Multi-step changes
+
+    /// Open sequences: a change made of several steps (remove then add, rename then rename its
+    /// command) holds automatic work until its last step is done.
+    private var sequenceDepth = 0
+    var inMultiStepChange: Bool { sequenceDepth > 0 }
+
+    /// Runs `body`, which calls `done` exactly once when its last step has finished. Until then
+    /// no automatic repair starts between its steps.
+    func inSequence(_ body: (_ done: @escaping () -> Void) -> Void) {
+        sequenceDepth += 1
+        var finished = false
+        body { [weak self] in
+            guard !finished else { return }
+            finished = true
+            self?.endSequence()
+        }
+    }
+
+    private func endSequence() {
+        sequenceDepth = max(0, sequenceDepth - 1)
+        // Queued repairs run once nothing else is in flight.
+        if sequenceDepth == 0 { Task { @MainActor [weak self] in self?.runNextRepair() } }
+    }
+
+    /// Removes a command, then adds `new` (if any), as one sequence. A failure is said plainly;
+    /// the profile page then shows the command larp really has.
+    private func replaceTerminalCommand(_ old: String, with new: String, profileID: String,
+                                        finished: @escaping () -> Void = {}) {
+        inSequence { done in
+            let end = { done(); finished() }
+            perform(.removeAlias(name: old)) { [weak self] failure in
+                guard let self else { end(); return }
+                if let failure {
+                    self.message = "The terminal command “\(old)” couldn't be changed. \(failure)"
+                    end(); return
+                }
+                guard !new.isEmpty else { self.message = "Terminal command “\(old)” removed."; end(); return }
+                Task { @MainActor [weak self] in
+                    guard let self else { end(); return }
+                    self.addTerminalCommand(new, profileID: profileID, finished: end)
+                }
             }
-            guard !new.isEmpty else { self.message = "Terminal command “\(old)” removed."; return }
-            Task { @MainActor [weak self] in self?.addTerminalCommand(new, profileID: profileID) }
         }
     }
 
     /// A fix button for a profile issue: sets the same command up again with this LarpCC.
     func repair(_ issue: ProfileIssue, for profile: Profile) {
-        guard let name = issue.command, !busy else { return }
+        guard let name = issue.command, !busy, !inMultiStepChange else { return }
         replaceTerminalCommand(name, with: name, profileID: profile.id)
     }
 
+    /// Renames a profile and its same-name terminal command as one sequence.
+    func renameProfile(_ profileID: String, from old: String, to new: String, completion: @escaping (String?) -> Void) {
+        inSequence { done in
+            perform(.renameProfile(profileID: profileID, newName: new)) { [weak self] failure in
+                completion(failure)
+                guard let self, failure == nil else { done(); return }
+                self.profileRenamed(from: old, to: new, profileID: profileID, done: done)
+            }
+        }
+    }
+
     /// After a profile rename: a command named after the old profile follows the new name.
-    func profileRenamed(from old: String, to new: String, profileID: String) {
+    func profileRenamed(from old: String, to new: String, profileID: String, done: @escaping () -> Void = {}) {
         Task { @MainActor [weak self] in
             guard let self, let profile = self.snapshot?.profiles.first(where: { $0.id == profileID }),
                   profile.aliases.contains(old), LarpNames.isValidAlias(new),
-                  self.snapshot?.profiles.contains(where: { $0.aliases.contains(new) }) != true else { return }
-            self.replaceTerminalCommand(old, with: new, profileID: profileID)
+                  self.snapshot?.profiles.contains(where: { $0.aliases.contains(new) }) != true else { done(); return }
+            self.replaceTerminalCommand(old, with: new, profileID: profileID, finished: done)
         }
     }
 
@@ -750,7 +795,6 @@ final class AppStore: ObservableObject {
     /// Commands already repaired (or tried) this launch, as "profileID/name".
     private var autoRepairTried: Set<String> = []
     private var repairQueue: [(profileID: String, name: String)] = []
-    private var repairTask: Task<Void, Never>?
     /// Outdated commands whose automatic repair failed; their rows show with a fix button.
     @Published private(set) var autoRepairFailed: Set<String> = []
     /// Commands the repair removed but couldn't add back: name → (profile, needs the user's OK
@@ -771,33 +815,31 @@ final class AppStore: ObservableObject {
             }
         }
         guard !repairQueue.isEmpty else { return }
-        // A change can take two steps (remove, then add), and a repair starting between them makes
-        // the second fail. Waiting after the latest change lets its next step start first.
-        repairTask?.cancel()
-        repairTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled else { return }
-            self?.runNextRepair()
-        }
+        // After the change or read that found it; `runNextRepair` waits for an idle store.
+        Task { @MainActor [weak self] in self?.runNextRepair() }
     }
 
+    /// One repair at a time, each its own sequence, and only while nothing else is in flight
+    /// (no change running and no multi-step change between its steps). The next one starts when
+    /// this sequence ends.
     private func runNextRepair() {
-        guard !busy, snapshot != nil, let next = repairQueue.first else { return }
+        guard !busy, !inMultiStepChange, snapshot != nil, let next = repairQueue.first else { return }
         repairQueue.removeFirst()
         let key = "\(next.profileID)/\(next.name)"
-        let proceed: () -> Void = { Task { @MainActor [weak self] in self?.runNextRepair() } }
-        perform(.removeAlias(name: next.name), quiet: true) { [weak self] failure in
-            guard let self else { return }
-            if failure != nil { self.autoRepairFailed.insert(key); proceed(); return }
-            Task { @MainActor [weak self] in
-                self?.perform(.addAlias(name: next.name, profileID: next.profileID), quiet: true) { [weak self] failure in
-                    guard let self else { return }
-                    if failure != nil {
-                        // Never shadow without asking: the profile page offers the usual question.
-                        let shadow = self.lastError == .blocked(command: "alias.add")
-                        self.commandsToRestore[next.name] = (next.profileID, shadow)
+        inSequence { done in
+            perform(.removeAlias(name: next.name), quiet: true) { [weak self] failure in
+                guard let self else { done(); return }
+                if failure != nil { self.autoRepairFailed.insert(key); done(); return }
+                Task { @MainActor [weak self] in
+                    guard let self else { done(); return }
+                    self.perform(.addAlias(name: next.name, profileID: next.profileID), quiet: true) { [weak self] failure in
+                        if let self, failure != nil {
+                            // Never shadow without asking: the profile page offers the usual question.
+                            let shadow = self.lastError == .blocked(command: "alias.add")
+                            self.commandsToRestore[next.name] = (next.profileID, shadow)
+                        }
+                        done()
                     }
-                    proceed()
                 }
             }
         }
@@ -893,7 +935,7 @@ final class AppStore: ObservableObject {
                 if let completion { completion(text) } else if !quiet { message = text }
                 mutating = false
                 let value = try? await client.snapshot()
-                if generation == token, !Task.isCancelled { snapshot = value }
+                if generation == token, !Task.isCancelled { snapshot = value; scheduleAutoRepair() }
                 return
             }
             guard generation == token, !Task.isCancelled else { return }

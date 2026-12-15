@@ -14,13 +14,33 @@ final class AppStoreCommandTests: XCTestCase {
         let store = AppStore(client: FixtureLarpClient())
         await store.refresh()
         XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "3" }?.terminalCommand, "studio")
-        store.perform(.renameProfile(profileID: "3", newName: "studio2")) { failure in
-            if failure == nil { store.profileRenamed(from: "studio", to: "studio2", profileID: "3") }
-        }
+        var renamed: String??
+        store.renameProfile("3", from: "studio", to: "studio2") { renamed = .some($0) }
         await wait("the command follows the new name") {
             store.snapshot?.profiles.first { $0.id == "3" }?.terminalCommand == "studio2"
         }
         XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "3" }?.aliases, ["studio2"])
+        XCTAssertEqual(renamed, .some(nil))
+        await wait("the sequence ended") { !store.inMultiStepChange }
+    }
+
+    /// A user's two-step edit and a queued automatic repair never interrupt each other: the
+    /// repair waits until the edit's last step, then runs on its own.
+    func testAUserEditAndAQueuedRepairBothFinish() async throws {
+        let store = AppStore(client: FixtureLarpClient())
+        await store.refresh() // Queues the sample "work-agent" repair; it hasn't started yet.
+        let personal = try XCTUnwrap(store.snapshot?.profiles.first { $0.id == "1" })
+        store.setTerminalCommand("personal1", for: personal) // Starts first: remove, then add.
+        XCTAssertTrue(store.inMultiStepChange)
+        await wait("the edit and the repair both finished") {
+            !store.busy && !store.inMultiStepChange
+                && store.snapshot?.profiles.first { $0.id == "1" }?.terminalCommand == "personal1"
+                && store.snapshot?.profiles.first { $0.id == "2" }?.issues.isEmpty == true
+        }
+        XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "1" }?.aliases, ["personal1"])
+        XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "2" }?.aliases.contains("work-agent"), true)
+        XCTAssertTrue(store.commandsToRestore.isEmpty, "No command is left removed")
+        XCTAssertTrue(store.autoRepairFailed.isEmpty)
     }
 
     func testEditingTheCommandReplacesItAndAnEmptyFieldRemovesIt() async throws {

@@ -42,8 +42,13 @@ struct AddProfileSheet: View {
     private func add() {
         let new = trimmed(name)
         error = nil
-        store.perform(.addProfile(name: new, provider: provider)) { failure in
-            if let failure { error = failure } else { dismiss(); onAdded(new); store.profileCreated(new) }
+        // One sequence: create the profile, then give it its terminal command.
+        store.inSequence { done in
+            store.perform(.addProfile(name: new, provider: provider)) { failure in
+                if let failure { error = failure; done(); return }
+                dismiss(); onAdded(new)
+                store.profileCreated(new, done: done)
+            }
         }
     }
 }
@@ -70,13 +75,10 @@ struct RenameProfileSheet: View {
 
     var body: some View {
         EditSheet(title: "Rename Profile", confirm: "Rename", canConfirm: valid && !store.busy, error: $error) {
-            let (id, old, new) = (profile.id, profile.name, trimmed(name))
             error = nil
-            store.perform(.renameProfile(profileID: id, newName: new)) { failure in
-                if let failure { error = failure; return }
-                dismiss()
-                // The profile's own terminal command keeps matching its name.
-                store.profileRenamed(from: old, to: new, profileID: id)
+            // One sequence: the rename, then its same-name terminal command follows.
+            store.renameProfile(profile.id, from: profile.name, to: trimmed(name)) { failure in
+                if let failure { error = failure } else { dismiss() }
             }
         } content: {
             Section {
