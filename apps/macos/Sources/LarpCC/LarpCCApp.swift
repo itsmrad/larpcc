@@ -355,14 +355,19 @@ final class AppStore: ObservableObject {
                 self.message = "The terminal command “\(name)” couldn't be added. \(failure)"
                 return
             }
-            // Sample data never changes the user's shell or records the one-time question.
-            if !self.isFixture, !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
-                UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
-                self.terminalSetupOffer = name
-            } else {
-                let tool = self.snapshot?.profiles.first { $0.id == profileID }?.provider.toolName ?? "the command-line tool"
-                self.message = "In a new terminal window, type \(name) to open \(tool) in this profile."
-            }
+            self.announceCommand(name, profileID: profileID)
+        }
+    }
+
+    /// After a command is added: ask once about the terminal setup, otherwise say how to use it.
+    private func announceCommand(_ name: String, profileID: String) {
+        // Sample data never changes the user's shell or records the one-time question.
+        if !isFixture, !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
+            UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
+            terminalSetupOffer = name
+        } else {
+            let tool = snapshot?.profiles.first { $0.id == profileID }?.provider.toolName ?? "the command-line tool"
+            message = "In a new terminal window, type \(name) to open \(tool) in this profile."
         }
     }
 
@@ -405,22 +410,84 @@ final class AppStore: ObservableObject {
         if sequenceDepth == 0 { Task { @MainActor [weak self] in self?.runNextRepair() } }
     }
 
-    /// Removes a command, then adds `new` (if any), as one sequence. A failure is said plainly;
-    /// the profile page then shows the command larp really has.
+    private enum ReplaceOutcome {
+        case replaced, unchanged
+        case removeFailed(String)
+        case addFailed(String, needsShadow: Bool)
+    }
+
+    private func hasCommand(_ name: String) -> Bool {
+        snapshot?.profiles.contains { $0.aliases.contains(name) } == true
+    }
+
+    /// Runs `action` once the store is idle with a snapshot. After a Stop the snapshot is gone
+    /// until LarpCC reads the registry again, so that read is started if nobody else does.
+    private func whenIdle(_ action: @escaping () -> Void) {
+        Task { @MainActor [weak self] in
+            for attempt in 0..<300 {
+                guard let self else { return }
+                if !self.busy, self.snapshot != nil { action(); return }
+                if attempt == 5, !self.busy, self.snapshot == nil { self.startRefresh() }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            action() // Gave up waiting: the action reports its own failure.
+        }
+    }
+
+    /// Removes `old`, then adds `new` (empty: remove only), as one sequence. A Stop never leaves
+    /// a command removed: when the remove's outcome is unknown, LarpCC waits until it has read
+    /// the registry again and adds the command if `old` is gone.
+    private func runReplace(_ old: String, with new: String, profileID: String, quiet: Bool,
+                            outcome: @escaping (ReplaceOutcome) -> Void) {
+        inSequence { done in
+            let finish: (ReplaceOutcome) -> Void = { result in outcome(result); done() }
+            perform(.removeAlias(name: old), quiet: quiet) { [weak self] failure in
+                guard let self else { finish(.unchanged); return }
+                let unknown = failure != nil && self.lastError == .outcomeUnknown
+                if let failure, !unknown { finish(.removeFailed(failure)); return }
+                if new.isEmpty, !unknown { finish(.replaced); return }
+                self.whenIdle { [weak self] in
+                    guard let self else { finish(.unchanged); return }
+                    // A remove that didn't happen leaves everything as it was.
+                    if unknown, self.hasCommand(old) { finish(.unchanged); return }
+                    if new.isEmpty { finish(.replaced); return }
+                    self.perform(.addAlias(name: new, profileID: profileID), quiet: quiet) { [weak self] failure in
+                        guard let self, let failure else { finish(.replaced); return }
+                        if self.lastError == .outcomeUnknown {
+                            self.whenIdle { [weak self] in
+                                finish(self?.hasCommand(new) == true ? .replaced : .addFailed(failure, needsShadow: false))
+                            }
+                            return
+                        }
+                        finish(.addFailed(failure, needsShadow: self.lastError == .blocked(command: "alias.add")))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The user's own change: remove `old`, add `new`, and say what happened. A command that
+    /// ends up removed but not added back gets a row to set it up again.
     private func replaceTerminalCommand(_ old: String, with new: String, profileID: String,
                                         finished: @escaping () -> Void = {}) {
-        inSequence { done in
-            let end = { done(); finished() }
-            perform(.removeAlias(name: old)) { [weak self] failure in
-                guard let self else { end(); return }
-                if let failure {
-                    self.message = "The terminal command “\(old)” couldn't be changed. \(failure)"
-                    end(); return
-                }
-                guard !new.isEmpty else { self.message = "Terminal command “\(old)” removed."; end(); return }
-                Task { @MainActor [weak self] in
-                    guard let self else { end(); return }
-                    self.addTerminalCommand(new, profileID: profileID, finished: end)
+        runReplace(old, with: new, profileID: profileID, quiet: false) { [weak self] result in
+            defer { finished() }
+            guard let self else { return }
+            switch result {
+            case .replaced:
+                if new.isEmpty { self.message = "Terminal command “\(old)” removed." }
+                else { self.announceCommand(new, profileID: profileID) }
+            case .unchanged:
+                break
+            case let .removeFailed(failure):
+                self.message = "The terminal command “\(old)” couldn't be changed. \(failure)"
+            case let .addFailed(failure, needsShadow):
+                if needsShadow {
+                    self.message = nil
+                    self.shadowOffer = ShadowOffer(name: new, profileID: profileID)
+                } else {
+                    self.commandsToRestore[new] = (profileID, false)
+                    self.message = "The terminal command “\(new)” couldn't be added. \(failure)"
                 }
             }
         }
@@ -541,11 +608,13 @@ final class AppStore: ObservableObject {
     private let loadEmbedded: EmbeddedLoader
     /// True while the store should use the built-in larp; Refresh retries it until it is selected.
     private var usesEmbeddedLarp = false
-    init(client: any LarpClient, loadEmbedded: @escaping EmbeddedLoader = { try await AppStore.loadBundledLarp() }) {
+    /// `sampleData` marks a test client as sample data (no shell or defaults changes).
+    init(client: any LarpClient, loadEmbedded: @escaping EmbeddedLoader = { try await AppStore.loadBundledLarp() },
+         sampleData: Bool? = nil) {
         self.client = client
         self.loadEmbedded = loadEmbedded
         #if DEBUG
-        isFixture = client is FixtureLarpClient
+        isFixture = sampleData ?? (client is FixtureLarpClient)
         #endif
     }
 
@@ -726,13 +795,27 @@ final class AppStore: ObservableObject {
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
-    /// The running change's completion, so Stop can tell the sheet that started it.
-    private var pendingCompletion: ((String?) -> Void)?
+    /// The running change's completion, so Stop can tell the sheet that started it. It fires
+    /// exactly once, whichever comes first: the change's own end or Stop.
+    private final class PendingCompletion {
+        private var body: ((String?) -> Void)?
+        /// The change itself succeeded (only its follow-up read may still be running).
+        var succeeded = false
+        init(_ body: ((String?) -> Void)?) { self.body = body }
+        func fire(_ failure: String?) {
+            let call = body
+            body = nil
+            call?(failure)
+        }
+    }
+    private var pendingCompletion: PendingCompletion?
 
     func cancel() {
         let stopped = pendingCompletion
         pendingCompletion = nil
         let wasMutating = mutating
+        // A change that already succeeded (Stop during its follow-up read) is reported as done.
+        let changeDone = stopped?.succeeded == true
         generation += 1
         operation?.cancel(); operation = nil
         busy = false
@@ -744,9 +827,13 @@ final class AppStore: ObservableObject {
         mutating = false
         activity = nil
         installProgress = nil
-        lastError = wasMutating ? .outcomeUnknown : nil
-        // The sheet that started the change shows the outcome itself.
-        stopped?(wasMutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Nothing was changed.")
+        lastError = wasMutating && !changeDone ? .outcomeUnknown : nil
+        // The sheet (or sequence) that started the change gets its outcome exactly once.
+        if changeDone {
+            stopped?.fire(nil)
+        } else {
+            stopped?.fire(wasMutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Nothing was changed.")
+        }
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
     /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
@@ -826,21 +913,15 @@ final class AppStore: ObservableObject {
         guard !busy, !inMultiStepChange, snapshot != nil, let next = repairQueue.first else { return }
         repairQueue.removeFirst()
         let key = "\(next.profileID)/\(next.name)"
-        inSequence { done in
-            perform(.removeAlias(name: next.name), quiet: true) { [weak self] failure in
-                guard let self else { done(); return }
-                if failure != nil { self.autoRepairFailed.insert(key); done(); return }
-                Task { @MainActor [weak self] in
-                    guard let self else { done(); return }
-                    self.perform(.addAlias(name: next.name, profileID: next.profileID), quiet: true) { [weak self] failure in
-                        if let self, failure != nil {
-                            // Never shadow without asking: the profile page offers the usual question.
-                            let shadow = self.lastError == .blocked(command: "alias.add")
-                            self.commandsToRestore[next.name] = (next.profileID, shadow)
-                        }
-                        done()
-                    }
-                }
+        // Quiet, and its own sequence; the next repair starts when this one ends.
+        runReplace(next.name, with: next.name, profileID: next.profileID, quiet: true) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .replaced, .unchanged: break
+            case .removeFailed: self.autoRepairFailed.insert(key)
+            case let .addFailed(_, needsShadow):
+                // Never shadow without asking: the profile page offers the usual question.
+                self.commandsToRestore[next.name] = (next.profileID, needsShadow)
             }
         }
     }
@@ -907,7 +988,8 @@ final class AppStore: ObservableObject {
         activity = action.activityText
         generation += 1
         let token = generation
-        pendingCompletion = completion
+        let pending = PendingCompletion(completion)
+        pendingCompletion = pending
         operation = Task {
             defer {
                 if generation == token { busy = false; mutating = false; activity = nil; installProgress = nil; pendingCompletion = nil }
@@ -923,8 +1005,6 @@ final class AppStore: ObservableObject {
                 })
             } catch {
                 guard generation == token else { return }
-                // The change is over: Stop from here on must not report it a second time.
-                pendingCompletion = nil
                 lastError = error as? ClientError
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
                 // Every failed action can be copied as fixed diagnostics (command words only).
@@ -932,15 +1012,15 @@ final class AppStore: ObservableObject {
                 let failure = recorded?.command == action.commandWords ? recorded!
                     : LarpFailure(command: action.commandWords, status: nil, code: nil, error: LarpFailure.errorClass(error))
                 diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
-                if let completion { completion(text) } else if !quiet { message = text }
+                if completion != nil { pending.fire(text) } else if !quiet { message = text }
                 mutating = false
                 let value = try? await client.snapshot()
                 if generation == token, !Task.isCancelled { snapshot = value; scheduleAutoRepair() }
                 return
             }
+            pending.succeeded = true
             guard generation == token, !Task.isCancelled else { return }
             mutating = false
-            pendingCompletion = nil
             diagnostics = nil
             lastError = nil
             // The change succeeded; a failed follow-up read is reported on its own.
@@ -956,7 +1036,8 @@ final class AppStore: ObservableObject {
                 snapshot = nil
                 message = result + " Refresh failed — refresh to see the current state."
             }
-            completion?(nil)
+            // Kept until the follow-up read ends, so a Stop during it still reports (once).
+            pending.fire(nil)
         }
     }
 }

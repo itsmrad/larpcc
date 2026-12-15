@@ -82,6 +82,37 @@ final class AppStoreCommandTests: XCTestCase {
         XCTAssertTrue(commands.isSuperset(of: ["claude-personal", "work-agent", "studio"]), "\(commands)")
     }
 
+    /// Stop while the remove step's follow-up read runs: the sequence still ends, and the edit
+    /// still adds the new command once LarpCC has read the registry again.
+    func testStopDuringAnEditsFollowUpReadEndsTheSequenceAndKeepsTheCommand() async throws {
+        let client = SlowFollowUpClient()
+        let store = AppStore(client: client, sampleData: true)
+        await store.refresh()
+        // Let the sample's queued repair finish first, so the edit is the next change.
+        await wait("idle") {
+            !store.busy && !store.inMultiStepChange && store.snapshot?.profiles.first { $0.id == "2" }?.issues.isEmpty == true
+        }
+        let personal = try XCTUnwrap(store.snapshot?.profiles.first { $0.id == "1" })
+        await client.slowAfterNextChange()
+        store.setTerminalCommand("personal1", for: personal)
+        // The remove has finished; its follow-up read is still running.
+        await wait("in the follow-up read") { store.busy && !store.mutating }
+        XCTAssertTrue(store.inMultiStepChange)
+        store.cancel()
+        store.startRefresh() // As Stop does.
+        await wait("the sequence ended with the command in place") {
+            !store.busy && !store.inMultiStepChange
+                && store.snapshot?.profiles.first { $0.id == "1" }?.aliases == ["personal1"]
+        }
+        XCTAssertTrue(store.commandsToRestore.isEmpty)
+        // Nothing is stuck: the next change runs normally.
+        let updated = try XCTUnwrap(store.snapshot?.profiles.first { $0.id == "1" })
+        store.setTerminalCommand("personal2", for: updated)
+        await wait("a later edit works") {
+            !store.inMultiStepChange && store.snapshot?.profiles.first { $0.id == "1" }?.aliases == ["personal2"]
+        }
+    }
+
     func testOutdatedIssueTextNeverAsksToTypeACommand() {
         let issue = ProfileIssue.commandOutdated("work-agent")
         XCTAssertNotNil(issue.fixTitle)
@@ -111,3 +142,33 @@ private actor AllOutdatedClient: LarpClient {
     func rescanOnNextSnapshot() async {}
     func lastFailure() async -> LarpFailure? { nil }
 }
+
+/// Sample data whose read right after the next change is slow, so a test can Stop during it.
+private actor SlowFollowUpClient: LarpClient {
+    private let base = FixtureLarpClient()
+    private var slowNext = false
+    private var armed = false
+
+    func slowAfterNextChange() { armed = true }
+
+    func snapshot() async throws -> Snapshot {
+        if slowNext {
+            slowNext = false
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        return try await base.snapshot()
+    }
+    func perform(_ action: LarpAction) async throws -> String {
+        let result = try await base.perform(action)
+        if armed { armed = false; slowNext = true }
+        return result
+    }
+    func detectProviders(revision: String?) async throws -> ProviderDetection { try await base.detectProviders(revision: revision) }
+    func signInState(profileID: String, revision: String?) async throws -> SignInState {
+        try await base.signInState(profileID: profileID, revision: revision)
+    }
+    func usage(source: UsageSource) async throws -> [String: UsageReport] { [:] }
+    func rescanOnNextSnapshot() async {}
+    func lastFailure() async -> LarpFailure? { nil }
+}
+
