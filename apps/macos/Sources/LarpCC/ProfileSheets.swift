@@ -86,60 +86,8 @@ struct RenameProfileSheet: View {
     }
 }
 
-/// Binds a provider's desktop app (`app bind`) or command-line executable (`provider bind`).
-struct BindSheet: View {
+/// What a choose-install sheet sets: a provider's desktop app (`app bind`) or its
+/// command-line tool (`provider bind` / `provider install`). See `ChooseInstallSheet`.
+enum BindSheet {
     enum Kind { case app, tool }
-    @ObservedObject var store: AppStore
-    let provider: Provider
-    let kind: Kind
-    @State private var path = ""
-    @State private var version = ""
-    @State private var replace = false
-    @State private var error: String?
-    @Environment(\.dismiss) private var dismiss
-
-    private var label: String { kind == .app ? provider.desktopApp : "\(provider.rawValue) executable" }
-    private var versionValid: Bool {
-        version.isEmpty || LarpNames.isVersionLabel(version)
-    }
-    private var valid: Bool {
-        MCPInput.isAbsolutePath(path) && (kind == .tool || path.hasSuffix(".app")) && versionValid
-    }
-
-    var body: some View {
-        EditSheet(title: "Bind \(label)", confirm: "Bind", canConfirm: valid && !store.busy, error: $error) {
-            let action: LarpAction = kind == .app
-                ? .bindApp(provider: provider, path: path, version: version.isEmpty ? nil : version, replace: replace)
-                : .bindProvider(provider: provider, path: path, replace: replace)
-            submit(store, action, error: $error, dismiss: dismiss)
-        } content: {
-            Section {
-                LabeledContent {
-                    Button("Choose…") {
-                        if let chosen = choosePath(title: "Choose \(label)", application: kind == .app) { path = chosen }
-                    }
-                } label: {
-                    Text(kind == .app ? "Application" : "Executable")
-                    Text(path.isEmpty ? "None chosen" : path)
-                        .truncationMode(.middle)
-                        .foregroundStyle(SettingsTypography.supportingInk)
-                }
-                if kind == .app {
-                    TextField("Version label", text: $version, prompt: Text("Optional, e.g. 1.2.3"))
-                }
-                Toggle(isOn: $replace) {
-                    Text("Replace existing binding")
-                    Text("Required when \(provider.title) already has one.")
-                        .foregroundStyle(SettingsTypography.supportingInk)
-                }
-            } header: {
-                Text(kind == .app ? "\(provider.desktopApp) for \(provider.title) profiles" : "\(provider.title) command-line tool")
-            } footer: {
-                Text(kind == .app
-                     ? "This binding is shared by all \(provider.title) profiles. The optional version label is a note. Launching requires separate qualification."
-                     : "Larp uses the chosen executable for all \(provider.title) profiles.")
-                    .foregroundStyle(SettingsTypography.supportingInk)
-            }
-        }
-    }
 }

@@ -92,6 +92,8 @@ struct CLIEnvelope: Decodable {
         case mcp(MCPList), skills(SkillsList), matrix(Matrix), status(Status), mutation(Mutation), receipt(Receipt), text(String), version(String)
         case usage(WireUsage)
         case adopt(Adoption)
+        case importScan(ImportScan), importResult(ImportResult)
+        case managedInstall(ManagedInstallReceipt), managedVersions(ManagedVersions)
         init(from decoder: Decoder) throws { throw ClientError.invalidResponse }
     }
     enum CodingKeys: String, CodingKey { case schema, command, ok, revision, data, error }
@@ -117,6 +119,11 @@ struct CLIEnvelope: Decodable {
         case "app.open": data = .receipt(try Receipt(from: d))
         case "usage": data = .usage(try WireUsage(from: d))
         case "profile.adopt": data = .adopt(try Adoption(from: d))
+        case "skills.import.scan", "mcp.import.scan": data = .importScan(try ImportScan(from: d))
+        case "skills.import", "mcp.import": data = .importResult(try ImportResult(from: d))
+        case "provider.install": data = .managedInstall(try ManagedInstallReceipt(from: d))
+        case "provider.install.versions": data = .managedVersions(try ManagedVersions(from: d))
+        case "provider.uninstall": throw ClientError.invalidResponse
         case "help": data = .text(try TextData(from: d).text)
         case "version": data = .version(try VersionData(from: d).version)
         default: data = .mutation(try Mutation(from: d))
@@ -149,6 +156,14 @@ struct CLIEnvelope: Decodable {
             guard d.default_homes.allSatisfy({ ($0.profile != nil) == ($0.adopted || $0.drifted) && !($0.adopted && $0.drifted) })
             else { throw ClientError.invalidResponse }
             try unique(d.externalProfiles.map(\.id)); try unique(d.externalProfiles.map(\.name))
+        case let .importScan(scan):
+            try unique(scan.items.map(\.id)); try unique(scan.sources.map(\.id))
+            guard scan.items.allSatisfy({ item in scan.sources.contains { $0.id == item.source } && item.id.hasPrefix(item.source + ":") })
+            else { throw ClientError.invalidResponse }
+        case let .importResult(r): try unique(r.imported.map(\.id) + r.unchanged.map(\.id))
+        case let .managedInstall(r):
+            guard r.profile_id == nil, r.name == nil else { throw ClientError.invalidResponse }
+        case let .managedVersions(v): try unique(v.versions.map(\.version))
         case let .status(s): if let p = s.profile { try profiles([p]) }; try unique(s.detected_versions.map { $0.provider + "." + $0.surface })
         case let .mutation(m):
             let profileCommands = ["profile.add", "profile.rename", "profile.forget", "profile.delete", "profile.recover", "profile.surface", "alias.add", "alias.remove", "skills.enable", "skills.disable"]

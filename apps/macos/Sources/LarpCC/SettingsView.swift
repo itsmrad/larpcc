@@ -89,6 +89,8 @@ struct SettingsView: View {
                 }
             case .addServer: AddServerSheet(store: store)
             case .addSkill: AddSkillSheet(store: store)
+            case .importServers: ImportSheet(store: store, kind: .mcp)
+            case .importSkills: ImportSheet(store: store, kind: .skill)
             }
         }
         .onAppear { (AppearanceMode(rawValue: appearance) ?? .system).apply(); showRequestedProfile() }
@@ -334,10 +336,10 @@ struct SettingsView: View {
                     .keyboardShortcut(.cancelAction)
             } else {
                 if selection == .page(.mcp) || selection == .page(.skills) {
-                    Button { store.sheet = selection == .page(.mcp) ? .addServer : .addSkill } label: {
+                    Button { store.sheet = selection == .page(.mcp) ? .importServers : .importSkills } label: {
                         Label(selection == .page(.mcp) ? "Add Server" : "Add Skill", systemImage: "plus")
                     }
-                    .help(selection == .page(.mcp) ? "Add an MCP server" : "Add a skill folder")
+                    .help(selection == .page(.mcp) ? "Add MCP servers from your existing setup or by hand" : "Add skills from your existing setup or by hand")
                     .disabled(store.snapshot == nil)
                 }
                 Button { store.startRefresh(rescan: true) } label: { Label("Refresh", systemImage: "arrow.clockwise") }
@@ -362,6 +364,11 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(message)
+                    if store.diagnostics != nil {
+                        Button("Copy Diagnostics") { store.copyDiagnostics() }
+                            .controlSize(.small)
+                            .help("Copy fixed details about what failed, to share when asking for help")
+                    }
                     SettingsIconButton(title: "Dismiss message", symbol: "xmark", help: "Dismiss message") {
                         store.message = nil
                     }

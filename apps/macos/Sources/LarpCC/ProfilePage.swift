@@ -51,7 +51,8 @@ struct ProfilePage: View {
                         .foregroundStyle(SettingsTypography.supportingInk)
                 }
                 LabeledContent {
-                    Button("Bind…") { binding = BindTarget(provider: profile.provider, kind: .app) }
+                    Button("Choose…") { binding = BindTarget(provider: profile.provider, kind: .app) }
+                        .accessibilityLabel("Choose \(profile.provider.desktopApp)")
                         .disabledReason(bindingUnavailableReason)
                 } label: {
                     Text("\(profile.provider.desktopApp)")
@@ -171,7 +172,7 @@ struct ProfilePage: View {
         if profile.recoverable { return "Finish the interrupted delete first." }
         if bindingUnavailableReason != nil { return "Opening Claude.app requires desktop qualification." }
         if !profile.desktopEnabled { return "Turn on Desktop app to open it." }
-        if profile.desktopBinding?.state != .ok { return "Bind \(profile.provider.desktopApp) in Configuration first." }
+        if profile.desktopBinding?.state != .ok { return "Choose \(profile.provider.desktopApp) in Configuration first." }
         return nil
     }
 
@@ -187,7 +188,7 @@ struct ProfilePage: View {
             return [profile.desktopBinding?.displayPath, profile.desktopBinding.map(\.versionTitle)]
                 .compactMap { $0 }.joined(separator: " · ")
         case .invalid:
-            return "Binding needs attention. Choose Bind and replace it."
+            return "The app needs attention. Choose it again."
         default:
             return "No app bound. The binding is shared by all \(profile.provider.title) profiles."
         }
@@ -198,10 +199,10 @@ struct ProfilePage: View {
             return bindingUnavailableReason
         }
         if profile.desktopBinding?.state == .invalid {
-            return "Choose Bind in Configuration to replace the \(profile.provider.desktopApp) binding."
+            return "Choose in Configuration to switch to another \(profile.provider.desktopApp)."
         }
         if profile.desktopBinding?.state == .unbound {
-            return "Choose Bind in Configuration to link \(profile.provider.desktopApp)."
+            return "Choose \(profile.provider.desktopApp) in Configuration to use it."
         }
         if store.isFixture { return "This sample profile has a configuration warning." }
         return "In Terminal, run larp cc profile show \(profile.name) --json to check the folder, aliases and app binding."

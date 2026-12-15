@@ -10,6 +10,17 @@ struct ProcessOutput: Sendable { let stdout: Data; let status: Int32 }
 protocol CLITransport: Sendable {
     /// `mutation` runs without the read timeout: killing a CLI mid-transaction leaves an unknown outcome.
     func run(_ arguments: [String], mutation: Bool) async throws -> ProcessOutput
+    /// Only for `provider install --progress`: stderr must be progress events, which go to
+    /// `progress`. Every other call fails on any stderr output.
+    func run(_ arguments: [String], mutation: Bool,
+             progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> ProcessOutput
+}
+
+extension CLITransport {
+    func run(_ arguments: [String], mutation: Bool,
+             progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> ProcessOutput {
+        try await run(arguments, mutation: mutation)
+    }
 }
 
 // Identity is pinned to the explicitly chosen regular file, never resolved via PATH.
@@ -85,24 +96,35 @@ struct ProcessTransport: CLITransport {
         try await ProcessRunner.run(url: selected.url, arguments: arguments, timeout: mutation ? nil : 15,
                                     recheck: { try selected.recheck() })
     }
+    func run(_ arguments: [String], mutation: Bool,
+             progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> ProcessOutput {
+        try await ProcessRunner.run(url: selected.url, arguments: arguments, timeout: mutation ? nil : 15,
+                                    recheck: { try selected.recheck() }, progress: progress)
+    }
 }
 
 // Internal runner permits synthetic executables in tests; production only constructs ProcessTransport.
 enum ProcessRunner {
+    /// With `progress`, stderr is parsed as `provider install --progress` events instead of
+    /// failing the call; a malformed or oversized stream still fails it.
     static func run(url: URL, arguments: [String], timeout: TimeInterval? = 15,
-                    recheck: @escaping @Sendable () throws -> Void = {}) async throws -> ProcessOutput {
+                    recheck: @escaping @Sendable () throws -> Void = {},
+                    progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> ProcessOutput {
         let cancellation = CancellationFlag()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    do { continuation.resume(returning: try execute(url, arguments, timeout, cancellation, recheck)) }
+                    do { continuation.resume(returning: try execute(url, arguments, timeout, cancellation, recheck, progress)) }
                     catch { continuation.resume(throwing: error) }
                 }
             }
         }, onCancel: { cancellation.cancel() })
     }
     private static func execute(_ url: URL, _ arguments: [String], _ timeout: TimeInterval?,
-                                _ cancellation: CancellationFlag, _ recheck: () throws -> Void) throws -> ProcessOutput {
+                                _ cancellation: CancellationFlag, _ recheck: () throws -> Void,
+                                _ progress: (@Sendable (InstallProgress) -> Void)?) throws -> ProcessOutput {
+        var stream = InstallProgressStream()
+        var progressFailure: Error?
         let child = Process(), out = Pipe(), err = Pipe()
         child.executableURL = url; child.arguments = arguments
         child.standardOutput = out; child.standardError = err; child.standardInput = FileHandle.nullDevice
@@ -129,7 +151,8 @@ enum ProcessRunner {
                 stoppedAt = now
                 if child.isRunning { child.terminate() }
             }
-            if let stop = stoppedAt, now - stop > 0.25 {
+            // An install gets several seconds after SIGTERM to remove its staging folder.
+            if let stop = stoppedAt, now - stop > (progress != nil ? 5 : 0.25) {
                 if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) }
                 // Descendants may inherit pipes; never wait on or kill them.
                 ended = [true, true]
@@ -141,6 +164,10 @@ enum ProcessRunner {
                     counts[index] += n
                     if counts[index] > CLIContract.limit { failure = ClientError.outputLimit }
                     else if index == 0 { output.append(contentsOf: bytes.prefix(n)) }
+                    else if let progress, progressFailure == nil {
+                        // Never stop the install over its progress output; the call fails after it exits.
+                        do { try stream.feed(Data(bytes.prefix(n))).forEach(progress) } catch { progressFailure = error }
+                    }
                 } else if n == 0 { ended[index] = true }
                 else if errno != EAGAIN && errno != EINTR { failure = ClientError.invalidResponse; ended[index] = true }
             }
@@ -150,7 +177,12 @@ enum ProcessRunner {
         if let failure { throw failure }
         // Killed by the system (e.g. code signing) rather than exiting with a status.
         if child.terminationReason == .uncaughtSignal { throw ClientError.stopped }
-        guard counts[1] == 0 else { throw ClientError.invalidResponse }
+        if progress != nil {
+            if let progressFailure { throw progressFailure }
+            try stream.finish()
+        } else {
+            guard counts[1] == 0 else { throw ClientError.invalidResponse }
+        }
         return ProcessOutput(stdout: output, status: child.terminationStatus)
     }
 }

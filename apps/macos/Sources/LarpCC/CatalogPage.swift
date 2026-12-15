@@ -46,10 +46,10 @@ struct CatalogPage: View {
             if items.isEmpty {
                 Section {
                     LabeledContent {
-                        Button(kind == .mcp ? "Add Server…" : "Add Skill…") { store.sheet = kind == .mcp ? .addServer : .addSkill }
+                        Button(kind == .mcp ? "Add Servers…" : "Add Skills…") { store.sheet = kind == .mcp ? .importServers : .importSkills }
                     } label: {
                         Text(kind == .mcp ? "No MCP servers yet" : "No skills yet")
-                        Text(kind == .mcp ? "Add a server by its program or URL." : "Add a folder that contains SKILL.md.")
+                        Text(kind == .mcp ? "Bring in the servers you already use, or add one by hand." : "Bring in the skills you already use, or add a folder by hand.")
                             .foregroundStyle(SettingsTypography.supportingInk)
                     }
                 }

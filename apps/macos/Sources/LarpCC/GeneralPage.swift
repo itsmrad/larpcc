@@ -103,11 +103,14 @@ struct GeneralPage: View {
             Section {
                 ForEach(Provider.allCases, id: \.self) { provider in
                     LabeledContent {
-                        Button("Bind…") { binding = BindTarget(provider: provider, kind: .tool) }
+                        Button("Choose…") { binding = BindTarget(provider: provider, kind: .tool) }
+                            .accessibilityLabel("Choose which \(provider.toolName) to use")
                             .disabledReason(store.snapshot == nil ? "Local metadata must load before you can manage provider tools." : nil)
                     } label: {
-                        Text("\(provider.title) executable")
-                        Text("The \(provider.rawValue) program larp runs for \(provider.title) profiles.")
+                        Text(provider.toolName)
+                        Text(store.snapshot?.boundProviders.contains(provider) == true
+                             ? "In use for \(provider.title) profiles. Pick another copy or a fresh one managed by LarpCC."
+                             : "Not set up yet. Pick an installed copy or let LarpCC download a fresh one.")
                             .foregroundStyle(SettingsTypography.supportingInk)
                     }
                 }

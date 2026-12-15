@@ -35,10 +35,11 @@ struct LarpCCApp: App {
     var body: some Scene {
         Window("LarpCC", id: "settings") {
             settingsContent
+                .environment(\.appStore, store)
                 .themed()
                 .onAppear { fitWindowOnScreen() }
                 .background { UsageWindowVisibility(store: store, usageView: .settings) }
-                .background { SettingsWindowBehavior() }
+                .settingsWindowBehavior()
         }
         .defaultSize(width: 900, height: 680)
         // Only a minimum comes from the content, so height and diagonal drags work as well as width.
@@ -69,7 +70,20 @@ struct LarpCCApp: App {
 /// full screen (the green button zooms instead), as with the system's own Settings windows,
 /// and it stays freely resizable above its minimum. Tiling window managers treat a window that
 /// can't go full screen as a floating panel, so they don't tile it and snap its height back.
-/// The behavior is set when the content joins the window, before the window first shows.
+/// SwiftUI owns the window's collection behavior and rewrites it whenever the content's minimum
+/// size updates, so it has to be told through its own modifier; setting the NSWindow directly
+/// only lasts until then. macOS 14 has no such modifier and gets the direct setting.
+private extension View {
+    @ViewBuilder func settingsWindowBehavior() -> some View {
+        if #available(macOS 15, *) {
+            windowFullScreenBehavior(.disabled)
+        } else {
+            background { SettingsWindowBehavior() }
+        }
+    }
+}
+
+/// The macOS 14 fallback: sets the behavior when the content joins the window.
 private struct SettingsWindowBehavior: NSViewRepresentable {
     final class Probe: NSView {
         override func viewDidMoveToWindow() {
@@ -127,7 +141,7 @@ private struct NewProfileCommand: View {
 
 /// App-wide sheets, opened from the menu bar, toolbar or sidebar.
 enum AppSheet: String, Identifiable {
-    case addProfile, addServer, addSkill, onboarding
+    case addProfile, addServer, addSkill, importServers, importSkills, onboarding
     var id: String { rawValue }
 }
 
@@ -161,8 +175,44 @@ final class AppStore: ObservableObject {
             throw error
         }
     }
+    /// Reads larp's import scan for skills or MCP servers. Read only.
+    func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan {
+        try await read(kind == .skill ? "cc skills import" : "cc mcp import", revision: revision) {
+            try await $0.importScan(kind, revision: revision)
+        }
+    }
+
+    /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
+    func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
+        try await read("cc provider install", revision: revision) {
+            try await $0.managedVersions(provider, revision: revision)
+        }
+    }
+
+    /// Runs one read against the current snapshot and records fixed diagnostics if it fails.
+    private func read<T>(_ command: String, revision: String?,
+                         _ body: (any LarpClient) async throws -> T) async throws -> T {
+        guard let snapshot, snapshot.revision == revision else { throw ClientError.staleSelection }
+        let token = generation
+        do {
+            let value = try await body(client)
+            guard generation == token else { throw ClientError.conflict }
+            return value
+        } catch {
+            let recorded = await client.lastFailure()
+            let failure = recorded?.command == command ? recorded!
+                : LarpFailure(command: command, status: nil, code: nil, error: LarpFailure.errorClass(error))
+            diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+            throw error
+        }
+    }
+
     @Published var snapshot: Snapshot?
     @Published var busy = false
+    /// What the running change is doing, in plain words, for progress rows.
+    @Published private(set) var activity: String?
+    /// The latest install progress event while a fresh copy downloads.
+    @Published private(set) var installProgress: InstallProgress?
     @Published var message: String?
     /// A profile the menu bar asked Settings to show.
     @Published var requestedProfileID: String?
@@ -207,6 +257,7 @@ final class AppStore: ObservableObject {
         #if DEBUG
         if !CommandLine.arguments.contains("--embedded-larp") {
             let store = AppStore(client: FixtureLarpClient())
+            SettingsSnapshot.store = store
             // `--settings-notice=<text>` shows a message bar, e.g. to check a long one in the resize check.
             if let notice = CommandLine.arguments.first(where: { $0.hasPrefix("--settings-notice=") }) {
                 store.message = String(notice.dropFirst("--settings-notice=".count))
@@ -375,7 +426,13 @@ final class AppStore: ObservableObject {
     /// True while a change (not a read) is running; Cancel then warns before stopping it.
     @Published private(set) var mutating = false
 
+    /// The running change's completion, so Stop can tell the sheet that started it.
+    private var pendingCompletion: ((String?) -> Void)?
+
     func cancel() {
+        let stopped = pendingCompletion
+        pendingCompletion = nil
+        let wasMutating = mutating
         generation += 1
         operation?.cancel(); operation = nil
         busy = false
@@ -385,6 +442,10 @@ final class AppStore: ObservableObject {
         usage = [:]; usageError = nil
         message = mutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Refresh before choosing another action."
         mutating = false
+        activity = nil
+        installProgress = nil
+        // The sheet that started the change shows the outcome itself.
+        stopped?(wasMutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Nothing was changed.")
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
     /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
@@ -458,16 +519,31 @@ final class AppStore: ObservableObject {
         guard !busy, snapshot != nil else { completion?("Refresh before trying again."); return }
         busy = true
         mutating = true
+        activity = action.activityText
         generation += 1
         let token = generation
+        pendingCompletion = completion
         operation = Task {
-            defer { if generation == token { busy = false; mutating = false } }
+            defer {
+                if generation == token { busy = false; mutating = false; activity = nil; installProgress = nil; pendingCompletion = nil }
+            }
             let result: String
             do {
-                result = try await client.perform(action)
+                result = try await client.perform(action, progress: { [weak self] event in
+                    // Re-capture weakly: the outer weak `self` is a var, which a Task shouldn't capture.
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == token, self.mutating else { return }
+                        self.installProgress = event
+                    }
+                })
             } catch {
                 guard generation == token else { return }
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
+                // Every failed action can be copied as fixed diagnostics (command words only).
+                let recorded = await client.lastFailure()
+                let failure = recorded?.command == action.commandWords ? recorded!
+                    : LarpFailure(command: action.commandWords, status: nil, code: nil, error: LarpFailure.errorClass(error))
+                diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
                 if let completion { completion(text) } else { message = text }
                 mutating = false
                 let value = try? await client.snapshot()
@@ -476,6 +552,7 @@ final class AppStore: ObservableObject {
             }
             guard generation == token, !Task.isCancelled else { return }
             mutating = false
+            diagnostics = nil
             // The change succeeded; a failed follow-up read is reported on its own.
             do {
                 let value = try await client.snapshot()
@@ -539,5 +616,28 @@ enum LarpSelfCheck {
         private var stored: (Int32, String) = (1, "failed: no result")
         var value: (Int32, String) { lock.lock(); defer { lock.unlock() }; return stored }
         func set(_ value: (Int32, String)) { lock.lock(); stored = value; lock.unlock() }
+    }
+}
+
+extension Provider {
+    /// The command-line tool's name, e.g. "Claude Code".
+    var toolName: String { self == .claude ? "Claude Code" : "Codex" }
+}
+
+extension LarpAction {
+    /// What the app tells the user while this action runs.
+    var activityText: String {
+        switch self {
+        case let .installProvider(provider, _):
+            return "Downloading and checking \(provider.toolName)… This can take a few minutes."
+        case let .bindProvider(provider, _, _): return "Connecting \(provider.toolName)…"
+        case let .bindApp(provider, _, _, _): return "Connecting \(provider.desktopApp)…"
+        case let .importItems(kind, ids):
+            return "Importing \(ids.count) \(kind == .skill ? "skill" : "server")\(ids.count == 1 ? "" : "s")…"
+        case .adopt: return "Adding your existing account…"
+        case .delete: return "Deleting the profile…"
+        case .addProfile: return "Creating the profile…"
+        default: return "Saving…"
+        }
     }
 }

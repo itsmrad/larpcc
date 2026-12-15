@@ -17,7 +17,11 @@ public actor ProcessLarpClient: LarpClient {
     /// Runs `body` for one larp call and records how it failed, in fixed terms.
     private func recording<T>(_ command: String, _ body: () async throws -> T) async throws -> T {
         lastStatus = nil; lastCode = nil
-        do { return try await body() } catch {
+        do {
+            let value = try await body()
+            failure = nil
+            return value
+        } catch {
             failure = LarpFailure(command: command, status: lastStatus, code: lastCode, error: LarpFailure.errorClass(error))
             throw error
         }
@@ -57,27 +61,39 @@ public actor ProcessLarpClient: LarpClient {
     }
     init(transport: any CLITransport) { self.transport = transport }
 
-    private func request(_ path: [String], revision: String? = nil, mutation: Bool = false) async throws -> CLIEnvelope {
+    /// `command` is the envelope discriminator when it isn't the first two words (e.g. `mcp.import.scan`).
+    private func request(_ path: [String], revision: String? = nil, mutation: Bool = false,
+                         command: String? = nil,
+                         progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> CLIEnvelope {
         try await recording((["cc"] + path.prefix(2)).joined(separator: " ")) {
-            try await send(path, revision: revision, mutation: mutation)
+            try await send(path, revision: revision, mutation: mutation, command: command, progress: progress)
         }
     }
 
-    private func send(_ path: [String], revision: String?, mutation: Bool) async throws -> CLIEnvelope {
+    private func send(_ path: [String], revision: String?, mutation: Bool, command: String? = nil,
+                      progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> CLIEnvelope {
         var argv = ["cc"] + path + ["--json"]
         if let revision { argv += ["--expected-revision", revision] }
         let result: ProcessOutput
         do {
-            result = try await transport.run(argv, mutation: mutation)
+            // Only `provider install --progress` may write to stderr, and only progress events.
+            if let progress, path.starts(with: ["provider", "install"]), path.contains("--progress") {
+                result = try await transport.run(argv, mutation: mutation, progress: progress)
+            } else {
+                result = try await transport.run(argv, mutation: mutation)
+            }
             try Task.checkCancellation()
         } catch where mutation && (error is CancellationError || error as? ClientError == .timedOut) {
             // The CLI may have committed part of the change before it stopped.
+            throw ClientError.outcomeUnknown
+        } catch let error as ClientError where mutation && progress != nil && (error == .invalidResponse || error == .outputLimit) {
+            // Bad progress output: the install itself ran to its end, so its outcome is unknown.
             throw ClientError.outcomeUnknown
         }
         lastStatus = result.status
         let e = try CLIContract.decode(result.stdout, exit: result.status)
         lastCode = e.error?.code
-        let expected = path.prefix(2).joined(separator: ".")
+        let expected = command ?? path.prefix(2).joined(separator: ".")
         if !e.ok, e.command == "parse" {
             // Unknown command, or arguments this build rejects? Its own help tells them apart.
             throw await commandExists(path) ? ClientError.refused(code: "usage") : ClientError.unsupportedCommand
@@ -215,6 +231,25 @@ public actor ProcessLarpClient: LarpClient {
         return result
     }
 
+    /// What could be imported from the user's existing setup (read only).
+    public func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan {
+        guard let revision, displayed?.revision == revision else { throw ClientError.staleSelection }
+        let noun = kind == .skill ? "skills" : "mcp"
+        let result = try await request([noun, "import", "--scan"], revision: revision, command: "\(noun).import.scan")
+        guard result.revision == revision else { throw ClientError.conflict }
+        guard case let .importScan(scan) = result.data else { throw ClientError.invalidResponse }
+        return scan
+    }
+
+    /// The copies LarpCC keeps for a provider. Without `--yes` nothing is downloaded or contacted.
+    public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
+        guard let revision, displayed?.revision == revision else { throw ClientError.staleSelection }
+        let result = try await request(["provider", "install", provider.rawValue, "--list-versions"],
+                                       command: "provider.install.versions")
+        guard case let .managedVersions(versions) = result.data, versions.provider == provider else { throw ClientError.invalidResponse }
+        return versions
+    }
+
     private func detect(revision: String) async throws -> ProviderDetection {
         let result = try await request(["provider", "detect"], revision: revision)
         guard result.revision == revision else { throw ClientError.conflict }
@@ -325,6 +360,19 @@ public actor ProcessLarpClient: LarpClient {
         case let .bindProvider(provider, path, replace):
             guard MCPInput.isAbsolutePath(path) else { throw ClientError.invalidInput }
             return ["provider", "bind", provider.rawValue, path] + (replace ? ["--replace"] : [])
+        case let .installProvider(provider, version):
+            // The user confirmed this in the app, which is the consent `--yes` records. LarpCC
+            // downloads the official release (or reuses `version` it already keeps), checks it
+            // and uses it for every profile.
+            if let version {
+                guard ManagedVersions.isVersion(version) else { throw ClientError.invalidInput }
+                return ["provider", "install", provider.rawValue, "--version", version, "--replace", "--yes"]
+            }
+            return ["provider", "install", provider.rawValue, "--replace", "--yes"]
+        case let .importItems(kind, ids):
+            guard !ids.isEmpty, ids.count <= 256, Set(ids).count == ids.count,
+                  ids.allSatisfy({ ImportIDs.isValid($0, kind: kind) }) else { throw ClientError.invalidInput }
+            return [kind == .skill ? "skills" : "mcp", "import"] + ids
         case let .addAlias(alias, id, desktop, shadow):
             guard LarpNames.isValidAlias(alias, shadow: shadow) else { throw ClientError.invalidName }
             return ["alias", "add", alias, try name(id)] + (desktop ? ["--desktop"] : []) + (shadow ? ["--shadow"] : [])
@@ -354,6 +402,10 @@ public actor ProcessLarpClient: LarpClient {
         }
     }
     public func perform(_ action: LarpAction) async throws -> String {
+        try await perform(action, progress: { _ in })
+    }
+
+    public func perform(_ action: LarpAction, progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> String {
         guard let state = displayed, let revision = state.revision else { throw ClientError.staleSelection }
         if case let .adopt(providers) = action {
             guard !providers.isEmpty, Set(providers).count == providers.count else { throw ClientError.invalidInput }
@@ -365,13 +417,36 @@ public actor ProcessLarpClient: LarpClient {
         generation += 1
         let token = generation
         displayed = nil // One user intent consumes one snapshot; never retry after a conflict.
-        let result = try await request(args, revision: revision, mutation: true)
+        let installing: Bool
+        if case .installProvider = action { installing = true } else { installing = false }
+        let result: CLIEnvelope
+        do {
+            result = try await request(installing ? args + ["--progress"] : args, revision: revision, mutation: true,
+                                       progress: installing ? progress : nil)
+        } catch let error as ClientError where installing {
+            // Install-specific wording for refusals that read oddly in general terms.
+            switch error {
+            case .refused(code: "busy"): throw ClientError.refused(code: "install_busy")
+            case .refused(code: "not_found"): throw ClientError.refused(code: "install_not_found")
+            case .unsupportedCommand: throw ClientError.refused(code: "install_unsupported")
+            default: throw error
+            }
+        }
         guard token == generation else { throw ClientError.staleSelection }
         if case let .receipt(r) = result.data {
             // The receipt must describe the profile that was asked to open.
             guard case let .open(requested, _) = action, r.profile_id == requested,
                   state.profiles.contains(where: { $0.id == requested && $0.provider.rawValue == r.provider }) else { throw ClientError.invalidResponse }
             return "Larp reports local app \(r.outcome). Authentication, readiness and isolation were not observed."
+        }
+        if case let .managedInstall(receipt) = result.data {
+            guard case let .installProvider(provider, version) = action, receipt.install.provider == provider,
+                  version == nil || receipt.install.version == version else { throw ClientError.invalidResponse }
+            return receipt.message
+        }
+        if case let .importResult(imports) = result.data {
+            guard case let .importItems(kind, _) = action else { throw ClientError.invalidResponse }
+            return imports.message(kind: kind)
         }
         if case let .mutation(m) = result.data, !m.warnings.isEmpty {
             return (["Larp updated local metadata."] + m.warnings.map { Self.warningText(code: $0.code, message: $0.message) }).joined(separator: " ")

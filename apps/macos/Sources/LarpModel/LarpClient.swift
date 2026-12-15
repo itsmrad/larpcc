@@ -165,6 +165,11 @@ public enum LarpAction: Sendable {
     case open(profileID: String, surface: Surface)
     case bindApp(provider: Provider, path: String, version: String?, replace: Bool)
     case bindProvider(provider: Provider, path: String, replace: Bool)
+    /// `provider install <provider>`: LarpCC downloads, checks and keeps its own copy, then uses it.
+    /// `version` reuses a copy LarpCC already keeps (`--version V`); nil asks larp to pick one.
+    case installProvider(provider: Provider, version: String? = nil)
+    /// `skills import ID…` / `mcp import ID…` for items from the matching import scan.
+    case importItems(kind: CatalogKind, ids: [String])
     case addAlias(name: String, profileID: String, desktop: Bool = false, shadow: Bool = false)
     case removeAlias(name: String)
     case addServer(name: String, transport: MCPTransport)
@@ -193,7 +198,7 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .invalidInput: return "Check the entered values. Nothing was changed."
         case .unsupportedCommand: return "This action is not supported by this larp yet. Nothing was changed."
-        case .outcomeUnknown: return "Outcome unknown — refresh to see the current state."
+        case .outcomeUnknown: return "LarpCC couldn't confirm whether this finished. Check the current state before trying again."
         case let .blocked(command):
             switch command {
             case "profile.forget": return "Larp can't forget this profile yet. Remove its command names and shared items first."
@@ -222,6 +227,16 @@ public enum ClientError: Error, LocalizedError, Sendable, Equatable {
             case "external_profile": return "LarpCC doesn't change existing accounts."
             case "not_owned": return "That folder is owned by another user, so it can't be added."
             case "unsafe_home": return "LarpCC can't add that folder safely."
+            case "install_busy": return "Another download of this tool is already running. Wait for it to finish, then try again."
+            case "install_unsupported": return "LarpCC can't download a fresh copy on this Mac. Nothing was changed."
+            case "install_not_found": return "That version isn't available from the publisher. Nothing was changed."
+            case "offline": return "LarpCC can't reach the download server. Check your internet connection and try again. Nothing was changed."
+            case "network": return "The download didn't finish. Try again. Nothing was changed."
+            case "checksum_mismatch": return "The download didn't match the official checksum, so LarpCC discarded it. Nothing was changed."
+            case "import_not_found": return "A selected item is no longer there. Scan again and choose again."
+            case "import_unsupported": return "A selected item can't be imported. Scan again to see why."
+            case "import_changed": return "LarpCC already has a different item with that name. Remove it first, then import again."
+            case "import_duplicate": return "Two selected items have the same name. Choose only one of them."
             default: return "Larp refused the operation. Check local metadata and recovery state."
             }
         case .invalidName: return "Use a new lowercase name: letters, digits, - or _, up to 32 characters."
@@ -354,12 +369,27 @@ public protocol LarpClient: Sendable {
     func detectProviders(revision: String?) async throws -> ProviderDetection
     func snapshot() async throws -> Snapshot
     func perform(_ action: LarpAction) async throws -> String
+    /// `perform` with progress events; only `installProvider` reports any.
+    func perform(_ action: LarpAction, progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> String
     /// Usage limits keyed by profile ID; profiles with no data are absent.
     func usage(source: UsageSource) async throws -> [String: UsageReport]
     /// Makes the next snapshot scan again instead of reusing cached discovery (an explicit Refresh).
     func rescanOnNextSnapshot() async
     /// The last larp call that failed, for "Copy Diagnostics".
     func lastFailure() async -> LarpFailure?
+    /// What could be imported from the user's existing setup. Read only.
+    func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan
+    /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
+    func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions
+}
+
+extension LarpClient {
+    /// `perform` with progress events; only `installProvider` reports any.
+    public func perform(_ action: LarpAction, progress: @escaping @Sendable (InstallProgress) -> Void) async throws -> String {
+        try await perform(action)
+    }
+    public func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan { throw ClientError.unsupportedCommand }
+    public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions { throw ClientError.unsupportedCommand }
 }
 
 
@@ -387,6 +417,8 @@ public struct LarpFailure: Sendable, Equatable {
 public actor FixtureLarpClient: LarpClient {
     private var state: Snapshot
     private var providerPaths: [Provider: String] = [:]
+    private var managedCopies: Set<Provider> = []
+    private static func managedPath(_ provider: Provider) -> String { "/fixture/LarpCC/tools/\(provider.rawValue)/bin/\(provider.rawValue)" }
     private static let claudeApp = DesktopBinding(state: .ok, displayPath: "/Applications/Claude.app", detectedVersion: nil, recordedVersion: nil)
     private static let chatGPTApp = DesktopBinding(state: .unbound, displayPath: nil, detectedVersion: nil, recordedVersion: nil)
     public init() {
@@ -418,13 +450,15 @@ public actor FixtureLarpClient: LarpClient {
 
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard revision == state.revision else { throw ClientError.conflict }
+        var executables: [ProviderDetection.Executable] = [
+            sampleExecutable(.claude, "/opt/homebrew/bin/claude", kind: "homebrew", reason: nil),
+            sampleExecutable(.codex, "/usr/local/bin/codex", kind: "npm", reason: nil),
+            sampleExecutable(.codex, "/fixture/shared/bin/codex", kind: "unknown", reason: "is writable by group or other users")
+        ]
+        executables.sort { $0.bound && !$1.bound }
         return ProviderDetection(
             skipped: [.init()],
-            executables: [
-                sampleExecutable(.claude, "/opt/homebrew/bin/claude", kind: "homebrew", reason: nil),
-                sampleExecutable(.codex, "/usr/local/bin/codex", kind: "npm", reason: nil),
-                sampleExecutable(.codex, "/fixture/shared/bin/codex", kind: "unknown", reason: "writable directory")
-            ].sorted { $0.bound && !$1.bound },
+            executables: executables,
             desktop_apps: [
                 .init(provider: .claude, path: "/Applications/Claude.app", resolved_path: "/Applications/Claude.app",
                       bundle_id: nil, version: nil, code_requirement: "unavailable"),
@@ -445,9 +479,48 @@ public actor FixtureLarpClient: LarpClient {
     private func sampleExecutable(_ provider: Provider, _ path: String, kind: String,
                                   reason: String?) -> ProviderDetection.Executable {
         .init(provider: provider, path: path, resolved_path: path,
-              identity: .init(kind: "unix", dev: "1", ino: "1"), size: "1024", install_kind: kind,
+              identity: .init(kind: "unix", dev: "1", ino: String(path.count)), size: "1024", install_kind: kind,
               bindable: reason == nil, bind_reason: reason, qualified: false, bound: providerPaths[provider] == path,
               sha256: nil, cdhash: nil, version: "unapproved", version_diagnostic: "version_unapproved")
+    }
+
+    public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
+        guard revision == state.revision else { throw ClientError.conflict }
+        guard managedCopies.contains(provider) else { return ManagedVersions(provider: provider, versions: []) }
+        let path = Self.managedPath(provider)
+        return ManagedVersions(provider: provider, versions: [
+            .init(version: "1.0.0", qualified: false, installed: true, bound: providerPaths[provider] == path, path: path)
+        ])
+    }
+
+    /// Sample sources: one usable skill, one already imported, one link that can't be imported;
+    /// MCP: a web server, one that needs a secret, and an npx server that isn't importable yet.
+    public func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan {
+        guard revision == state.revision else { throw ClientError.conflict }
+        func item(_ id: String, _ state: String, _ reason: String? = nil, transport: String? = nil,
+                  setup: [String] = [], files: Int? = nil) -> ImportScan.Item {
+            let name = String(id.split(separator: ":").last!)
+            let existing = (kind == .skill ? self.state.skills : self.state.servers).contains { $0.id == name }
+            let current = state == "new" && existing ? "imported" : state
+            return .init(id: id, source: String(id.split(separator: ":").first!), name: name, state: current, reason: reason,
+                         transport: kind == .mcp ? transport : nil, needs_setup: kind == .mcp ? !setup.isEmpty : nil,
+                         env_refs: kind == .mcp ? setup : nil, header_refs: kind == .mcp ? [] : nil,
+                         setup: kind == .mcp ? setup : nil, files: kind == .skill ? files : nil)
+        }
+        if kind == .skill {
+            return ImportScan(sources: [.init(id: "claude", provider: .claude, path: "/Users/sample/.claude/skills", state: "ok"),
+                                        .init(id: "codex", provider: .codex, path: "/Users/sample/.codex/skills", state: "absent"),
+                                        .init(id: "agents", provider: nil, path: "/Users/sample/.agents/skills", state: "ok")],
+                              items: [item("claude:brainstorm", "new", files: 2), item("claude:code-review", "new", files: 1),
+                                      item("claude:linked", "unsupported", "symlink"),
+                                      item("agents:pdf-tools", "new", files: 4)])
+        }
+        return ImportScan(sources: [.init(id: "claude", provider: .claude, path: "/Users/sample/.claude.json", state: "ok"),
+                                    .init(id: "codex", provider: .codex, path: "/Users/sample/.codex/config.toml", state: "ok")],
+                          items: [item("claude:docs", "new", transport: "http"),
+                                  item("claude:search", "new", transport: "stdio", setup: ["SEARCH_API_KEY"]),
+                                  item("claude:browser", "unsupported", "command_path", transport: "stdio"),
+                                  item("codex:local-tools", "new", transport: "stdio")])
     }
 
     public func perform(_ action: LarpAction) async throws -> String {
@@ -525,6 +598,31 @@ public actor FixtureLarpClient: LarpClient {
             if providerPaths[provider] != nil, !replace { throw ClientError.alreadyBound }
             providerPaths[provider] = path
             state.boundProviders.insert(provider)
+        case let .installProvider(provider, _):
+            // Sample only: nothing is downloaded. The new copy is kept and used at once.
+            managedCopies.insert(provider)
+            providerPaths[provider] = Self.managedPath(provider)
+            state.boundProviders.insert(provider)
+            return "Sample: a fresh \(provider.title) copy is ready. Nothing was downloaded."
+        case let .importItems(kind, ids):
+            let scan = try await importScan(kind, revision: state.revision)
+            var added: [String] = []
+            for id in ids {
+                guard let item = scan.items.first(where: { $0.id == id }) else { throw ClientError.refused(code: "import_not_found") }
+                guard item.importable, let name = item.name else { throw ClientError.refused(code: "import_unsupported") }
+                added.append(name)
+            }
+            guard Set(added).count == added.count else { throw ClientError.refused(code: "import_duplicate") }
+            let active = Set(state.profiles.filter(\.cliEnabled).map(\.id))
+            for name in added {
+                if kind == .skill {
+                    state.skills.append(CatalogItem(id: name, subtitle: "Shared skill · sample", profileIDs: active))
+                } else {
+                    state.servers.append(CatalogItem(id: name, subtitle: "Imported · sample", profileIDs: state.syncNewServers ? active : []))
+                }
+            }
+            state.skills.sort { $0.id < $1.id }; state.servers.sort { $0.id < $1.id }
+            return "Sample: imported \(added.count) item\(added.count == 1 ? "" : "s") in memory. No files were changed."
         case let .open(id, _):
             _ = try index(id)
             throw ClientError.qualificationPending
@@ -599,5 +697,40 @@ extension LarpAction {
              let .open(id, _), let .addAlias(_, id, _, _), let .setCatalog(_, _, id, _): return id
         default: return nil
         }
+    }
+}
+
+extension LarpAction {
+    /// The larp command words this action runs, for diagnostics (never its arguments or paths).
+    public var commandWords: String {
+        let words: String
+        switch self {
+        case .addProfile: words = "profile add"
+        case .renameProfile: words = "profile rename"
+        case .setSurface: words = "profile surface"
+        case .delete: words = "profile delete"
+        case .forget: words = "profile forget"
+        case .recover: words = "profile recover"
+        case .migrate: words = "profile migrate"
+        case .adopt: words = "profile adopt"
+        case .open: words = "app open"
+        case .bindApp: words = "app bind"
+        case .bindProvider: words = "provider bind"
+        case .installProvider: words = "provider install"
+        case let .importItems(kind, _): words = kind == .skill ? "skills import" : "mcp import"
+        case .addAlias: words = "alias add"
+        case .removeAlias: words = "alias remove"
+        case .addServer: words = "mcp add"
+        case .removeServer: words = "mcp remove"
+        case let .setServerForAll(_, enabled): words = enabled ? "mcp enable" : "mcp disable"
+        case .setSyncNewServers: words = "mcp sync-all"
+        case .syncServers: words = "mcp sync"
+        case .addSkill: words = "skills add"
+        case .removeSkill: words = "skills remove"
+        case .syncSkills: words = "skills sync"
+        case let .setCatalog(kind, _, _, enabled):
+            words = (kind == .mcp ? "mcp " : "skills ") + (enabled ? "enable" : "disable")
+        }
+        return "cc " + words
     }
 }
