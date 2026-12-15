@@ -94,7 +94,7 @@ struct SettingsView: View {
         .onAppear { (AppearanceMode(rawValue: appearance) ?? .system).apply(); showRequestedProfile() }
         .onChange(of: store.requestedProfileID) { _, _ in showRequestedProfile() }
         .onChange(of: appearance) { _, value in (AppearanceMode(rawValue: value) ?? .system).apply() }
-        .onChange(of: store.snapshot?.profiles.map(\.id)) { _, ids in
+        .onChange(of: store.snapshot.map { $0.profiles.map(\.id) + $0.externalProfiles.map(\.id) }) { _, ids in
             // Leave a profile page only once the profile is really gone (e.g. after Delete).
             if case let .profile(id) = selection, let ids, !ids.contains(id) { selection = .page(.general) }
             showRequestedProfile()
@@ -154,7 +154,7 @@ struct SettingsView: View {
     private func showRequestedProfile() {
         guard let id = store.requestedProfileID, let profiles = store.snapshot?.profiles else { return }
         store.requestedProfileID = nil
-        guard profiles.contains(where: { $0.id == id }) else { return }
+        guard profiles.contains(where: { $0.id == id }) || store.snapshot?.externalProfiles.contains(where: { $0.id == id }) == true else { return }
         search = ""
         selection = .profile(id)
     }
@@ -164,6 +164,9 @@ struct SettingsView: View {
         let pages = SettingsPage.allCases.filter { matches($0.title + " " + $0.keywords, query: query) }
         let profiles = store.snapshot?.profiles.filter {
             matches($0.name + " " + $0.provider.title + " " + $0.aliases.joined(separator: " "), query: query)
+        } ?? []
+        let externals = store.snapshot?.externalProfiles.filter {
+            matches($0.name + " " + $0.provider.title + " existing account", query: query)
         } ?? []
 
         return List(selection: $selection) {
@@ -177,7 +180,7 @@ struct SettingsView: View {
             }
             if store.snapshot != nil {
                 Section {
-                    if profiles.isEmpty, !query.isEmpty {
+                    if profiles.isEmpty, externals.isEmpty, !query.isEmpty {
                         Text(pages.isEmpty ? "No results" : "No matching profiles")
                             .font(SettingsTypography.supporting)
                             .foregroundStyle(SettingsTypography.supportingInk)
@@ -185,6 +188,10 @@ struct SettingsView: View {
                     }
                     ForEach(profiles) { profile in
                         ProfileSidebarRow(profile: profile, usage: store.usage[profile.id])
+                            .tag(Selection.profile(profile.id))
+                    }
+                    ForEach(externals) { profile in
+                        ExternalSidebarRow(profile: profile)
                             .tag(Selection.profile(profile.id))
                     }
                 } header: {
@@ -237,7 +244,7 @@ struct SettingsView: View {
     private var title: String {
         switch selection {
         case let .page(page): return page.title
-        case let .profile(id): return store.snapshot?.profiles.first { $0.id == id }?.name ?? "Profile"
+        case let .profile(id): return store.snapshot?.profileName(id) ?? "Profile"
         case nil: return "LarpCC"
         }
     }
@@ -261,6 +268,9 @@ struct SettingsView: View {
                 if let snapshot = store.snapshot {
                     if let profile = snapshot.profiles.first(where: { $0.id == id }) {
                         ProfilePage(store: store, snapshot: snapshot, profile: profile)
+                            .id(profile.id)
+                    } else if let profile = snapshot.externalProfiles.first(where: { $0.id == id }) {
+                        ExternalProfilePage(store: store, profile: profile)
                             .id(profile.id)
                     } else {
                         UnavailablePane(title: "Profile unavailable", symbol: "person.crop.circle.badge.questionmark",
@@ -361,7 +371,7 @@ struct SettingsView: View {
 
     private func exists(_ target: Selection) -> Bool {
         guard case let .profile(id) = target else { return true }
-        return store.snapshot?.profiles.contains { $0.id == id } ?? false
+        return store.snapshot?.profileName(id) != nil
     }
 
     /// Steps through history, skipping profiles that no longer exist.
@@ -395,6 +405,28 @@ private struct ProfileSidebarRow: View {
             SidebarReadiness(readiness: profile.readiness)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// An adopted default home: the provider's own folder, which LarpCC never changes.
+private struct ExternalSidebarRow: View {
+    let profile: ExternalProfile
+    @Environment(\.theme) private var theme
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProviderGlyph(provider: profile.provider, size: theme.tokens.sidebarIconSize - 4)
+                .accessibilityHidden(true)
+            Text(profile.name).lineLimit(1)
+            Spacer(minLength: SettingsSpacing.tight)
+            Text("Existing")
+                .font(SettingsTypography.caption)
+                .foregroundStyle(prominence == .increased ? Color.white : SettingsTypography.supportingInk)
+        }
+        .help("Existing account: \(profile.provider.title)'s default home")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(profile.name), \(profile.provider.title), existing account")
     }
 }
 

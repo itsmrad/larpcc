@@ -47,17 +47,22 @@ struct AddProfileSheet: View {
 
 struct RenameProfileSheet: View {
     @ObservedObject var store: AppStore
-    let profile: Profile
+    let profile: (id: String, name: String)
     @State private var name: String
     @State private var error: String?
     @FocusState private var nameFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(store: AppStore, profile: Profile) {
-        self.store = store; self.profile = profile
-        _name = State(initialValue: profile.name)
+    init(store: AppStore, id: String, name: String) {
+        self.store = store; self.profile = (id, name)
+        _name = State(initialValue: name)
     }
-    private var taken: Bool { store.snapshot?.profiles.contains { $0.name == trimmed(name) && $0.id != profile.id } ?? false }
+    private var taken: Bool {
+        guard let snapshot = store.snapshot else { return false }
+        let new = trimmed(name)
+        return snapshot.profiles.contains { $0.name == new && $0.id != profile.id }
+            || snapshot.externalProfiles.contains { $0.name == new && $0.id != profile.id }
+    }
     private var valid: Bool { LarpNames.isValidProfile(trimmed(name)) && !taken && trimmed(name) != profile.name }
 
     var body: some View {

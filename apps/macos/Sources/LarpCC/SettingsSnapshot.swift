@@ -17,7 +17,8 @@ enum SettingsSnapshot {
     static func runIfRequested() {
         if CommandLine.arguments.contains("--sample-profile-ids") {
             Task {
-                let ids = (try? await FixtureLarpClient().snapshot().profiles.map(\.id)) ?? []
+                let snapshot = try? await FixtureLarpClient().snapshot()
+                let ids = (snapshot?.profiles.map(\.id) ?? []) + (snapshot?.externalProfiles.map(\.id) ?? [])
                 print(ids.joined(separator: "\n"))
                 exit(ids.isEmpty ? 1 : 0)
             }

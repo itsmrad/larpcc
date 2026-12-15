@@ -95,7 +95,7 @@ struct ProfilePage: View {
             }
         }
         .themedFormStyle()
-        .sheet(isPresented: $renaming) { RenameProfileSheet(store: store, profile: profile) }
+        .sheet(isPresented: $renaming) { RenameProfileSheet(store: store, id: profile.id, name: profile.name) }
         .bindSheet($binding, store: store)
         .confirming($confirmation, store: store)
         .confirmationDialog("Delete “\(profile.name)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {

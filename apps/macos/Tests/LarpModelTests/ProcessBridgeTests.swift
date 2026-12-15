@@ -151,7 +151,31 @@ final class ProcessBridgeTests: XCTestCase {
         XCTAssertEqual(snapshot.desktopBindings[.claude]?.displayPath, "/Applications/Claude.app")
         let calls = await transport.calls
         XCTAssertTrue(calls.contains(["cc", "provider", "list", "--json", "--expected-revision", "7"]))
-        XCTAssertFalse(calls.contains { $0.prefix(3) == ["cc", "provider", "detect"] })
+        // Discovery only adds existing accounts; its revision differs here, so none are listed.
+        XCTAssertEqual(snapshot.externalProfiles, [])
+    }
+    func testExistingAccountsComeFromDetectionAndTakeOnlyRenameAndForget() async throws {
+        let transport = try RecordingTransport(mode: "external")
+        let client = ProcessLarpClient(transport: transport)
+        let snapshot = try await client.snapshot()
+        XCTAssertEqual(snapshot.externalProfiles, [ExternalProfile(id: "3", name: "claude-default", provider: .claude)])
+        XCTAssertEqual(snapshot.profileName("3"), "claude-default")
+        XCTAssertEqual(try ProcessLarpClient.arguments(.renameProfile(profileID: "3", newName: "mine"), snapshot: snapshot),
+                       ["profile", "rename", "claude-default", "mine"])
+        XCTAssertEqual(try ProcessLarpClient.arguments(.forget(profileID: "3"), snapshot: snapshot),
+                       ["profile", "forget", "claude-default", "--yes"])
+        for action: LarpAction in [.delete(profileID: "3"), .setSurface(profileID: "3", surface: .cli, enabled: true),
+                                   .addAlias(name: "mine", profileID: "3")] {
+            XCTAssertThrowsError(try ProcessLarpClient.arguments(action, snapshot: snapshot)) {
+                XCTAssertEqual($0 as? ClientError, .refused(code: "external_profile"))
+            }
+        }
+        XCTAssertEqual(try ProcessLarpClient.arguments(.adoptExisting, snapshot: snapshot), ["profile", "adopt", "--all-detected"])
+        let message = try await client.perform(.adoptExisting)
+        XCTAssertEqual(message, "Added existing account: claude-default.")
+        XCTAssertEqual(AdoptionText.message(adopted: [], nameTaken: [.codex]),
+                       "A profile named codex-default already exists; rename it to add your existing account.")
+        XCTAssertEqual(ClientError.refused(code: "external_profile").errorDescription, "LarpCC doesn't change existing accounts.")
     }
 
     func testMixedRevisionAndDanglingSwitchRefuse() async throws {
@@ -281,6 +305,10 @@ private actor RecordingTransport: CLITransport {
         }
         if reused, command == "profile.delete" { replacementDeletes += 1 }
         var e = examples.first { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
+        if mode == "external", command == "provider.detect" {
+            e = examples.last { $0["command"] as? String == command && $0["ok"] as? Bool == true }!
+            e["revision"] = "7"
+        }
         if mode == "mixed", command == "mcp.matrix" { e["revision"] = "8" }
         if mode == "mixed-bindings", command == "provider.list" { e["revision"] = "8" }
         if mode == "desktop-binding", command == "provider.list" {

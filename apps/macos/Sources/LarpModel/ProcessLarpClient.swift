@@ -106,6 +106,14 @@ public actor ProcessLarpClient: LarpClient {
         let s = try await request(["skills", "matrix"], revision: revision)
         let list = try await request(["mcp", "list"], revision: revision)
         let skills = try await request(["skills", "list"], revision: revision)
+        // Adopted default homes are listed only by `provider detect`. A failed scan leaves them out.
+        var externals: [ExternalProfile] = []
+        if let detect = try? await request(["provider", "detect"], revision: revision), detect.revision == revision,
+           case let .providerDetect(detection) = detect.data {
+            externals = detection.externalProfiles
+            guard Set(externals.map(\.id)).isDisjoint(with: profiles.map(\.id)),
+                  Set(externals.map(\.name)).isDisjoint(with: profiles.map(\.name)) else { throw ClientError.invalidResponse }
+        }
         guard case let .matrix(mcp) = m.data, case let .matrix(skill) = s.data,
               case let .mcp(metadata) = list.data, case let .skills(skillMetadata) = skills.data else { throw ClientError.invalidResponse }
         let columns = profiles.map { Column(id: $0.id, name: $0.name, provider: $0.provider) }
@@ -126,7 +134,8 @@ public actor ProcessLarpClient: LarpClient {
                                                    detectedVersion: $0.desktop_binding.detected_version, recordedVersion: $0.desktop_binding.recorded_version),
                     recoverable: $0.state == "deleting")
         }, servers: catalog(mcp), skills: catalog(skill), syncNewServers: metadata.sync_all,
-           dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) })
+           dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) },
+           externalProfiles: externals)
         for entry in bindings {
             guard let provider = Provider(rawValue: entry.provider) else { throw ClientError.invalidResponse }
             if entry.surface == "cli", entry.binding.state == "ok" {
@@ -175,6 +184,16 @@ public actor ProcessLarpClient: LarpClient {
             guard let p = snapshot.profiles.first(where: { $0.id == id }) else { throw ClientError.staleSelection }
             return p.name
         }
+        // Existing accounts only take rename and forget; everything else stays with managed profiles.
+        if let external = snapshot.externalProfiles.first(where: { $0.id == action.profileID }) {
+            switch action {
+            case let .renameProfile(_, new):
+                guard LarpNames.isValidProfile(new) else { throw ClientError.invalidName }
+                return ["profile", "rename", external.name, new]
+            case .forget: return ["profile", "forget", external.name, "--yes"]
+            default: throw ClientError.refused(code: "external_profile")
+            }
+        }
         func server(_ item: String) throws -> String {
             guard snapshot.servers.contains(where: { $0.id == item }) else { throw ClientError.staleSelection }
             return item
@@ -195,6 +214,7 @@ public actor ProcessLarpClient: LarpClient {
         case let .forget(id): return ["profile", "forget", try name(id), "--yes"]
         case let .recover(id): return ["profile", "recover", try name(id), "--yes"]
         case .migrate: return ["profile", "migrate"]
+        case .adoptExisting: return ["profile", "adopt", "--all-detected"]
         case let .open(id, surface):
             guard surface == .desktop else { throw ClientError.commandUnavailable }
             return ["app", "open", try name(id)]
@@ -250,6 +270,10 @@ public actor ProcessLarpClient: LarpClient {
             guard case let .open(requested, _) = action, r.profile_id == requested,
                   state.profiles.contains(where: { $0.id == requested && $0.provider.rawValue == r.provider }) else { throw ClientError.invalidResponse }
             return "Larp reports local app \(r.outcome). Authentication, readiness and isolation were not observed."
+        }
+        if case let .adopt(a) = result.data {
+            return AdoptionText.message(adopted: a.adopted.map(\.name),
+                                        nameTaken: a.skipped.filter { $0.reason == "name_taken" }.map(\.provider))
         }
         if case let .mutation(m) = result.data, !m.warnings.isEmpty {
             return (["Larp updated local metadata."] + m.warnings.map { Self.warningText(code: $0.code, message: $0.message) }).joined(separator: " ")

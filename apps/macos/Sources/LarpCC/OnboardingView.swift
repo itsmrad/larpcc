@@ -40,6 +40,8 @@ struct OnboardingView: View {
     @State private var profileName: String?
     @State private var providerBindings: Set<Provider> = []
     @State private var desktopBindings: Set<Provider> = []
+    @State private var confirmingAdopt = false
+    @State private var adoptMessage: String?
 
     init(store: AppStore, step: OnboardingStep = .welcome) {
         self.store = store
@@ -119,6 +121,12 @@ struct OnboardingView: View {
                 step = .done
             }
         }
+        .confirmationDialog(adoptTitle, isPresented: $confirmingAdopt, titleVisibility: .visible) {
+            Button("Add") { adopt() }.disabled(store.busy)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("LarpCC adds \(adoptNames) as \(adoptCount == 1 ? "a profile that uses your existing folder" : "profiles that use your existing folders"). It never changes, moves or copies those folders.")
+        }
         .sheet(item: $binding) { target in
             SetupBindingSheet(store: store, target: target) {
                 if target.desktop { desktopBindings.insert(target.provider) }
@@ -184,6 +192,7 @@ struct OnboardingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsSpacing.inset) {
                     if step == .providers {
+                        existingAccounts(scan)
                         ForEach(Provider.allCases, id: \.self) { provider in
                             providerRows(provider, in: scan)
                         }
@@ -201,6 +210,56 @@ struct OnboardingView: View {
         } else {
             LoadingPane(title: "Finding local installations…").frame(height: 210)
         }
+    }
+
+    /// The providers' own default homes. Adding them needs one confirmation; nothing is silent.
+    @ViewBuilder private func existingAccounts(_ scan: ProviderDetection) -> some View {
+        let present = scan.default_homes.filter(\.present)
+        if !present.isEmpty {
+            VStack(alignment: .leading, spacing: SettingsSpacing.inline) {
+                HStack {
+                    Text("Existing accounts").font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if !scan.adoptableHomes.isEmpty {
+                        Button(scan.adoptableHomes.count == 1 ? "Add Existing Account…" : "Add Existing Accounts…") {
+                            confirmingAdopt = true
+                        }
+                        .disabled(store.busy || store.snapshot?.revision != loadedKey?.revision)
+                    }
+                }
+                ForEach(present, id: \.provider) { home in
+                    VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
+                        Text(toolName(home.provider)).font(SettingsTypography.heading)
+                        pathLabel(home.path)
+                        supporting(homeStatus(home))
+                    }
+                }
+                supporting("LarpCC uses these folders as they are and never changes them.")
+                if let adoptMessage { supporting(adoptMessage) }
+            }
+            .padding(SettingsSpacing.control)
+            .sectionBox(theme.tokens)
+        }
+    }
+
+    private func homeStatus(_ home: ProviderDetection.DefaultHome) -> String {
+        if let profile = home.profile { return "Added as \(profile.name)" }
+        if home.owner_matches == false { return "Owned by another user · Can't be added" }
+        return "Not added yet"
+    }
+
+    private var adoptable: [ProviderDetection.DefaultHome] {
+        loadedKey == scanKey ? scan?.adoptableHomes ?? [] : []
+    }
+    private var adoptCount: Int { adoptable.count }
+    private var adoptNames: String { adoptable.map { "\($0.provider.rawValue)-default" }.joined(separator: " and ") }
+    private var adoptTitle: String {
+        "Add your existing \(adoptable.map { toolName($0.provider) }.joined(separator: " and ")) account\(adoptCount == 1 ? "" : "s")?"
+    }
+
+    private func adopt() {
+        adoptMessage = nil
+        store.perform(.adoptExisting) { failure in adoptMessage = failure ?? store.message }
     }
 
     private func providerRows(_ provider: Provider, in scan: ProviderDetection) -> some View {
