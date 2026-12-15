@@ -78,7 +78,10 @@ enum SettingsSnapshot {
                 && size.height <= visible.height
         }
         if high - low < 20 || targets.isEmpty { log("resize: screen too small to test resizing"); return false }
-        var passed = fullScreenNone && window.styleMask.contains(.resizable)
+        // The minimum comes from the content; a long message must never raise it past this.
+        let sensibleMinimum = minimum.height <= 600 && minimum.width <= 760
+        if !sensibleMinimum { log("resize: minimum \(minimum) is too large") }
+        var passed = fullScreenNone && sensibleMinimum && window.styleMask.contains(.resizable)
         for (name, size) in targets {
             let allowed = window.delegate?.windowWillResize?(window, to: size) ?? size
             var frame = window.frame

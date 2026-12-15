@@ -140,13 +140,16 @@ struct SettingsView: View {
 
     private var detailColumn: some View {
         detail
+            // Inside the column's minimum width: when SwiftUI works out the window's minimum size
+            // it proposes a tiny width, and the message would wrap per character into a bar
+            // thousands of points tall that pins the window's height.
+            .safeAreaInset(edge: .bottom, spacing: 0) { messageBar }
             // Minimum on the detail column, not the split view: a split-view
             // minimum makes the detail snap instead of resizing as the sidebar slides in.
             // No maximum: the window resizes freely in both directions above the minimum.
             .frame(minWidth: 460, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
             .navigationTitle(title)
             .toolbar { toolbar }
-            .safeAreaInset(edge: .bottom, spacing: 0) { messageBar }
     }
 
     /// Shows the profile the menu bar asked for. Without metadata the request waits for it;
@@ -352,10 +355,13 @@ struct SettingsView: View {
                 HStack(spacing: SettingsSpacing.inline) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
                         .accessibilityHidden(true)
+                    // At most four lines, so a long message can never set the window's minimum height.
                     Text(message)
                         .font(SettingsTypography.supporting)
+                        .lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(message)
                     SettingsIconButton(title: "Dismiss message", symbol: "xmark", help: "Dismiss message") {
                         store.message = nil
                     }

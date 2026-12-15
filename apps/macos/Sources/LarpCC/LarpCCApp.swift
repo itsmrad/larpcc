@@ -84,9 +84,10 @@ private struct SettingsWindowBehavior: NSViewRepresentable {
     func updateNSView(_ view: Probe, context: Context) {}
 }
 
-/// Keeps the window fully on the screen it opens on, in case a restored or
-/// default frame lands partly off-screen (e.g. after a display change). It runs only when the
-/// Settings content appears (opening the window), never during or after a resize.
+/// Keeps the window fully on the screen it opens on, in case a restored or default frame lands
+/// partly off-screen or is taller than the screen (e.g. a frame saved before a display change).
+/// It runs only when the Settings content appears (opening the window), never during or after
+/// a resize.
 @MainActor private func fitWindowOnScreen() {
     DispatchQueue.main.async {
         for window in NSApp.windows where window.isVisible && window.styleMask.contains(.titled) {
@@ -204,7 +205,14 @@ final class AppStore: ObservableObject {
     /// sample data unless launched with `--embedded-larp`.
     static func launch() -> AppStore {
         #if DEBUG
-        if !CommandLine.arguments.contains("--embedded-larp") { return AppStore(client: FixtureLarpClient()) }
+        if !CommandLine.arguments.contains("--embedded-larp") {
+            let store = AppStore(client: FixtureLarpClient())
+            // `--settings-notice=<text>` shows a message bar, e.g. to check a long one in the resize check.
+            if let notice = CommandLine.arguments.first(where: { $0.hasPrefix("--settings-notice=") }) {
+                store.message = String(notice.dropFirst("--settings-notice=".count))
+            }
+            return store
+        }
         #endif
         let store = AppStore(client: UnavailableLarpClient())
         store.useEmbeddedLarp()
