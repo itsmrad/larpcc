@@ -1,0 +1,119 @@
+# Stage 26 — Import existing skills and MCP servers (D64)
+
+D64 partially reverses D1 for one narrow case. With the user's consent, Larp CC
+reads a fixed set of non-credential files in the provider homes and copies
+skills and reference-only MCP definitions into its own catalog. It never links
+to a source, never edits a source, never executes anything, and never imports
+an MCP environment value, header value or token. macOS and Linux only; Windows
+and `--host` return `unsupported` (exit 2) before any read.
+
+```text
+larp cc skills import --scan
+larp cc skills import ID... [--expected-revision R]
+larp cc mcp import --scan [--project DIR]...
+larp cc mcp import ID... [--project DIR]... [--expected-revision R]
+```
+
+`--scan` and IDs are mutually exclusive; one is required. At most 256 IDs,
+no duplicates, each matching the scan ID grammar, else `usage` (exit 2).
+`--project` is repeatable (at most 16) and names a directory whose `.mcp.json`
+is read; it must be absolute. JSON shapes are in
+[CLI v1](../contracts/cli-v1.md#import-existing-skills-and-mcp-stage-26-additive).
+
+## Homes
+
+For each provider the home is the adopted external profile's recorded home
+([stage 24](24-adopt-existing.md)) when one exists, else the default home
+(`$CLAUDE_CONFIG_DIR` or `~/.claude`; `$CODEX_HOME` or `~/.codex`). The stage 24
+refusals apply to every source: `relative_env`, `data_root_overlap`,
+`home_dir`, `shared_home`, `not_owned`. An adopted record whose home no longer
+has the recorded identity makes that provider's sources `refused`/`drifted`.
+
+## Sources (exactly these, nothing else)
+
+| Source ID | What is read | Vendor reference |
+| --- | --- | --- |
+| `claude` (skills) | `<claude home>/skills/<name>/` | [Claude Code skills](https://code.claude.com/docs/en/skills): personal skills at `~/.claude/skills/<name>/SKILL.md`; [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) relocates the config directory. |
+| `codex` (skills) | `<codex home>/skills/<name>/` | [Codex skills](https://learn.chatgpt.com/docs/build-skills); `$CODEX_HOME/skills` is the deprecated user location Codex still loads ([host_roots.rs](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)). |
+| `agents` (skills) | `$HOME/.agents/skills/<name>/` | Codex user skills (`$HOME/.agents/skills`, same references), and the canonical global directory of the skills.sh installer ([vercel-labs/skills](https://github.com/vercel-labs/skills), `src/agents/definitions.ts`, `getCanonicalSkillsDir`). Its Claude Code global directory is `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`, already the `claude` source. Its Codex global directory is `~/.agents/skills`. |
+| `claude` (MCP) | top-level `mcpServers` of `.claude.json`: `$HOME/.claude.json` when the home is `$HOME/.claude`, else `<home>/.claude.json` (a `CLAUDE_CONFIG_DIR` home) | [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp): user scope lives in `~/.claude.json`; [`.claude/` directory](https://code.claude.com/docs/en/claude-directory): `CLAUDE_CONFIG_DIR` moves `.claude.json`. Per-project (`projects.*.mcpServers`, local scope) entries are never read. |
+| `codex` (MCP) | `[mcp_servers.<name>]` of `<codex home>/config.toml` | [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), `RawMcpServerConfig` in [mcp_types.rs](https://github.com/openai/codex/blob/main/codex-rs/config/src/mcp_types.rs). |
+| `project-<12 hex>` (MCP) | top-level `mcpServers` of `<DIR>/.mcp.json` for each `--project DIR` | Claude Code project scope, same reference. The ID is the first 12 hex digits of SHA-256 over the absolute `DIR` as given. |
+
+Skill directory entries that are symlinks are listed as `unsupported`/`symlink`
+and never followed. The skills.sh installer symlinks `~/.claude/skills/<name>`
+to `~/.agents/skills/<name>` by default, so the real copy appears under the
+`agents` source. Entries whose names start with `.` (such as Codex's bundled
+`.system`) or have credential shapes (`auth.json`, `*.pem`, `id_*`) are skipped
+without being listed or opened. A source with more than 256 entries is refused
+with `too_many`.
+
+## Strict reading rules
+
+- Only the files and keys above. No other file in a home is opened. Credential
+  files (`.credentials.json`, `auth.json`), the Keychain, sessions, history,
+  logs and project directories are never opened; tests prove this with FIFO
+  sentinels.
+- `.claude.json`, `.mcp.json` and `config.toml` are opened no-follow, must be
+  regular files owned by the user and at most 16 MiB, and are parsed in memory.
+  Everything except the `mcpServers` / `mcp_servers` value is discarded during
+  parsing; it is never stored, logged or printed. Parse failures report only
+  `invalid`.
+- Skills are read through the `skills add` package reader: no-follow,
+  regular files only, no symlinks or hardlinks, no dot or credential names,
+  1,000 files / 16 MiB / 16 levels, portable names. The bytes are hashed and
+  **copied** into the managed store; the source is never linked.
+- MCP: only the command path, arguments, environment variable **names** and
+  `env_http_headers` / `${VAR}` header references are kept. Environment
+  values, header values, `bearer_token` and every other field are dropped.
+
+## MCP mapping
+
+| Source field | Result |
+| --- | --- |
+| Claude `type` absent or `stdio`, Codex `command` | stdio: `command` must be absolute and an existing file, `args` must pass the stage 07 allowlist (`--stdio`, `--transport=stdio`) |
+| Claude `type` `http`, `streamable-http`, `sse`; Codex `url` | http: the stage 07 URL rules (https, path exactly `/mcp` or `/sse`) |
+| Claude `env` key with value exactly `${KEY}`; Codex `env_vars` | env reference `KEY` |
+| Claude `env` key with any other value; Codex `env` key | env reference `KEY`, listed in `setup` (`needs_setup:true`): the user must provide `KEY` themselves |
+| Claude `headers` value exactly `${VAR}`; Codex `env_http_headers` | header reference `HEADER=VAR` |
+| Any other header value; Codex `http_headers` | `unsupported`/`literal_header` |
+| Codex `bearer_token_env_var`, `bearer_token` | `unsupported`/`bearer_token` |
+| Codex `startup_timeout_sec`, `startup_timeout_ms`, `tool_timeout_sec`, `enabled`, `required`, `name` | ignored |
+| Any other field (`cwd`, tool filters, OAuth, helpers, Claude `ws`) | `unsupported`/`option` or `transport` |
+
+Names are ASCII-lowercased and must then satisfy the catalog name grammar, else
+`unsupported`/`name` with a null name and an opaque ID. Two entries of one
+source that lowercase to the same name are both `unsupported`/`collision`.
+
+## States and idempotence
+
+Each scanned item is compared with the current catalog by name:
+`new` (absent), `imported` (identical: same skill digest or same MCP
+definition), `changed` (the name holds different content) or `unsupported`
+(with a reason). Re-scanning after an import shows the item as `imported`.
+
+`import ID...` performs a fresh scan, then checks every selected ID before the
+first write: `import_not_found` (not in the scan), `import_unsupported`
+(unsupported item or refused source), `import_changed` (the catalog has
+different content under that name; remove it first), `import_duplicate` (two
+selected IDs share a name with different content). Any refusal leaves the
+catalog unchanged. `imported` items are reported as `unchanged`.
+
+Revision discipline: `--expected-revision` is checked before the scan. Each
+item then commits in its own skills/MCP transaction, in the order given, each
+expecting the revision the previous one produced, so a concurrent writer makes
+the import stop with `conflict`. If a later item fails, earlier ones stay
+imported and the error is returned; a re-scan shows them as `imported`.
+
+New skills follow the stage 06 defaults (enabled for every active CLI profile).
+New MCP servers follow the stage 07 `sync_all` value (off by default:
+disabled everywhere). Imported entries are ordinary catalog entries: list,
+matrix, enable/disable, remove and host catalog sharing treat them as any other.
+
+## Tests
+
+`cargo test --workspace --locked stage26_` with synthetic homes only (`HOME`,
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` pointed at temporary directories).
+Credential files and a session file are FIFO sentinels, so any open would hang.
+`.claude.json` carries fake account fields and literal env values that must
+never appear in output or in the data root.

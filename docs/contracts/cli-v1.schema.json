@@ -628,7 +628,11 @@
             "statusline_unverifiable",
             "external_profile",
             "not_owned",
-            "unsafe_home"
+            "unsafe_home",
+            "import_not_found",
+            "import_unsupported",
+            "import_changed",
+            "import_duplicate"
           ]
         },
         "message": {
@@ -1842,6 +1846,503 @@
         "adopted",
         "drifted",
         "profile"
+      ],
+      "additionalProperties": false
+    },
+    "importSkillSource": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "enum": [
+            "claude",
+            "codex",
+            "agents"
+          ]
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/provider"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "ok",
+            "absent",
+            "refused"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "relative_env",
+                "data_root_overlap",
+                "home_dir",
+                "shared_home",
+                "not_owned",
+                "drifted",
+                "unsafe_path",
+                "too_many",
+                "too_large",
+                "invalid"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "path",
+        "state",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "importMcpSource": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(claude|codex|project-[0-9a-f]{12})$"
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "kind": {
+          "enum": [
+            "claude_user",
+            "codex_config",
+            "claude_project"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "ok",
+            "absent",
+            "refused"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "relative_env",
+                "data_root_overlap",
+                "home_dir",
+                "shared_home",
+                "not_owned",
+                "drifted",
+                "unsafe_path",
+                "too_many",
+                "too_large",
+                "invalid"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "kind",
+        "path",
+        "state",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "importSkillItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(claude|codex|agents):(~[0-9a-f]{12}|[a-z][a-z0-9_-]{0,31})$"
+        },
+        "source": {
+          "enum": [
+            "claude",
+            "codex",
+            "agents"
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "new",
+            "imported",
+            "changed",
+            "unsupported"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "name",
+                "collision",
+                "symlink",
+                "not_directory",
+                "missing_skill_md",
+                "unsafe_path",
+                "too_large",
+                "unreadable"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16777216
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16777216
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "name",
+        "state",
+        "reason",
+        "sha256",
+        "files",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "importMcpItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(claude|codex|project-[0-9a-f]{12}):(~[0-9a-f]{12}|[a-z][a-z0-9_-]{0,31})$"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(claude|codex|project-[0-9a-f]{12})$"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "enum": [
+                "stdio",
+                "http"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "new",
+            "imported",
+            "changed",
+            "unsupported"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "name",
+                "collision",
+                "transport",
+                "command_path",
+                "args",
+                "url",
+                "literal_header",
+                "bearer_token",
+                "option",
+                "env_name",
+                "secret_literal",
+                "too_many_refs",
+                "invalid"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "needs_setup": {
+          "type": "boolean"
+        },
+        "env_refs": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+          }
+        },
+        "header_refs": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"
+          }
+        },
+        "setup": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "name",
+        "transport",
+        "state",
+        "reason",
+        "needs_setup",
+        "env_refs",
+        "header_refs",
+        "setup"
+      ],
+      "additionalProperties": false
+    },
+    "skillsImportScan": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/importSkillSource"
+          }
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 768,
+          "items": {
+            "$ref": "#/$defs/importSkillItem"
+          }
+        }
+      },
+      "required": [
+        "sources",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "mcpImportScan": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "maxItems": 18,
+          "items": {
+            "$ref": "#/$defs/importMcpSource"
+          }
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 4608,
+          "items": {
+            "$ref": "#/$defs/importMcpItem"
+          }
+        }
+      },
+      "required": [
+        "sources",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "skillsImport": {
+      "type": "object",
+      "properties": {
+        "imported": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^(claude|codex|agents):(~[0-9a-f]{12}|[a-z][a-z0-9_-]{0,31})$"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "sha256"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unchanged": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^(claude|codex|agents):(~[0-9a-f]{12}|[a-z][a-z0-9_-]{0,31})$"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "imported",
+        "unchanged"
+      ],
+      "additionalProperties": false
+    },
+    "mcpImport": {
+      "type": "object",
+      "properties": {
+        "imported": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^(claude|codex|project-[0-9a-f]{12}):(~[0-9a-f]{12}|[a-z][a-z0-9_-]{0,31})$"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "needs_setup": {
+                "type": "boolean"
+              },
+              "setup": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "needs_setup",
+              "setup"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unchanged": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^(claude|codex|project-[0-9a-f]{12}):(~[0-9a-f]{12}|[a-z][a-z0-9_-]{0,31})$"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "imported",
+        "unchanged"
       ],
       "additionalProperties": false
     },
@@ -4154,6 +4655,122 @@
           "const": 1
         },
         "command": {
+          "const": "skills.import.scan"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/skillsImportScan"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "skills.import"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/skillsImport"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "mcp.import.scan"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/mcpImportScan"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
+          "const": "mcp.import"
+        },
+        "ok": {
+          "const": true
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "data": {
+          "$ref": "#/$defs/mcpImport"
+        }
+      },
+      "required": [
+        "schema",
+        "command",
+        "ok",
+        "revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "command": {
           "enum": [
             "profile.list",
             "profile.show",
@@ -4218,7 +4835,11 @@
             "profile.plan-label",
             "profile.show.extras",
             "profile.display-name",
-            "profile.launch-args"
+            "profile.launch-args",
+            "skills.import.scan",
+            "skills.import",
+            "mcp.import.scan",
+            "mcp.import"
           ]
         },
         "ok": {
