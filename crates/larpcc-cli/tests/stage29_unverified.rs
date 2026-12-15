@@ -73,7 +73,8 @@ fn args_after_argv0(value: &Value) -> Vec<Value> {
 fn stage29_settings_receipt_readback_and_confirmation() {
     let f = Fixture::new();
     let listed = f.larp_json(&["cc", "profile", "list", "--json"], 0);
-    assert_eq!(listed["data"]["unverified_launch"], false);
+    // Absent while off, so older remote clients keep their exact shape.
+    assert!(listed["data"].get("unverified_launch").is_none());
     let refused = f.larp_json(&["cc", "settings", "unverified-launch", "on", "--json"], 2);
     assert_eq!(refused["error"]["code"], "usage");
     assert!(!f.root.join("registry.json").exists());
@@ -102,7 +103,7 @@ fn stage29_settings_receipt_readback_and_confirmation() {
     let human = exec(larp(&f, &["cc", "settings", "unverified-launch", "off"]), 0);
     assert_eq!(stdout(&human), "Unverified launch is off.\n");
     let listed = f.larp_json(&["cc", "profile", "list", "--json"], 0);
-    assert_eq!(listed["data"]["unverified_launch"], false);
+    assert!(listed["data"].get("unverified_launch").is_none());
     assert_eq!(listed["revision"], "2");
 }
 
@@ -322,6 +323,7 @@ fn block(f: &Fixture) -> String {
 fn stage29_shell_setup_prints_applies_once_with_backup() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
+    create_directory(&f.root);
     let home = f.temp.path().join("home");
     let rc = home.join(".zshrc");
     let printed = envelope(&exec(shell(&f, &["--print", "--json"]), 0));
@@ -393,6 +395,7 @@ fn stage29_shell_setup_prints_applies_once_with_backup() {
 fn stage29_shell_setup_refuses_unsafe_rc_files_and_follows_safe_symlinks() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let f = Fixture::new();
+    create_directory(&f.root);
     let home = f.temp.path().join("home");
     let rc = home.join(".zshrc");
     // Group-writable rc file.
@@ -432,5 +435,197 @@ fn stage29_shell_setup_refuses_unsafe_rc_files_and_follows_safe_symlinks() {
     assert_eq!(
         fs::read_to_string(dotfiles.join("zshrc")).unwrap(),
         format!("z\n{}", block(&f))
+    );
+}
+
+#[test]
+fn stage29_shell_setup_refuses_unsafe_roots_and_preconditions() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let rc = f.temp.path().join("home/.zshrc");
+    let refused = |root: &Path, args: &[&str]| {
+        let mut command = shell(&f, args);
+        command.env("LARPCC_HOME", root);
+        let out = exec(command, 1);
+        assert!(out.stdout.is_empty() || envelope(&out)["ok"] == false);
+        out
+    };
+    // A missing root is never written into the rc file.
+    for args in [&["--print"][..], &["--apply", "--yes"]] {
+        let out = refused(&f.root, args);
+        assert!(stderr(&out).contains("does not exist"), "{}", stderr(&out));
+        assert!(stdout(&out).is_empty());
+    }
+    assert!(!rc.exists());
+    // `:` would split PATH into an extra entry.
+    let split = f.temp.path().join("root:/tmp/evil");
+    fs::create_dir_all(&split).unwrap();
+    fs::set_permissions(
+        f.temp.path().join("root:"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    fs::set_permissions(&split, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = refused(&split, &["--apply", "--yes", "--json"]);
+    assert_eq!(envelope(&out)["error"]["code"], "unsafe_path");
+    assert!(!rc.exists());
+    // A root under a folder other users can write.
+    let shared = f.temp.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let root = shared.join("root");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    for args in [&["--print", "--json"][..], &["--apply", "--yes", "--json"]] {
+        let out = refused(&root, args);
+        assert_eq!(envelope(&out)["error"]["code"], "unsafe_path");
+    }
+    assert!(!rc.exists());
+    // A non-private bin folder inside an otherwise private root.
+    create_directory(&f.root);
+    fs::create_dir(f.root.join("bin")).unwrap();
+    fs::set_permissions(f.root.join("bin"), fs::Permissions::from_mode(0o777)).unwrap();
+    let out = refused(&f.root, &["--print", "--json"]);
+    assert_eq!(envelope(&out)["error"]["code"], "unsafe_path");
+    fs::set_permissions(f.root.join("bin"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(stdout(&exec(shell(&f, &["--print"]), 0)), block(&f));
+    // Preconditions are refused as usage.
+    for option in [
+        "--expected-revision=0",
+        "--expected-profile-id=1",
+        "--expected-host-revision=0",
+    ] {
+        let out = exec(shell(&f, &["--print", "--json", option]), 2);
+        assert_eq!(envelope(&out)["error"]["code"], "usage", "{option}");
+    }
+    assert!(!rc.exists());
+}
+
+#[cfg(feature = "synthetic-launch")]
+const SECRET: &str = "fake-value-never-printed";
+
+#[cfg(feature = "synthetic-launch")]
+fn with_credentials(command: &mut Command) {
+    for name in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+    ] {
+        command.env(name, SECRET);
+    }
+}
+
+#[cfg(feature = "synthetic-launch")]
+#[test]
+fn stage29_ambient_credentials_never_reach_unverified_children() {
+    let f = setup();
+    opt_in(&f, true);
+    let codex = "Not passing OPENAI_API_KEY, CODEX_API_KEY, CODEX_ACCESS_TOKEN to this profile; profiles use their own sign-in.";
+    let claude = "Not passing ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN to this profile; profiles use their own sign-in.";
+    // The list is per provider: each profile loses its own provider's credentials.
+    let claude_names = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ];
+    let codex_names = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+    for (args, notice, names) in [
+        (&["cc", "run", "work", "--", "hi"][..], codex, codex_names),
+        (&["cc", "run", "claude-1"], claude, claude_names),
+        (&["cc", "login", "work", "--yes"], codex, codex_names),
+        (&["cc", "logout", "claude-1", "--yes"], claude, claude_names),
+        (&["cc", "status", "work"], codex, codex_names),
+    ] {
+        let path = f
+            .temp
+            .path()
+            .join(format!("credentials-{}", args[1..].join("-")));
+        let mut command = larp(&f, args);
+        with_credentials(&mut command);
+        command.env("LARPCC_FAKE_RECORD", &path);
+        let out = exec(command, 0);
+        let err = stderr(&out);
+        assert_eq!(err.matches(notice).count(), 1, "{args:?}: {err}");
+        assert!(!err.contains(SECRET) && !stdout(&out).contains(SECRET));
+        let value = record(&path);
+        for name in names {
+            assert_eq!(value[name], Value::Null, "{args:?} {name}");
+        }
+    }
+    // JSON status prints no notice, and the child still sees no credential.
+    let path = f.temp.path().join("credentials-status-json");
+    let mut command = larp(&f, &["cc", "status", "claude-1", "--json"]);
+    with_credentials(&mut command);
+    command.env("LARPCC_FAKE_RECORD", &path);
+    let out = exec(command, 0);
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains(SECRET));
+    let value = record(&path);
+    for name in claude_names {
+        assert_eq!(value[name], Value::Null, "{name}");
+    }
+    // Alias dispatch removes them too.
+    f.larp_json(&["cc", "alias", "add", "claude-1", "claude-1", "--json"], 0);
+    let path = f.temp.path().join("credentials-alias");
+    let mut command = f.command_for(&f.launcher("claude-1"), &["prompt"]);
+    command
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("LARPCC_FAKE_RECORD", &path);
+    with_credentials(&mut command);
+    let out = exec(command, 0);
+    assert_eq!(stderr(&out).matches(claude).count(), 1);
+    assert!(!stderr(&out).contains(SECRET));
+    let value = record(&path);
+    for name in claude_names {
+        assert_eq!(value[name], Value::Null, "{name}");
+    }
+}
+
+#[cfg(feature = "synthetic-launch")]
+#[test]
+fn stage29_live_usage_read_through_the_unverified_plan_is_marked() {
+    let f = setup();
+    opt_in(&f, true);
+    for id in [1, 2] {
+        create_file(
+            &f.root.join(format!("profiles/{id}/cli/usage-scenario")),
+            b"success",
+        );
+    }
+    f.larp_json(
+        &[
+            "cc",
+            "settings",
+            "usage",
+            "live",
+            "on",
+            "--acknowledge-risk",
+            "--json",
+        ],
+        0,
+    );
+    let mut command = larp(&f, &["cc", "usage", "--live", "--json"]);
+    with_credentials(&mut command);
+    let out = exec(command, 0);
+    assert!(!stdout(&out).contains(SECRET) && !stderr(&out).contains(SECRET));
+    let result = envelope(&out);
+    assert_eq!(result["data"]["requested_mode"], "live");
+    let rows = result["data"]["profiles"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["mode"], "live", "{row}");
+        assert!(
+            row["windows"]["five_hour"]["used_percent"].is_number(),
+            "{row}"
+        );
+        assert_eq!(row["unverified"], true, "{row}");
+    }
+    assert!(
+        f.root.join("profiles/1/cli/usage-child").exists()
+            && f.root.join("profiles/2/cli/usage-child").exists()
     );
 }

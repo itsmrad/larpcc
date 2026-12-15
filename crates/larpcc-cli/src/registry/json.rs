@@ -69,9 +69,12 @@ impl Registry {
         let mut profiles: Vec<_> = data.profiles.iter().collect();
         profiles.sort_by(|a, b| a.name.cmp(&b.name));
         if command == "profile.list" {
-            return Ok(
-                json!({"profiles":profiles.into_iter().map(|p| self.profile_json(p,&data)).collect::<Result<Vec<_>,_>>()?,"unverified_launch":data.unverified_launch}),
-            );
+            let mut list = json!({"profiles":profiles.into_iter().map(|p| self.profile_json(p,&data)).collect::<Result<Vec<_>,_>>()?});
+            // Present only while on, so older remote clients keep their exact shape.
+            if data.unverified_launch {
+                list["unverified_launch"] = json!(true);
+            }
+            return Ok(list);
         }
         if command == "profile.show" {
             let name = name.ok_or(Error::RecoveryRequired)?;

@@ -2230,7 +2230,7 @@
             },
             "unverified_launch": {
               "type": "boolean",
-              "description": "Stage 29 opt-in: run, sign-in, LIVE usage and desktop open without a qualification row. Absent from older (remote) producers; treat absent as false."
+              "description": "Stage 29 opt-in (Unix): run, sign-in, status and LIVE usage without a qualification row. Present only while it is on; treat absent as false."
             }
           },
           "required": [
@@ -4272,7 +4272,7 @@
             },
             "block": {
               "type": "string",
-              "pattern": "^# >>> larpcc >>>\\nexport PATH=\"/[^\"\\\\$`\\n]*/bin:\\$PATH\"\\n# <<< larpcc <<<\\n$"
+              "pattern": "^# >>> larpcc >>>\\nexport PATH=\"/[^\"\\\\$`:\\n]*/bin:\\$PATH\"\\n# <<< larpcc <<<\\n$"
             },
             "outcome": {
               "enum": [

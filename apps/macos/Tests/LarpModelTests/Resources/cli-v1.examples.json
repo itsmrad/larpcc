@@ -40,8 +40,7 @@
             "qualified": false
           }
         }
-      ],
-      "unverified_launch": false
+      ]
     }
   },
   {
@@ -1239,8 +1238,7 @@
     "ok": true,
     "revision": "8",
     "data": {
-      "profiles": [],
-      "unverified_launch": false
+      "profiles": []
     }
   },
   {

@@ -20,7 +20,11 @@ larp cc shell-setup zsh --apply --yes [--json]
   registry with the field set (they reject unknown fields), so they cannot
   silently ignore it. `on` without `--yes` gives `usage` (exit 2). The usual
   `--expected-revision` rule applies. `--host` is refused.
-- `profile list --json` reports the opt-in as `data.unverified_launch`.
+- `profile list --json` reports `data.unverified_launch: true` while the opt-in is
+  on. The field is absent while it is off, so older remote clients (0.1.1) keep
+  their exact shape.
+- The opt-in is Unix only (macOS and Linux). On Windows every operation stays
+  `qualification_pending` until Windows launch is tested.
 - With the opt-in on, these existing commands work without a qualification
   row: `run NAME [-- ARGS…]`, `login NAME [--yes]`, `status NAME`,
   `logout NAME [--yes]`, alias commands, LIVE usage (`settings usage live on
@@ -58,6 +62,27 @@ amends stage 3 step 2. The root is located and `registry.json` is loaded to read
 the opt-in, which never creates the root or a lock. Any failure there, or the
 opt-in being off, gives `QualificationPending` exactly as before, including for
 unknown profiles and missing roots.
+
+### Ambient credentials
+
+If the caller's environment holds a provider credential, every profile would use
+that one account, which is what profiles exist to prevent. An unverified plan
+therefore removes these variables from the child environment, for run, alias
+commands, login, logout and status:
+
+| Provider | Removed variables |
+|---|---|
+| Claude Code | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` |
+| Codex | `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` |
+
+The list lives in one place (`admission::ambient_credentials`). When any are
+removed, stderr shows one notice naming them, never their values:
+`Not passing ANTHROPIC_API_KEY to this profile; profiles use their own sign-in.`
+JSON mode prints no notice. LIVE usage already passes only stage 11's fixed
+environment allowlist, so these variables never reach it either. Reviewed rows
+are unchanged.
+
+### Notices
 
 Before each child, stderr shows the stage 3 notices plus
 `Isolation for this version is not verified yet (unverified launch is on).`
@@ -143,8 +168,15 @@ export PATH="<root>/bin:$PATH"
 # <<< larpcc <<<
 ```
 
+Before `--print` or `--apply`, the data folder is checked: its ancestry must pass
+the strict anchor check, the folder must exist as a private directory, and
+`<root>/bin`, when present, must be a private directory. Otherwise the result is
+`unsafe_path` and nothing is printed or written. Preconditions
+(`--expected-revision` and the other `--expected-*` options) give `usage`.
+
 `--apply --yes` works on `$ZDOTDIR/.zshrc`, or on `~/.zshrc` when `ZDOTDIR` is
-unset:
+unset or empty. LarpCC uses the `ZDOTDIR` it receives; the app passes the user's
+login-shell value through.
 
 - **Missing rc file:** it is created with only the block (mode 0644, no backup).
 - **Exact block already present:** the outcome is `unchanged`. A different
@@ -160,18 +192,23 @@ unset:
   - an rc file whose parent directory is not owned by the user or root, or is
     group or world writable;
   - a dangling or unresolvable symlink;
-  - a root path that cannot be quoted safely (`"`, `\`, `$`, a backquote or a
-    control character).
-- **Symlinks:** a symlinked rc file (dotfile managers) is followed once. Its
-  target must pass the same checks, and the link is left in place.
+  - a root path that cannot be used in PATH safely (`"`, `\`, `$`, a
+    backquote, `:` or a control character; `:` would split PATH).
+- **Symlinks:** a symlinked rc file (dotfile managers) is resolved through its
+  whole symlink chain. The final target and its folder must pass the same checks,
+  and the link is left in place.
 - **Changes between checks:** if the file's identity or size changes between
   the checks and the append, the result is `conflict`.
+- **Write errors:** a failed append is truncated back to the original length.
+  The backup still holds the original file; to recover by hand, copy
+  `.zshrc.larpcc-backup-<unix seconds>` back over the rc file.
 
 Windows gives `unsupported`. Only zsh is supported for now.
 
 ## Desktop (D66b)
 
-Opening ChatGPT.app is unchanged; it is already enabled by D34. Under this stage,
+The opt-in does not change desktop admission. Opening ChatGPT.app is unchanged;
+it is already enabled by D34. Under this stage,
 `profile surface NAME desktop on` is a plain registry switch that the app calls
 before `app open`.
 
@@ -187,7 +224,7 @@ desktop needs a Mac-side follow-up.
 only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
 
 - **Settings:**
-  - the receipt, the read-back and the `--yes` refusal;
+  - the receipt, the read-back (absent while off) and the `--yes` refusal;
   - a stale revision;
   - human output.
 - **Opt-in off:** `QualificationPending` for run, login and logout (including
@@ -197,7 +234,9 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - exact forwarded run arguments;
   - the selected-home variable;
   - the notice exactly once;
-  - the env-conflict refusal.
+  - the env-conflict refusal;
+  - ambient credentials removed from run, login and status children, with one
+    names-only notice and no value printed.
 - **Auth and status vectors:**
   - login and logout vectors for both providers;
   - the non-terminal confirmation refusal (exit 2, no child);
@@ -207,7 +246,11 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
 - **Opt-in toggles:** turning the opt-in off closes again.
 - **Aliases:** alias dispatch is closed with the opt-in off, then forwards every
   argument once it is on.
-- **LIVE usage:** LIVE consent and mode follow the opt-in.
+- **LIVE usage:** LIVE consent and mode follow the opt-in, and a LIVE read
+  through the unverified plan reports `unverified: true`.
+- **Admission (unit):** turning the opt-in off mid-admission gives
+  `AdmissionChanged`; a reviewed row with a digest mismatch stays
+  `ArtifactInvalid` with the opt-in on.
 - **Shell setup:**
   - `--print`;
   - creating a missing file;
@@ -217,4 +260,7 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - a group-writable file;
   - a symlink into a world-writable directory;
   - a dangling symlink;
-  - a followed private symlink.
+  - a followed private symlink;
+  - a root containing `:`, a missing root and a root under a world-writable
+    folder give `unsafe_path`;
+  - preconditions give `usage`.

@@ -167,7 +167,7 @@ fn prepare<'a>(
     if !artifacts
         .iter()
         .any(|row| row.operation == Operation::Status)
-        && !registry.unverified_launch().unwrap_or(false)
+        && !(cfg!(unix) && registry.unverified_launch().unwrap_or(false))
     {
         return complete(Account::NotQualified);
     }
@@ -271,6 +271,9 @@ fn finish(
         eprintln!("{}", admission::ROUTING_NOTICE);
         if unverified {
             eprintln!("{}", admission::UNVERIFIED_NOTICE);
+        }
+        if let Some(notice) = admission::credentials_notice(&admitted.plan.env_remove) {
+            eprintln!("{notice}");
         }
         eprintln!("{}", admission::AUTH_NOTICE);
     }

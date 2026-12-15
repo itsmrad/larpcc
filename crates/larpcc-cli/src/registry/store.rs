@@ -30,7 +30,8 @@ pub(super) struct Data {
     /// Adopted provider default homes (v5). Managed-profile code never iterates them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_profiles: Vec<super::model::ExternalProfile>,
-    /// Stage 29 opt-in: admit CLI and desktop operations without a qualification row.
+    /// Stage 29 opt-in (Unix): admit run, sign-in, status and LIVE usage without a
+    /// qualification row. Desktop admission is unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unverified_launch: bool,
 }
