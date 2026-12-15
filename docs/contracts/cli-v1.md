@@ -541,7 +541,9 @@ returns `settings.unverified-launch`. The data is the common mutation receipt
 
 **`profile list --json`** data gains `unverified_launch: true` while the opt-in
 is on. It is absent while off, so older remote clients keep their exact shape;
-treat absent as false. The opt-in is Unix only.
+treat absent as false. While it is on, 0.1.1 remote clients reject the
+`profile.list` reply (their validator allows no extra field). The opt-in is
+Unix only.
 
 **`status NAME --json`** (`status.account`): `account` gains `unverified`
 (boolean). With the opt-in on and no qualification row, `state` is

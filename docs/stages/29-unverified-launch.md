@@ -22,7 +22,9 @@ larp cc shell-setup zsh --apply --yes [--json]
   `--expected-revision` rule applies. `--host` is refused.
 - `profile list --json` reports `data.unverified_launch: true` while the opt-in is
   on. The field is absent while it is off, so older remote clients (0.1.1) keep
-  their exact shape.
+  their exact shape. While the opt-in is on, a 0.1.1 remote client rejects the
+  `profile.list` reply as malformed (its validator allows no extra field);
+  update the client, or turn the opt-in off on that host.
 - The opt-in is Unix only (macOS and Linux). On Windows every operation stays
   `qualification_pending` until Windows launch is tested.
 - With the opt-in on, these existing commands work without a qualification
@@ -80,7 +82,11 @@ removed, stderr shows one notice naming them, never their values:
 `Not passing ANTHROPIC_API_KEY to this profile; profiles use their own sign-in.`
 JSON mode prints no notice. LIVE usage already passes only stage 11's fixed
 environment allowlist, so these variables never reach it either. Reviewed rows
-are unchanged.
+are unchanged. Cloud and gateway routes are deliberately not stripped: Bedrock
+and Vertex selection, base URLs and custom headers (for example
+`CLAUDE_CODE_USE_BEDROCK`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`)
+still pass through, because they choose an endpoint the user set up on purpose
+rather than one shared account.
 
 ### Notices
 
@@ -199,8 +205,11 @@ login-shell value through.
   and the link is left in place.
 - **Changes between checks:** if the file's identity or size changes between
   the checks and the append, the result is `conflict`.
-- **Write errors:** a failed append is truncated back to the original length.
-  The backup still holds the original file; to recover by hand, copy
+- **Write errors:** a new rc file that cannot be written is removed (only if it
+  is still the file this call created). A failed append is truncated back to the
+  original length only if the file holds nothing beyond LarpCC's own bytes; if
+  someone else appended meanwhile, it is left alone. In every case the backup
+  holds the original file; to recover by hand, copy
   `.zshrc.larpcc-backup-<unix seconds>` back over the rc file.
 
 Windows gives `unsupported`. Only zsh is supported for now.

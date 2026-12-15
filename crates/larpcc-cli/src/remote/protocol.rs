@@ -441,7 +441,7 @@ fn profile_list(value: &Value) -> bool {
     // Stage 29 receivers add the opt-in; older receivers omit it.
     (fields(value, &["profiles"])
         || (fields(value, &["profiles", "unverified_launch"])
-            && value["unverified_launch"].is_boolean()))
+            && value["unverified_launch"] == true))
         && named_rows(&value["profiles"], profile)
         && unique_ids(&value["profiles"])
         && array(&value["profiles"], |p| {

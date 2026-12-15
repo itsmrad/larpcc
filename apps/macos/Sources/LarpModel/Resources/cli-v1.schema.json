@@ -2233,7 +2233,7 @@
               }
             },
             "unverified_launch": {
-              "type": "boolean",
+              "const": true,
               "description": "Stage 29 opt-in (Unix): run, sign-in, status, LIVE usage and Claude.app desktop open (macOS) without a qualification row. Present only while it is on; treat absent as false."
             }
           },
