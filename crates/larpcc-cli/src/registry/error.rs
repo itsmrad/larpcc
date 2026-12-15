@@ -109,6 +109,13 @@ pub enum Error {
     DefaultHomeMissing {
         provider: Provider,
     },
+    HomeNotOwned {
+        provider: Provider,
+    },
+    UnsafeHome {
+        provider: Provider,
+        reason: &'static str,
+    },
     NameTaken {
         name: ProfileName,
     },
@@ -258,6 +265,12 @@ impl fmt::Display for Error {
                 crate::registry::display::path(path)
             ),
             Self::NotFound { name } => write!(f, "no profile named {name}"),
+            Self::HomeNotOwned { provider } => {
+                write!(f, "the {provider} default home is owned by another user")
+            }
+            Self::UnsafeHome { provider, reason } => {
+                write!(f, "the {provider} default home cannot be adopted ({reason})")
+            }
             Self::DefaultHomeMissing { provider } => {
                 write!(f, "no existing {provider} default home was found")
             }

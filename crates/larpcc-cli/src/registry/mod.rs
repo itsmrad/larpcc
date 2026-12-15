@@ -22,11 +22,11 @@ pub use skills::SkillsAction;
 #[cfg(test)]
 mod tests;
 pub use error::{Error, NameError};
+pub use model::{AdoptRequest, ExternalProfile, LaunchTarget, ProfileState, Surface};
 pub use model::{
     BindOutcome, Binding, BindingState, DirStatus, Profile, ProfileEntry, ProfileId, ProfileName,
     Provider,
 };
-pub use model::{ExternalProfile, LaunchTarget, ProfileState, Surface};
 use std::path::{Path, PathBuf};
 
 fn open_remote_metadata(path: &Path) -> Result<Option<crate::platform::CheckedObject>, Error> {
@@ -310,9 +310,10 @@ impl Registry {
         Ok(())
     }
     /// Record default homes as external profiles; returns adopted and skipped rows.
+    #[cfg_attr(not(unix), allow(dead_code, reason = "adoption is macOS/Linux only"))]
     pub(crate) fn adopt(
         &self,
-        requests: Vec<(Provider, ProfileName)>,
+        requests: Vec<AdoptRequest>,
         strict: bool,
     ) -> Result<Adoption, Error> {
         let outcome = store::external(

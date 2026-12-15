@@ -138,6 +138,16 @@ pub(super) fn failure_details(error: Error) -> (&'static str, &'static str, u8) 
         }
         Error::AlreadyBound { .. } => ("conflict", "Rebinding requires --replace.", 2),
         Error::NotFound { .. } => ("not_found", "Profile was not found.", 1),
+        Error::HomeNotOwned { .. } => (
+            "not_owned",
+            "The provider default home is owned by another user.",
+            1,
+        ),
+        Error::UnsafeHome { .. } => (
+            "unsafe_home",
+            "The provider default home overlaps protected paths or cannot be resolved safely.",
+            1,
+        ),
         Error::DefaultHomeMissing { .. } => {
             ("not_found", "Provider default home was not found.", 1)
         }

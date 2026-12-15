@@ -673,6 +673,20 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
             crate::provider::detect::UNSUPPORTED_MESSAGE,
         );
     }
+    if matches!(
+        &command,
+        CcAction::Profile {
+            command: ProfileAction::Adopt { .. }
+        }
+    ) && !crate::provider::default_home::SUPPORTED
+    {
+        return json_or_usage(
+            cli.json,
+            "profile.adopt",
+            "unsupported",
+            crate::provider::default_home::UNSUPPORTED_MESSAGE,
+        );
+    }
     let command = match command {
         CcAction::Profile {
             command: ProfileAction::DisplayName(args),

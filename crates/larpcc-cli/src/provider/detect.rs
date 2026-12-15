@@ -14,7 +14,7 @@ pub(crate) fn collect(registry: &Registry, provider: Option<Provider>) -> Result
     {
         let mut data = unix::collect(registry, provider)?;
         let externals = registry.externals()?;
-        data["default_homes"] = super::default_home::rows(&externals, provider);
+        data["default_homes"] = super::default_home::rows(registry, &externals, provider);
         Ok(data)
     }
     #[cfg(not(unix))]
