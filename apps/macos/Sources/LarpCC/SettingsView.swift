@@ -290,7 +290,8 @@ struct SettingsView: View {
                 LoadingPane(title: "Loading local metadata…")
                     .transition(.opacity)
             } else if let problem = store.larpProblem {
-                UnavailablePane(title: "larp unavailable", symbol: "exclamationmark.triangle", message: problem)
+                UnavailablePane(title: "larp unavailable", symbol: "exclamationmark.triangle", message: problem,
+                                retry: store.startRefresh)
                     .transition(.opacity)
             } else {
                 UnavailablePane(title: "Local metadata unavailable", symbol: "terminal",

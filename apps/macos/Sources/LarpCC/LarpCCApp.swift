@@ -174,6 +174,8 @@ final class AppStore: ObservableObject {
 
     /// Selects `Contents/Helpers/larp` after its file checks and version handshake. No prompt.
     func useEmbeddedLarp() {
+        guard !busy else { return }
+        larpProblem = nil
         let token = generation
         busy = true
         operation = Task {
@@ -322,7 +324,11 @@ final class AppStore: ObservableObject {
         message = mutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Refresh before choosing another action."
         mutating = false
     }
-    func startRefresh() { operation = Task { await refresh() } }
+    /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
+    func startRefresh() {
+        if larpProblem != nil, !isFixture, selectedPath == nil { useEmbeddedLarp(); return }
+        operation = Task { await refresh() }
+    }
     func refresh(admitting path: String? = nil) async {
         guard !busy, isFixture || selectedPath != nil || path != nil else { return }
         busy = true

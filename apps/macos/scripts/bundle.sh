@@ -19,8 +19,10 @@ repo="$(cd ../.. && pwd)"
 cargo build --release --locked --bin larp --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target"
 larp="$repo/target/release/larp"
 version_json="$("$larp" --version --json)"
-version_pattern='"command":"version".*"data":[{]"version":"([0-9A-Za-z.+-]+)"[}][}]$'
-if [[ ! "$version_json" =~ $version_pattern ]]; then
+# Keys may come in any order; match each one on its own.
+version_pattern='"data":[{]"version":"([0-9A-Za-z.+-]+)"[}]'
+if [[ "$version_json" != *'"command":"version"'* || "$version_json" != *'"ok":true'* ||
+      ! "$version_json" =~ $version_pattern ]]; then
   echo 'Could not read the larp version.' >&2
   exit 1
 fi
