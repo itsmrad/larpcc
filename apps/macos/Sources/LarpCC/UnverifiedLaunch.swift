@@ -37,7 +37,9 @@ struct UnverifiedLaunchSheet: View {
                  + "If your normal login gets signed out, just sign in again.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("This applies to signing in, opening profiles in Terminal, their terminal commands and their desktop apps. "
-                 + "It also turns on live usage: LarpCC asks each signed-in profile's official app for its 5-hour and weekly limits. "
+                 + "It also turns on live usage: LarpCC asks each signed-in profile's official app for its 5-hour and weekly limits; "
+                 + "the provider may restrict accounts that are checked this way. "
+                 + DesktopIsolation.claudeLogsNote + " "
                  + "You're asked once; you can turn either off again later.")
                 .font(SettingsTypography.supporting)
                 .foregroundStyle(SettingsTypography.supportingInk)
@@ -147,3 +149,10 @@ struct VisibleCheckboxStyle: ToggleStyle {
         }
     }
 }
+
+/// What isolation means for each desktop app, in plain words.
+enum DesktopIsolation {
+    /// Claude.app keeps a profile's data folder apart, but writes logs to ~/Library/Logs/Claude.
+    static let claudeLogsNote = "Claude.app keeps each profile's data separate, but its log files are shared with your normal Claude.app."
+}
+

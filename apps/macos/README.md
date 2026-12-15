@@ -4,7 +4,7 @@ Native SwiftUI settings window, macOS 14+, Swift 5.9+. The app ships its own
 `larp` and uses it automatically. Debug builds start in explicitly labelled
 **sample data** mode instead (changes stay in memory and reset on restart), for
 fixture screenshots (`--appearance=light` / `--appearance=dark`, plus
-`--page=general|mcp|skills|aliases|desktop|about|profile-<id>` to open a page).
+`--page=general|mcp|skills|about|profile-<id>` to open a page).
 Release builds contain no sample data.
 Pages are grouped forms: General, MCP Servers, Skills,
 About, then one page per profile. The appearance is a local view preference in
@@ -73,7 +73,7 @@ On first run, once the built-in `larp` has loaded local metadata, the setup wiza
 - **Your skills and MCP servers** asks before reading anything, then runs `skills import --scan` and `mcp import --scan` and lists every item: new ones ticked, the rest greyed with their reason (for example npx servers, not importable yet). **Import** sends the ticked IDs with `--expected-revision`. Servers marked `needs_setup` end with an "Add your secret" list of the variable names LarpCC didn't copy.
 - **Desktop apps** lists the detected apps the same way, with **Choose another app…** as the fallback.
 
-The same lists back Settings: General › Provider Tools (command-line tools and desktop apps) and each profile's Desktop app row open **Choose…** / **Change…**, and the Skills and MCP pages' **+** opens the import list, with "add one yourself" as the fallback. Every change shows what it is doing with a Stop button; a failure shows fixed text and **Copy Diagnostics**. Only `provider install --progress` may write to stderr, and only well-formed progress events (each line at most 256 bytes, 256 KiB in total); anything else fails the call. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
+The same lists back Settings: General › Command-Line Tools and Desktop Apps and each profile's Desktop app row open **Choose…** / **Change…**, and the Skills and MCP pages' **+** opens the import list, with "add one yourself" as the fallback. Every change shows what it is doing with a Stop button; a failure shows fixed text and **Copy Diagnostics**. Only `provider install --progress` may write to stderr, and only well-formed progress events (each line at most 256 bytes, 256 KiB in total); anything else fails the call. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
 
 ## Sign-in, Terminal and terminal commands (D66–D68)
 

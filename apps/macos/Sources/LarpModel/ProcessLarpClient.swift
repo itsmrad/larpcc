@@ -221,7 +221,8 @@ public actor ProcessLarpClient: LarpClient {
                                                    detectedVersion: $0.desktop_binding.detected_version, recordedVersion: $0.desktop_binding.recorded_version),
                     recoverable: $0.state == "deleting",
                     desktopNeedsAttention: $0.surfaces.desktop.state != "ok" || $0.desktop_binding.state != "ok",
-                    issues: Self.issues($0))
+                    issues: Self.issues($0),
+                    desktopAliases: Self.desktopAliases($0))
         }, servers: catalog(mcp), skills: catalog(skill), syncNewServers: metadata.sync_all,
            dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) },
            externalProfiles: externals, unverifiedLaunch: unverifiedLaunch)
@@ -274,6 +275,11 @@ public actor ProcessLarpClient: LarpClient {
     /// qualified app) shows only on the desktop row, never here.
     static func needsAttention(_ p: WireProfile) -> Bool {
         p.state != "active" || p.surfaces.cli.state != "ok" || p.aliases.contains { $0.state != "ok" }
+    }
+
+    /// Aliases that open the desktop app (`alias add --desktop`).
+    static func desktopAliases(_ p: WireProfile) -> Set<String> {
+        Set(p.aliases.filter { $0.surface == "desktop" }.map(\.name))
     }
 
     /// Why a profile needs attention, in fixed terms. An interrupted delete has its own row.
@@ -532,7 +538,10 @@ public actor ProcessLarpClient: LarpClient {
             let app = r.provider == "claude" ? "Claude.app" : "ChatGPT.app"
             let opened = r.outcome == "focused" ? "\(app) for this profile was already open; LarpCC brought it to the front."
                 : "Opened \(app) with this profile's own data folder."
-            return r.unverified == true ? opened + " Isolation isn't verified yet; if another account appears, sign in again." : opened
+            // Claude.app keeps each profile's data apart but shares its log files (Mac check).
+            let logs = r.provider == "claude"
+                ? " Claude.app keeps each profile's data separate, but its log files are shared with your normal Claude.app." : ""
+            return (r.unverified == true ? opened + " Isolation isn't verified yet; if another account appears, sign in again." : opened) + logs
         }
         if case let .managedInstall(receipt) = result.data { return try Self.installMessage(receipt, for: action) }
         if case let .shellSetup(setup) = result.data {

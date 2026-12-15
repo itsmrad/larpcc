@@ -38,7 +38,6 @@ struct UsageSettingsSection: View {
     @AppStorage(UsagePreferences.sourceKey) private var source = UsageSource.local.rawValue
     @AppStorage(UsagePreferences.consentKey) private var consented = false
     @AppStorage(UsagePreferences.intervalKey) private var interval = 0
-    @State private var confirmingLive = false
     @State private var gate: UnverifiedGateRequest?
 
     private var effectiveSource: UsageSource {
@@ -52,8 +51,17 @@ struct UsageSettingsSection: View {
                 set: { choice in
                     guard choice != .live || UsagePreferences.liveQualified else { return }
                     if choice == .live && !consented {
-                        // The one-time "not verified yet" sheet first, then the usage consent.
-                        store.gated($gate) { confirmingLive = true }
+                        // One consent only (D73): the one-time sheet covers live usage, and an
+                        // unlocked app turns it on directly. A failure is shown; Local stays.
+                        if store.unverifiedLaunch {
+                            store.turnOnLiveUsage { failure in
+                                if let failure { store.message = "Live usage couldn't be turned on. \(failure)"; return }
+                                consented = true
+                                select(.live)
+                            }
+                        } else {
+                            store.gated($gate) {}
+                        }
                     } else {
                         select(choice)
                         if !store.isFixture, store.snapshot != nil { store.perform(.setUsageMode(choice)) }
@@ -108,16 +116,6 @@ struct UsageSettingsSection: View {
         }
         .onChange(of: interval) { _, _ in store.scheduleLiveRefresh() }
         .unverifiedGate($gate, store: store)
-        .sheet(isPresented: $confirmingLive) {
-            LiveUsageConsentSheet(isFixture: store.isFixture) {
-                guard UsagePreferences.liveQualified else { return }
-                store.enableLiveUsage { ok in
-                    guard ok else { return }
-                    consented = true
-                    select(.live)
-                }
-            }
-        }
     }
 
     private func select(_ choice: UsageSource) {
@@ -127,38 +125,6 @@ struct UsageSettingsSection: View {
     }
 }
 
-/// One-time confirmation before Live usage. Cancel keeps Local.
-struct LiveUsageConsentSheet: View {
-    let isFixture: Bool
-    let onEnable: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .symbolRenderingMode(.multicolor)
-                    .font(.system(size: 28))
-                Text("Turn on live usage?")
-                    .font(.headline)
-            }
-            Text("Live usage asks each profile's official app for its limits, using that profile's own sign-in. The provider may restrict accounts that are checked this way. Live usage isn't verified against real accounts yet.")
-                .fixedSize(horizontal: false, vertical: true)
-            Text(UsagePreferences.liveUnavailable(isFixture: isFixture))
-                .font(.callout)
-                .foregroundStyle(SettingsTypography.supportingInk)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Enable live usage") { onEnable(); dismiss() }
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-    }
-}
 
 // MARK: - Profile page › Usage
 

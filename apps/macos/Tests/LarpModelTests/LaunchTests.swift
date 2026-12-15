@@ -126,7 +126,7 @@ final class LaunchTests: XCTestCase {
     }
 
     func testInitialsComeFromTheName() {
-        let cases = ["codex1": "C1", "codex-work": "CW", "Anupam Das": "AD", "claude2": "C2", "codex-1": "C1",
+        let cases = ["codex1": "C1", "codex-work": "CW", "Jane Doe": "JD", "claude2": "C2", "codex-1": "C1",
                      "claude-12": "C12", "personal": "P", "123": "1", "": "?"]
         for (name, initials) in cases { XCTAssertEqual(ProfileInitials.derive(name), initials, name) }
         XCTAssertEqual(ProfileInitials.clean(" ab-c9 "), "ABC")

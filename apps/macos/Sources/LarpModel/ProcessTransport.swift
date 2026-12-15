@@ -39,9 +39,12 @@ enum ShellEnvironment {
         guard let output = try? await ProcessRunner.run(url: URL(fileURLWithPath: "/bin/zsh"),
                                                         arguments: ["-c", "print -r -- \"$ZDOTDIR\""], timeout: 3,
                                                         discardStderr: true),
-              output.status == 0, output.stdout.count <= 1025,
+              output.status == 0, output.stdout.count <= 65_536,
               let text = String(data: output.stdout, encoding: .utf8) else { return nil }
-        return valid(text.hasSuffix("\n") ? String(text.dropLast()) : text)
+        // A zshenv may print its own lines first; the value is the last line.
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let last = lines.last == "" ? lines.dropLast().last : lines.last
+        return last.flatMap(valid)
     }
 
     /// An absolute path with no control characters (which includes no second line), or nil.

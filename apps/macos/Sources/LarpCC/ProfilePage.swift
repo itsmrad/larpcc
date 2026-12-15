@@ -17,6 +17,8 @@ struct ProfilePage: View {
     /// Why the last check failed (the read itself, not the official client's answer).
     @State private var signInError: String?
     @State private var checking = false
+    /// A check was skipped (LarpCC was busy or the snapshot moved); it runs when LarpCC is idle.
+    @State private var signInSkipped = false
     @State private var confirmingLogout = false
     /// The "Terminal command" field; starts as the profile's command (its first alias).
     @State private var commandName = ""
@@ -106,7 +108,12 @@ struct ProfilePage: View {
         }
         .onChange(of: profile.aliases) { _, _ in if !commandFocused { commandName = profile.terminalCommand ?? "" } }
         // After any change (or a failed one), the field shows the command larp really has.
-        .onChange(of: store.busy) { _, busy in if !busy && !commandFocused { commandName = profile.terminalCommand ?? "" } }
+        .onChange(of: store.busy) { _, busy in
+            guard !busy else { return }
+            if !commandFocused { commandName = profile.terminalCommand ?? "" }
+            // A check skipped while LarpCC was busy runs now, so the row never stays "Checking…".
+            if signIn == nil || signInSkipped { Task { await loadSignIn() } }
+        }
         .onChange(of: commandFocused) { _, focused in
             // Leaving the field saves it, like Return.
             if !focused { store.setTerminalCommand(commandName, for: profile) }
@@ -142,12 +149,13 @@ struct ProfilePage: View {
                     .frame(width: 180)
                     .focused($commandFocused)
                     .onSubmit { store.setTerminalCommand(commandName, for: profile) }
-                    .disabled(store.busy || profile.recoverable)
+                    // Background work never disables the field, so typing is never interrupted.
+                    .disabled(profile.recoverable)
             } label: {
                 Text("Terminal command")
-                Text(commandName.isEmpty
-                     ? "Empty means no command. Type a name and press Return to add one."
-                     : "Type \(commandName) in a terminal to open \(profile.provider.toolName) in this profile. Press Return to save a change.")
+                Text(profile.terminalCommand.map {
+                        "Type \($0) in a terminal to open \(profile.provider.toolName) in this profile. Change it here and press Return."
+                     } ?? "No command yet. Type a name and press Return to add one.")
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
             LabeledContent {
@@ -180,7 +188,7 @@ struct ProfilePage: View {
                 }
             } label: {
                 Text("Color")
-                Text("The badge colour for this profile.")
+                Text("The badge color for this profile.")
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
             LabeledContent {
@@ -254,7 +262,7 @@ struct ProfilePage: View {
                     Label("Open in Terminal", systemImage: "terminal")
                 }
                 .disabledReason(terminalReason)
-                Button("Copy Command") { store.copyTerminalCommand(.run, profile: profile) }
+                Button("Copy Command") { store.gated($gate) { store.copyTerminalCommand(.run, profile: profile) } }
                     .help("Copy the command that opens \(profile.provider.toolName) in this profile")
                     .disabledReason(terminalReason)
                 Button {
@@ -269,6 +277,10 @@ struct ProfilePage: View {
                 .font(SettingsTypography.supporting)
                 .foregroundStyle(SettingsTypography.supportingInk)
                 .fixedSize(horizontal: false, vertical: true)
+            if copyNotChosen {
+                Button("Choose \(profile.provider.toolName) Copy…") { binding = BindTarget(provider: profile.provider, kind: .tool) }
+                    .disabled(store.busy)
+            }
         }
     }
 
@@ -295,7 +307,11 @@ struct ProfilePage: View {
                     // Unlocking reads the state again (the page reloads when the opt-in changes).
                     Button("Unlock Sign-in…") { store.gated($gate) {} }
                         .disabledReason(store.isFixture ? nil : (store.busy ? "Wait for the current operation to finish." : nil))
-                case .unknown?, nil:
+                case nil:
+                    // Not known yet: nothing to act on until the check answers.
+                    Button("Log In…") {}
+                        .disabledReason("Checking whether this profile is signed in…")
+                case .unknown?:
                     Button("Check Again") { Task { await loadSignIn() } }
                         .disabled(store.busy || checking)
                     Button("Log In…") { store.gated($gate) { store.openInTerminal(.login, profile: profile) } }
@@ -311,7 +327,9 @@ struct ProfilePage: View {
                         .accessibilityLabel("Check sign-in again")
                         .disabled(store.busy || checking)
                 }
-                Button("Copy Command") { store.copyTerminalCommand(state == .signedIn ? .logout : .login, profile: profile) }
+                Button("Copy Command") {
+                    store.gated($gate) { store.copyTerminalCommand(state == .signedIn ? .logout : .login, profile: profile) }
+                }
                     .help("Copy the command, to run it in a terminal yourself")
                     .disabledReason(terminalUnavailableReason)
             }
@@ -376,7 +394,9 @@ struct ProfilePage: View {
     }
 
     private func loadSignIn() async {
-        guard let snapshot = store.snapshot, !store.busy else { return }
+        guard !checking else { return } // One check at a time.
+        guard let snapshot = store.snapshot, !store.busy else { signInSkipped = true; return }
+        signInSkipped = false
         checking = true
         defer { checking = false }
         do {
@@ -390,7 +410,8 @@ struct ProfilePage: View {
             // A completed Log In shows its usage right away.
             if justSignedIn { store.refreshLiveUsageIfDue(force: true) }
         } catch ClientError.staleSelection {
-            // The snapshot moved; the next refresh reads again.
+            // The snapshot moved; check again once LarpCC is idle.
+            signInSkipped = true
         } catch {
             guard !Task.isCancelled else { return }
             signIn = .unknown
@@ -399,10 +420,19 @@ struct ProfilePage: View {
         }
     }
 
+    /// No copy of the provider's tool is chosen yet, so nothing can run.
+    private var copyNotChosen: Bool {
+        !store.isFixture && store.snapshot.map { !$0.boundProviders.contains(profile.provider) } == true
+    }
+
     private var terminalUnavailableReason: String? {
         if store.isFixture { return "Launching is unavailable in sample mode." }
         if profile.recoverable { return "Finish the interrupted delete first." }
         if !profile.cliEnabled { return "Turn on Command line to open it." }
+        if copyNotChosen {
+            let use = profile.terminalCommand.map { " to use \($0)" } ?? ""
+            return "Choose the \(profile.provider.toolName) copy in General › Command-Line Tools\(use)."
+        }
         if store.busy { return "Wait for the current operation to finish." }
         return nil
     }
@@ -411,7 +441,8 @@ struct ProfilePage: View {
     /// folder is being checked; ChatGPT.app opens under the opt-in.
     private var desktopClosedReason: String? {
         guard !store.isFixture, profile.provider == .claude else { return nil }
-        return "Opening Claude.app per profile isn't available yet: LarpCC is still checking that it keeps each profile's sign-in separate."
+        return "Opening Claude.app per profile isn't available yet: LarpCC is still checking that it keeps each profile's sign-in separate. "
+            + DesktopIsolation.claudeLogsNote
     }
 
     private var desktopLaunchReason: String? {

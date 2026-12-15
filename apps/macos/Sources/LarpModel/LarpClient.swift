@@ -34,7 +34,10 @@ public struct Profile: Identifiable, Sendable, Equatable {
     /// What exactly needs attention, each with plain text and, where possible, a fix the app runs.
     public var issues: [ProfileIssue] = []
     /// The profile's terminal command (its first command alias); every mention in the app uses this.
-    public var terminalCommand: String? { aliases.first }
+    public var terminalCommand: String? { aliases.first { !desktopAliases.contains($0) } }
+    /// Aliases made with `alias add --desktop` (they open the desktop app); kept as such by
+    /// every repair and rename.
+    public var desktopAliases: Set<String> = []
 }
 
 /// One thing about a profile that needs attention. Text is plain; no command to type.
@@ -498,7 +501,7 @@ public actor FixtureLarpClient: LarpClient {
                     needsAttention: false, aliases: ["claude-personal"], desktopBinding: Self.claudeApp),
             Profile(id: "2", name: "work", provider: .claude, cliEnabled: true, desktopEnabled: false,
                     needsAttention: true, aliases: ["work-agent", "review"], desktopBinding: Self.claudeApp,
-                    issues: [.commandOutdated("work-agent")]),
+                    issues: [.commandOutdated("work-agent")], desktopAliases: ["review"]),
             Profile(id: "3", name: "studio", provider: .codex, cliEnabled: true, desktopEnabled: true,
                     needsAttention: false, aliases: ["studio"], desktopBinding: Self.chatGPTApp),
             Profile(id: "4", name: "research", provider: .codex, cliEnabled: true, desktopEnabled: false,
@@ -719,17 +722,19 @@ public actor FixtureLarpClient: LarpClient {
             let binding = DesktopBinding(state: .ok, displayPath: path, detectedVersion: nil, recordedVersion: version)
             state.desktopBindings[provider] = binding
             for i in state.profiles.indices where state.profiles[i].provider == provider { state.profiles[i].desktopBinding = binding }
-        case let .addAlias(name, id, _, shadow):
+        case let .addAlias(name, id, desktop, shadow):
             guard LarpNames.isValidAlias(name, shadow: shadow) else { throw ClientError.invalidName }
             let i = try index(id)
             guard !state.profiles.contains(where: { $0.aliases.contains(name) }) else { throw ClientError.operationRefused }
             state.profiles[i].aliases = (state.profiles[i].aliases + [name]).sorted()
+            if desktop { state.profiles[i].desktopAliases.insert(name) }
             // A command set up again is current, like the CLI reports after `alias add`.
             state.profiles[i].issues.removeAll { $0.command == name }
             if state.profiles[i].issues.isEmpty { state.profiles[i].needsAttention = false }
         case let .removeAlias(name):
             guard let i = state.profiles.firstIndex(where: { $0.aliases.contains(name) }) else { throw ClientError.staleSelection }
             state.profiles[i].aliases.removeAll { $0 == name }
+            state.profiles[i].desktopAliases.remove(name)
         case let .addServer(name, transport):
             guard MCPInput.problem(name: name, transport: transport) == nil else { throw ClientError.invalidInput }
             guard !state.servers.contains(where: { $0.id == name }) else { throw ClientError.refused(code: "conflict") }

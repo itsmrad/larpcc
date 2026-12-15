@@ -113,6 +113,23 @@ final class AppStoreCommandTests: XCTestCase {
         }
     }
 
+    /// A desktop alias (`alias add --desktop`) stays one through a repair, and the terminal
+    /// command is always the first command-line alias.
+    func testADesktopAliasKeepsItsSurface() async throws {
+        let store = AppStore(client: FixtureLarpClient())
+        await store.refresh()
+        await wait("sample repairs done") { !store.busy && !store.inMultiStepChange }
+        var work = try XCTUnwrap(store.snapshot?.profiles.first { $0.id == "2" })
+        XCTAssertEqual(work.desktopAliases, ["review"])
+        XCTAssertEqual(work.terminalCommand, "work-agent", "Never the desktop alias")
+        store.repair(.commandOutdated("review"), for: work)
+        await wait("set up again") { !store.busy && !store.inMultiStepChange }
+        work = try XCTUnwrap(store.snapshot?.profiles.first { $0.id == "2" })
+        XCTAssertTrue(work.aliases.contains("review"))
+        XCTAssertEqual(work.desktopAliases, ["review"], "Still a desktop alias")
+        XCTAssertEqual(work.terminalCommand, "work-agent")
+    }
+
     func testOutdatedIssueTextNeverAsksToTypeACommand() {
         let issue = ProfileIssue.commandOutdated("work-agent")
         XCTAssertNotNil(issue.fixTitle)

@@ -207,12 +207,22 @@ final class AppStore: ObservableObject {
     /// Continue on the one-time sheet (D73): unlocks sign-in and launching, then live usage
     /// (consent and mode). A failure turning on live usage doesn't undo the unlock.
     func acknowledgeUnverified(completion: @escaping (String?) -> Void) {
-        perform(.setUnverifiedLaunch(true)) { [weak self] failure in
-            guard let self, failure == nil else { completion(failure); return }
-            self.unverifiedThisSession = true
-            Task { @MainActor [weak self] in
-                guard let self else { completion(nil); return }
-                self.turnOnLiveUsage { _ in completion(nil) }
+        // One sequence: nothing automatic starts between the unlock and live usage.
+        inSequence { done in
+            perform(.setUnverifiedLaunch(true)) { [weak self] failure in
+                guard let self, failure == nil else { completion(failure); done(); return }
+                self.unverifiedThisSession = true
+                self.whenIdle { [weak self] in
+                    guard let self else { completion(nil); done(); return }
+                    self.turnOnLiveUsage { liveFailure in
+                        // The unlock stands either way; a live failure is said, not hidden.
+                        if let liveFailure {
+                            self.message = "Sign-in is unlocked, but live usage couldn't be turned on. \(liveFailure)"
+                        }
+                        completion(nil)
+                        done()
+                    }
+                }
             }
         }
     }
@@ -221,10 +231,11 @@ final class AppStore: ObservableObject {
     var liveUsageOn: Bool { UsagePreferences.source == .live }
 
     /// Live consent and mode in larp, then the app's own setting, then a first live read.
+    /// A failure goes to `completion`, or to the message bar when there is none.
     func turnOnLiveUsage(completion: ((String?) -> Void)? = nil) {
-        enableLiveUsage { [weak self] ok in
+        enableLiveUsage { [weak self] failure in
             guard let self else { return }
-            if ok {
+            if failure == nil {
                 if !self.isFixture {
                     UserDefaults.standard.set(true, forKey: UsagePreferences.consentKey)
                     UserDefaults.standard.set(UsageSource.live.rawValue, forKey: UsagePreferences.sourceKey)
@@ -234,7 +245,8 @@ final class AppStore: ObservableObject {
                 self.scheduleLiveRefresh()
                 Task { @MainActor [weak self] in self?.refreshLiveUsageIfDue() }
             }
-            completion?(ok ? nil : "Live usage couldn't be turned on. \(self.message ?? "")")
+            if let completion { completion(failure) }
+            else if let failure { self.message = "Live usage couldn't be turned on. \(failure)" }
         }
     }
 
@@ -297,9 +309,19 @@ final class AppStore: ObservableObject {
     /// the profile's own data folder (D68). There is no separate toggle to find first.
     func openDesktop(_ profile: Profile) {
         guard profile.desktopEnabled else {
-            perform(.setSurface(profileID: profile.id, surface: .desktop, enabled: true)) { [weak self] failure in
-                guard failure == nil else { return }
-                Task { @MainActor [weak self] in self?.perform(.open(profileID: profile.id, surface: .desktop)) }
+            inSequence { done in
+                perform(.setSurface(profileID: profile.id, surface: .desktop, enabled: true)) { [weak self] failure in
+                    guard let self else { done(); return }
+                    if let failure {
+                        self.message = "\(profile.provider.desktopApp) couldn't be turned on for this profile. \(failure)"
+                        done(); return
+                    }
+                    self.whenIdle { [weak self] in
+                        // No completion: the result (or failure) goes to the message bar.
+                        self?.perform(.open(profileID: profile.id, surface: .desktop))
+                        done()
+                    }
+                }
             }
             return
         }
@@ -308,11 +330,15 @@ final class AppStore: ObservableObject {
 
     /// Picking Live: the stage 11 consent (`settings usage live on --acknowledge-risk`), then
     /// `settings usage mode live`. The caller then refreshes usage.
-    func enableLiveUsage(completion: @escaping (Bool) -> Void) {
-        perform(.enableLiveUsage) { [weak self] failure in
-            guard failure == nil else { completion(false); return }
-            Task { @MainActor [weak self] in
-                self?.perform(.setUsageMode(.live)) { completion($0 == nil) }
+    /// `completion` gets nil on success or the failure text.
+    func enableLiveUsage(completion: @escaping (String?) -> Void) {
+        inSequence { done in
+            perform(.enableLiveUsage) { [weak self] failure in
+                guard let self, failure == nil else { completion(failure); done(); return }
+                self.whenIdle { [weak self] in
+                    guard let self else { completion(nil); done(); return }
+                    self.perform(.setUsageMode(.live)) { completion($0); done() }
+                }
             }
         }
     }
@@ -375,8 +401,16 @@ final class AppStore: ObservableObject {
     /// it when the field is empty.
     func setTerminalCommand(_ name: String, for profile: Profile) {
         let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let old = profile.aliases.first
-        guard new != old ?? "", !busy else { return }
+        let old = profile.terminalCommand
+        guard new != old ?? "" else { return }
+        // Saved once LarpCC is free; a background read never drops what the user typed.
+        guard !busy, !inMultiStepChange else {
+            whenIdle(outsideSequences: true) { [weak self] in
+                guard let self, let current = self.snapshot?.profiles.first(where: { $0.id == profile.id }) else { return }
+                self.setTerminalCommand(name, for: current)
+            }
+            return
+        }
         guard new.isEmpty || LarpNames.isValidAlias(new) else {
             message = "Use a lowercase name: letters, digits, - or _, up to 32 characters (not claude or codex)."
             return
@@ -422,11 +456,12 @@ final class AppStore: ObservableObject {
 
     /// Runs `action` once the store is idle with a snapshot. After a Stop the snapshot is gone
     /// until LarpCC reads the registry again, so that read is started if nobody else does.
-    private func whenIdle(_ action: @escaping () -> Void) {
+    /// `outsideSequences` also waits for every open sequence to end (for a new user change).
+    private func whenIdle(outsideSequences: Bool = false, _ action: @escaping () -> Void) {
         Task { @MainActor [weak self] in
             for attempt in 0..<300 {
                 guard let self else { return }
-                if !self.busy, self.snapshot != nil { action(); return }
+                if !self.busy, self.snapshot != nil, !outsideSequences || !self.inMultiStepChange { action(); return }
                 if attempt == 5, !self.busy, self.snapshot == nil { self.startRefresh() }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -439,6 +474,8 @@ final class AppStore: ObservableObject {
     /// the registry again and adds the command if `old` is gone.
     private func runReplace(_ old: String, with new: String, profileID: String, quiet: Bool,
                             outcome: @escaping (ReplaceOutcome) -> Void) {
+        // A desktop alias stays a desktop alias.
+        let desktop = snapshot?.profiles.first { $0.id == profileID }?.desktopAliases.contains(old) == true
         inSequence { done in
             let finish: (ReplaceOutcome) -> Void = { result in outcome(result); done() }
             perform(.removeAlias(name: old), quiet: quiet) { [weak self] failure in
@@ -451,7 +488,7 @@ final class AppStore: ObservableObject {
                     // A remove that didn't happen leaves everything as it was.
                     if unknown, self.hasCommand(old) { finish(.unchanged); return }
                     if new.isEmpty { finish(.replaced); return }
-                    self.perform(.addAlias(name: new, profileID: profileID), quiet: quiet) { [weak self] failure in
+                    self.perform(.addAlias(name: new, profileID: profileID, desktop: desktop), quiet: quiet) { [weak self] failure in
                         guard let self, let failure else { finish(.replaced); return }
                         if self.lastError == .outcomeUnknown {
                             self.whenIdle { [weak self] in
@@ -731,17 +768,39 @@ final class AppStore: ObservableObject {
             do {
                 #if DEBUG
                 // Exercise the LIVE report layout using synthetic data only.
-                let value = try await client.usage(source: isFixture ? .live : source)
+                let read = isFixture ? UsageSource.live : source
                 #else
-                let value = try await client.usage(source: source)
+                let read = source
                 #endif
+                // A live read waits on each profile's official client: give up after 75 s
+                // (stage 11 allows 60 s per read) so the card never spins forever.
+                let client = client
+                let value = try await Self.withTimeout(seconds: read == .live ? 75 : 30) {
+                    try await client.usage(source: read)
+                }
                 guard !Task.isCancelled else { return }
                 usage = value; usageError = nil
             } catch {
                 guard !Task.isCancelled else { return }
                 usage = [:]
-                usageError = (error as? ClientError)?.errorDescription ?? "Usage is unavailable."
+                usageError = (error as? ClientError) == .timedOut ? "Reading usage took too long. Try again in a moment."
+                    : (error as? ClientError)?.errorDescription ?? "Usage is unavailable."
             }
+        }
+    }
+
+    /// Runs `body`, or throws `timedOut` after `seconds` (and cancels it).
+    nonisolated static func withTimeout<T: Sendable>(seconds: Double,
+                                                    _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await body() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw ClientError.timedOut
+            }
+            guard let first = try await group.next() else { throw ClientError.timedOut }
+            group.cancelAll()
+            return first
         }
     }
 
@@ -917,7 +976,13 @@ final class AppStore: ObservableObject {
         runReplace(next.name, with: next.name, profileID: next.profileID, quiet: true) { [weak self] result in
             guard let self else { return }
             switch result {
-            case .replaced, .unchanged: break
+            case .unchanged:
+                // Nothing changed, so the command is still outdated: show its row.
+                self.autoRepairFailed.insert(key)
+            case .replaced:
+                // Set up again but still reported outdated: show its row rather than loop.
+                let profile = self.snapshot?.profiles.first { $0.id == next.profileID }
+                if profile?.issues.contains(.commandOutdated(next.name)) == true { self.autoRepairFailed.insert(key) }
             case .removeFailed: self.autoRepairFailed.insert(key)
             case let .addFailed(_, needsShadow):
                 // Never shadow without asking: the profile page offers the usual question.
@@ -982,7 +1047,12 @@ final class AppStore: ObservableObject {
     /// After a failure the snapshot is refreshed, but the action is never replayed.
     /// `quiet` changes (background repairs) never set the message bar; the completion gets the outcome.
     func perform(_ action: LarpAction, quiet: Bool = false, completion: ((String?) -> Void)? = nil) {
-        guard !busy, snapshot != nil else { completion?("Refresh before trying again."); return }
+        guard !busy, snapshot != nil else {
+            // This refusal isn't a larp error; don't let an older one be read as its cause.
+            lastError = nil
+            completion?("Refresh before trying again.")
+            return
+        }
         busy = true
         mutating = true
         activity = action.activityText

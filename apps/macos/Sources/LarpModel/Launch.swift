@@ -144,7 +144,7 @@ public enum TerminalScript {
 /// A profile's initials badge (D72), drawn over its provider logo inside LarpCC only.
 public enum ProfileInitials {
     /// From the name: the first letter plus a trailing number ("codex1" → C1, "claude-2" → C2),
-    /// or the first letters of the first two words ("codex-work" → CW, "Anupam Das" → AD).
+    /// or the first letters of the first two words ("codex-work" → CW, "Jane Doe" → JD).
     public static func derive(_ name: String) -> String {
         let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
         guard let first = words.first, let initial = first.first else { return "?" }
