@@ -151,9 +151,9 @@ struct ImportView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .toggleStyle(.checkbox)
+        // A custom box: the system checkbox all but disappears on dark section backgrounds.
+        .toggleStyle(VisibleCheckboxStyle())
         .disabled(!item.importable || store.busy)
-        .opacity(item.importable ? 1 : 0.75)
     }
 
     // MARK: Done

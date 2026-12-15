@@ -164,15 +164,118 @@ final class AppStore: ObservableObject {
     }
     /// Reads larp's import scan for skills or MCP servers. Read only.
     func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan {
-        try await read(kind == .skill ? "cc skills import" : "cc mcp import", revision: revision) {
+        try await read(kind == .skill ? "cc skills import scan" : "cc mcp import scan", revision: revision) {
             try await $0.importScan(kind, revision: revision)
         }
     }
 
     /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
     func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
-        try await read("cc provider install", revision: revision) {
+        try await read("cc provider install versions", revision: revision) {
             try await $0.managedVersions(provider, revision: revision)
+        }
+    }
+
+    /// A profile's sign-in state. Read only; runs only when its page opens or the app is focused.
+    func signInState(profileID: String, revision: String?) async throws -> SignInState {
+        try await read("cc status account", revision: revision) {
+            try await $0.signInState(profileID: profileID, revision: revision)
+        }
+    }
+
+    // MARK: Unverified launch (D66/D67)
+
+    /// The user's opt-in to signing in and launching before isolation is verified.
+    var unverifiedLaunch: Bool { snapshot?.unverifiedLaunch == true || unverifiedThisSession }
+    /// Set once `settings unverified-launch on` succeeds, until larp reports the setting itself.
+    @Published private var unverifiedThisSession = false
+
+    /// Continue on the one-time sheet: turns the opt-in on, then reports the outcome.
+    func acknowledgeUnverified(completion: @escaping (String?) -> Void) {
+        perform(.setUnverifiedLaunch(true)) { [weak self] failure in
+            if failure == nil { self?.unverifiedThisSession = true }
+            completion(failure)
+        }
+    }
+
+    /// The command line for a profile's terminal command, for "Copy Command". Nil in sample mode.
+    func terminalCommandLine(_ command: TerminalCommand, profile: Profile) -> String? {
+        guard !isFixture, let larp = selectedPath, let arguments = try? command.arguments(profile: profile.name) else { return nil }
+        return TerminalScript.commandLine(larp: larp, arguments: arguments)
+    }
+
+    func copyTerminalCommand(_ command: TerminalCommand, profile: Profile) {
+        guard let line = terminalCommandLine(command, profile: profile) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
+        message = "Copied. Paste it into a terminal window to run it."
+    }
+
+    /// Opens Terminal.app running one larp command for a profile, through a private 0700
+    /// `.command` file in this app's own temporary folder. The file deletes itself when it runs.
+    func openInTerminal(_ command: TerminalCommand, profile: Profile) {
+        guard !isFixture, let larp = selectedPath else {
+            message = "Terminal commands aren't available with sample data."; return
+        }
+        do {
+            let arguments = try command.arguments(profile: profile.name)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LarpCC-Terminal", isDirectory: true)
+            let script = try TerminalScript.write(larp: larp, arguments: arguments, in: folder)
+            guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+                try? FileManager.default.removeItem(at: script)
+                message = "LarpCC couldn't find Terminal. Use Copy Command and paste it into your terminal app."
+                return
+            }
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: configuration) { _, error in
+                guard error != nil else { return }
+                Task { @MainActor [weak self] in
+                    try? FileManager.default.removeItem(at: script)
+                    self?.message = "LarpCC couldn't open Terminal. Use Copy Command and paste it into your terminal app."
+                }
+            }
+        } catch {
+            message = "LarpCC couldn't prepare the Terminal command. Use Copy Command instead."
+        }
+    }
+
+    // MARK: Terminal commands for new profiles (D67)
+
+    private static let terminalSetupOfferedKey = "terminalSetupOffered"
+    /// The profile name to show in "Add LarpCC commands to your terminal?", asked once.
+    @Published var terminalSetupOffer: String?
+
+    /// After a profile is created: give it a terminal command with its own name (never the
+    /// desktop app), then ask once whether to add LarpCC's commands to the terminal.
+    func profileCreated(_ name: String) {
+        // After the create finishes: the store runs one change at a time.
+        Task { @MainActor [weak self] in
+            guard let self, let id = self.snapshot?.profiles.first(where: { $0.name == name })?.id,
+                  LarpNames.isValidAlias(name) else { return }
+            if self.snapshot?.profiles.contains(where: { $0.aliases.contains(name) }) == true { return }
+            self.perform(.addAlias(name: name, profileID: id)) { [weak self] failure in
+                guard let self else { return }
+                if let failure {
+                    self.message = "Profile created, but its terminal command “\(name)” couldn't be added. \(failure)"
+                    return
+                }
+                if !UserDefaults.standard.bool(forKey: Self.terminalSetupOfferedKey) {
+                    UserDefaults.standard.set(true, forKey: Self.terminalSetupOfferedKey)
+                    self.terminalSetupOffer = name
+                } else {
+                    self.message = "In a new terminal window, type \(name) to open \(self.snapshot?.profiles.first { $0.id == id }?.provider.toolName ?? "the tool") in this profile."
+                }
+            }
+        }
+    }
+
+    /// "Add" on the terminal prompt: one marked PATH block in ~/.zshrc, after a backup.
+    func applyShellSetup(for name: String) {
+        terminalSetupOffer = nil
+        perform(.shellSetup) { [weak self] failure in
+            self?.message = failure.map { "LarpCC couldn't update your terminal settings. \($0)" }
+                ?? "Open a new terminal window, then type \(name)."
         }
     }
 

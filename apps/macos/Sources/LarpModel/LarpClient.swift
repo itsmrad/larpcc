@@ -28,6 +28,9 @@ public struct Profile: Identifiable, Sendable, Equatable {
     public var desktopBinding: DesktopBinding? = nil
     /// An interrupted delete left this profile in Larp's recovery state.
     public var recoverable = false
+    /// The desktop app side needs attention (e.g. no app chosen yet). Shown only on the
+    /// desktop row; it never marks the whole profile.
+    public var desktopNeedsAttention = false
 }
 
 // Display-only desktop app binding metadata reported by Larp. Never a launch path.
@@ -146,6 +149,9 @@ public struct Snapshot: Sendable {
     public var desktopBindings: [Provider: DesktopBinding] = [:]
     /// Adopted default homes, from `provider detect`; never part of `profiles`.
     public var externalProfiles: [ExternalProfile] = []
+    /// The user turned on launching before isolation is verified (D66). Placeholder until the
+    /// stage 29 CLI reports it; the app also remembers a successful opt-in for the session.
+    public var unverifiedLaunch = false
     /// The name of a managed or external profile.
     public func profileName(_ id: String) -> String? {
         profiles.first { $0.id == id }?.name ?? externalProfiles.first { $0.id == id }?.name
@@ -169,6 +175,10 @@ public enum LarpAction: Sendable {
     case installProvider(provider: Provider)
     /// `skills import ID…` / `mcp import ID…` for items from the matching import scan.
     case importItems(kind: CatalogKind, ids: [String])
+    /// `settings unverified-launch on|off --yes` (D66): launch before isolation is verified.
+    case setUnverifiedLaunch(Bool)
+    /// `shell-setup zsh --apply --yes` (D67): one marked PATH block in ~/.zshrc, with a backup.
+    case shellSetup
     case addAlias(name: String, profileID: String, desktop: Bool = false, shadow: Bool = false)
     case removeAlias(name: String)
     case addServer(name: String, transport: MCPTransport)
@@ -377,6 +387,8 @@ public protocol LarpClient: Sendable {
     func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan
     /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
     func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions
+    /// A profile's sign-in state from the official client's status. Read only, never stored.
+    func signInState(profileID: String, revision: String?) async throws -> SignInState
 }
 
 extension LarpClient {
@@ -386,6 +398,7 @@ extension LarpClient {
     }
     public func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan { throw ClientError.unsupportedCommand }
     public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions { throw ClientError.unsupportedCommand }
+    public func signInState(profileID: String, revision: String?) async throws -> SignInState { throw ClientError.unsupportedCommand }
 }
 
 
@@ -414,6 +427,8 @@ public actor FixtureLarpClient: LarpClient {
     private var state: Snapshot
     private var providerPaths: [Provider: String] = [:]
     private var managedCopies: Set<Provider> = []
+    /// Sample sign-ins: only "personal" starts signed in.
+    private var signedIn: Set<String> = ["1"]
     private static func managedPath(_ provider: Provider) -> String { "/fixture/LarpCC/tools/\(provider.rawValue)/bin/\(provider.rawValue)" }
     private static let claudeApp = DesktopBinding(state: .ok, displayPath: "/Applications/Claude.app", detectedVersion: nil, recordedVersion: nil)
     private static let chatGPTApp = DesktopBinding(state: .unbound, displayPath: nil, detectedVersion: nil, recordedVersion: nil)
@@ -478,6 +493,12 @@ public actor FixtureLarpClient: LarpClient {
               identity: .init(kind: "unix", dev: "1", ino: String(path.count)), size: "1024", install_kind: kind,
               bindable: reason == nil, bind_reason: reason, qualified: false, bound: providerPaths[provider] == path,
               sha256: nil, cdhash: nil, version: "unapproved", version_diagnostic: "version_unapproved")
+    }
+
+    public func signInState(profileID: String, revision: String?) async throws -> SignInState {
+        guard revision == state.revision, state.profiles.contains(where: { $0.id == profileID }) else { throw ClientError.staleSelection }
+        guard state.unverifiedLaunch else { return .notVerified }
+        return signedIn.contains(profileID) ? .signedIn : .signedOut
     }
 
     public func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
@@ -600,6 +621,11 @@ public actor FixtureLarpClient: LarpClient {
             providerPaths[provider] = Self.managedPath(provider)
             state.boundProviders.insert(provider)
             return "Sample: a fresh \(provider.title) copy is ready. Nothing was downloaded."
+        case let .setUnverifiedLaunch(on):
+            state.unverifiedLaunch = on
+            return on ? "Sample: launching before verification is on." : "Sample: launching before verification is off."
+        case .shellSetup:
+            return "Sample: no shell file was changed."
         case let .importItems(kind, ids):
             let scan = try await importScan(kind, revision: state.revision)
             var added: [String] = []
@@ -714,6 +740,8 @@ extension LarpAction {
         case .bindProvider: words = "provider bind"
         case .installProvider: words = "provider install"
         case let .importItems(kind, _): words = kind == .skill ? "skills import" : "mcp import"
+        case .setUnverifiedLaunch: words = "settings unverified-launch"
+        case .shellSetup: words = "shell-setup"
         case .addAlias: words = "alias add"
         case .removeAlias: words = "alias remove"
         case .addServer: words = "mcp add"

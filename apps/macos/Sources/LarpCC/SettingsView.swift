@@ -93,6 +93,7 @@ struct SettingsView: View {
             case .importSkills: ImportSheet(store: store, kind: .skill)
             }
         }
+        .terminalSetupPrompt(store: store, active: store.sheet == nil)
         .onAppear { (AppearanceMode(rawValue: appearance) ?? .system).apply(); showRequestedProfile() }
         .onChange(of: store.requestedProfileID) { _, _ in showRequestedProfile() }
         .onChange(of: appearance) { _, value in (AppearanceMode(rawValue: value) ?? .system).apply() }

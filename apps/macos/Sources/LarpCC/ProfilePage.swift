@@ -9,6 +9,9 @@ struct ProfilePage: View {
     @State private var renaming = false
     @State private var binding: BindTarget?
     @State private var confirmation: Confirmation?
+    @State private var gate: UnverifiedGateRequest?
+    @State private var signIn: SignInState?
+    @State private var confirmingLogout = false
 
     var body: some View {
         Form {
@@ -39,6 +42,7 @@ struct ProfilePage: View {
                     }
                 }
                 launchActions
+                signInRow
             }
 
             UsageSection(store: store, profile: profile)
@@ -51,11 +55,23 @@ struct ProfilePage: View {
                         .foregroundStyle(SettingsTypography.supportingInk)
                 }
                 LabeledContent {
-                    Button("Choose…") { binding = BindTarget(provider: profile.provider, kind: .app) }
-                        .accessibilityLabel("Choose \(profile.provider.desktopApp)")
-                        .disabledReason(bindingUnavailableReason)
+                    Button("Choose…") {
+                        if bindingNeedsOptIn {
+                            store.gated($gate) { binding = BindTarget(provider: profile.provider, kind: .app) }
+                        } else {
+                            binding = BindTarget(provider: profile.provider, kind: .app)
+                        }
+                    }
+                    .accessibilityLabel("Choose \(profile.provider.desktopApp)")
+                    .disabledReason(store.busy ? "Wait for the current operation to finish." : nil)
                 } label: {
-                    Text("\(profile.provider.desktopApp)")
+                    HStack(spacing: SettingsSpacing.tight) {
+                        if profile.desktopEnabled && profile.desktopNeedsAttention {
+                            Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                                .accessibilityLabel("Needs attention")
+                        }
+                        Text("\(profile.provider.desktopApp)")
+                    }
                     Text(bindingDetail)
                         .truncationMode(.middle)
                         .foregroundStyle(SettingsTypography.supportingInk)
@@ -99,6 +115,18 @@ struct ProfilePage: View {
         .sheet(isPresented: $renaming) { RenameProfileSheet(store: store, id: profile.id, name: profile.name) }
         .bindSheet($binding, store: store)
         .confirming($confirmation, store: store)
+        .unverifiedGate($gate, store: store)
+        .confirmationDialog("Log out of “\(profile.name)”?", isPresented: $confirmingLogout, titleVisibility: .visible) {
+            Button("Log Out in Terminal") { store.openInTerminal(.logout, profile: profile) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("LarpCC opens Terminal and runs the official sign-out for this profile only. Your other profiles stay signed in.")
+        }
+        // Sign-in state is read when the page opens, after a change, and when LarpCC comes back to the front.
+        .task(id: "\(profile.id)-\(snapshot.revision ?? "")-\(store.unverifiedLaunch)") { await loadSignIn() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await loadSignIn() }
+        }
         .confirmationDialog("Delete “\(profile.name)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button(store.isFixture ? "Delete Sample Profile" : "Delete Profile Folder", role: .destructive) {
                 store.perform(.delete(profileID: profile.id))
@@ -144,45 +172,122 @@ struct ProfilePage: View {
     }
 
     private var launchActions: some View {
-        let terminalReason = store.isFixture ? "Launching is unavailable in sample mode."
-            : "Terminal launch is unavailable from Settings."
+        let terminalReason = terminalUnavailableReason
         let desktopReason = desktopLaunchReason
         return VStack(alignment: .leading, spacing: SettingsSpacing.inline) {
             HStack(spacing: SettingsSpacing.inline) {
-                Button { store.perform(.open(profileID: profile.id, surface: .cli)) } label: {
+                Button { store.gated($gate) { store.openInTerminal(.run, profile: profile) } } label: {
                     Label("Open in Terminal", systemImage: "terminal")
                 }
                 .disabledReason(terminalReason)
-                Button { store.perform(.open(profileID: profile.id, surface: .desktop)) } label: {
+                Button("Copy Command") { store.copyTerminalCommand(.run, profile: profile) }
+                    .help("Copy the command that opens \(profile.provider.toolName) in this profile")
+                    .disabledReason(terminalReason)
+                Button {
+                    store.gated($gate) { store.perform(.open(profileID: profile.id, surface: .desktop)) }
+                } label: {
                     Label("Open \(profile.provider.desktopApp)", systemImage: "macwindow")
                 }
                 .disabledReason(desktopReason)
             }
             .labelStyle(.titleAndIcon)
-            Text(store.isFixture ? terminalReason
-                 : "\(terminalReason) \(desktopReason ?? "Desktop launch requires larp qualification.")")
+            Text(launchNote)
                 .font(SettingsTypography.supporting)
                 .foregroundStyle(SettingsTypography.supportingInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var desktopLaunchReason: String? {
+    private var launchNote: String {
+        if store.isFixture { return "Launching is unavailable in sample mode." }
+        var parts: [String] = []
+        if let reason = terminalUnavailableReason { parts.append(reason) }
+        else if !profile.aliases.isEmpty { parts.append("In a terminal, type \(profile.aliases[0]) to open \(profile.provider.toolName) in this profile.") }
+        if let reason = desktopLaunchReason, profile.desktopEnabled { parts.append(reason) }
+        if !store.unverifiedLaunch { parts.append("The first launch asks you to confirm once that isolation isn't verified yet.") }
+        return parts.joined(separator: " ")
+    }
+
+    /// Account row: the official client's sign-in state for this profile, with Log In / Log Out.
+    private var signInRow: some View {
+        let state = signIn
+        return LabeledContent {
+            HStack(spacing: SettingsSpacing.inline) {
+                if state == .signedIn {
+                    Button("Log Out…") { store.gated($gate) { confirmingLogout = true } }
+                        .disabledReason(terminalUnavailableReason)
+                } else {
+                    Button("Log In…") { store.gated($gate) { store.openInTerminal(.login, profile: profile) } }
+                        .disabledReason(terminalUnavailableReason)
+                }
+                Button("Copy Command") { store.copyTerminalCommand(state == .signedIn ? .logout : .login, profile: profile) }
+                    .help("Copy the command, to run it in a terminal yourself")
+                    .disabledReason(terminalUnavailableReason)
+            }
+        } label: {
+            Text("Account")
+            HStack(spacing: SettingsSpacing.tight) {
+                StatusDot(color: signInColor(state))
+                Text(signInDetail(state))
+            }
+            .font(SettingsTypography.supporting)
+            .foregroundStyle(SettingsTypography.supportingInk)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func signInColor(_ state: SignInState?) -> Color {
+        switch state {
+        case .signedIn?: return .green
+        case .signedOut?: return .secondary
+        default: return .orange
+        }
+    }
+
+    private func signInDetail(_ state: SignInState?) -> String {
+        guard let state else { return "Checking…" }
+        switch state {
+        case .signedIn: return "Signed in"
+        case .signedOut: return "Not signed in. Log In opens Terminal; sign in there, then come back."
+        case .notVerified: return "Not checked yet. Log In asks once to confirm, then opens Terminal."
+        case .unknown: return "Unknown. Refresh to check again."
+        }
+    }
+
+    private func loadSignIn() async {
+        guard let snapshot = store.snapshot, !store.busy else { return }
+        do {
+            signIn = try await store.signInState(profileID: profile.id, revision: snapshot.revision)
+        } catch ClientError.staleSelection {
+            // The snapshot moved; the next refresh reads again.
+        } catch {
+            signIn = .unknown
+        }
+    }
+
+    private var terminalUnavailableReason: String? {
         if store.isFixture { return "Launching is unavailable in sample mode." }
         if profile.recoverable { return "Finish the interrupted delete first." }
-        if bindingUnavailableReason != nil { return "Opening Claude.app requires desktop qualification." }
-        if !profile.desktopEnabled { return "Turn on Desktop app to open it." }
-        if profile.desktopBinding?.state != .ok { return "Choose \(profile.provider.desktopApp) in Configuration first." }
+        if !profile.cliEnabled { return "Turn on Command line to open it." }
+        if store.busy { return "Wait for the current operation to finish." }
         return nil
     }
 
-    private var bindingUnavailableReason: String? {
-        // The CLI rejects Claude desktop bindings while qualification is pending.
-        !store.isFixture && profile.provider == .claude ? "Binding Claude.app requires desktop qualification." : nil
+    private var desktopLaunchReason: String? {
+        if store.isFixture { return "Launching is unavailable in sample mode." }
+        if profile.recoverable { return "Finish the interrupted delete first." }
+        if !profile.desktopEnabled { return "Turn on Desktop app to open it." }
+        if profile.desktopBinding?.state != .ok { return "Choose \(profile.provider.desktopApp) in Configuration first." }
+        if store.busy { return "Wait for the current operation to finish." }
+        return nil
+    }
+
+    /// Claude.app can be chosen only after the one-time confirmation (D66b).
+    private var bindingNeedsOptIn: Bool {
+        SetupBinding.desktopBindingClosed(provider: profile.provider, isFixture: store.isFixture, unverified: store.unverifiedLaunch)
     }
 
     private var bindingDetail: String {
-        if let bindingUnavailableReason { return bindingUnavailableReason }
         switch profile.desktopBinding?.state {
         case .ok:
             return [profile.desktopBinding?.displayPath, profile.desktopBinding.map(\.versionTitle)]
@@ -190,22 +295,14 @@ struct ProfilePage: View {
         case .invalid:
             return "The app needs attention. Choose it again."
         default:
-            return "No app bound. The binding is shared by all \(profile.provider.title) profiles."
+            if bindingNeedsOptIn { return "Choose asks once to confirm that isolation isn't verified yet." }
+            return "No app chosen. The choice is shared by all \(profile.provider.title) profiles."
         }
     }
 
     private var attentionDetail: String {
-        if profile.desktopBinding?.state != .ok, let bindingUnavailableReason {
-            return bindingUnavailableReason
-        }
-        if profile.desktopBinding?.state == .invalid {
-            return "Choose in Configuration to switch to another \(profile.provider.desktopApp)."
-        }
-        if profile.desktopBinding?.state == .unbound {
-            return "Choose \(profile.provider.desktopApp) in Configuration to use it."
-        }
         if store.isFixture { return "This sample profile has a configuration warning." }
-        return "In Terminal, run larp cc profile show \(profile.name) --json to check the folder, aliases and app binding."
+        return "In Terminal, run larp cc profile show \(profile.name) --json to check the folder and command aliases."
     }
 
     private func catalogSection(_ title: String, items: [CatalogItem], kind: CatalogKind, empty: String) -> some View {

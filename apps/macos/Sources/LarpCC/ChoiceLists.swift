@@ -175,7 +175,10 @@ struct AppChoices: View {
     @Binding var error: String?
     let onDone: () -> Void
 
-    private var closed: Bool { SetupBinding.desktopBindingClosed(provider: provider, isFixture: store.isFixture) }
+    @State private var gate: UnverifiedGateRequest?
+    private var closed: Bool {
+        SetupBinding.desktopBindingClosed(provider: provider, isFixture: store.isFixture, unverified: store.unverifiedLaunch)
+    }
     private var current: DesktopBinding? { store.snapshot?.desktopBindings[provider] }
 
     var body: some View {
@@ -190,8 +193,12 @@ struct AppChoices: View {
                 let inUse = current?.state == .ok && current?.displayPath == app.path
                 ChoiceRow(title: provider.desktopApp, recommended: app.recommended && !closed, inUse: inUse,
                           details: [app.detail], path: app.path,
-                          unavailable: closed ? "Connecting \(provider.desktopApp) is closed while its launch is being qualified." : nil) {
-                    if !closed && !inUse {
+                          unavailable: closed ? "Using \(provider.desktopApp) asks once to confirm that isolation isn't verified yet." : nil) {
+                    if closed {
+                        Button("Allow…") { store.gated($gate) {} }
+                            .accessibilityLabel("Allow using \(provider.desktopApp) before isolation is verified")
+                            .disabled(store.busy || store.snapshot == nil)
+                    } else if !inUse {
                         Group {
                             if app.recommended {
                                 Button("Use This") { run(app.path) }.buttonStyle(.borderedProminent)
@@ -220,6 +227,7 @@ struct AppChoices: View {
                 }
             }
         }
+        .unverifiedGate($gate, store: store)
     }
 
     private func run(_ path: String) {

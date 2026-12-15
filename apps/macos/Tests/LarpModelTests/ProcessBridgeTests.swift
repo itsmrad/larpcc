@@ -10,7 +10,7 @@ final class ProcessBridgeTests: XCTestCase {
         var bytes = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]); bytes.append(10); return bytes
     }
     func testEveryFrozenExampleAndErrorVariant() throws {
-        let prospectiveCommands: Set<String> = ["status.account", "host.list", "host.show", "host.check", "host.catalog.list",
+        let prospectiveCommands: Set<String> = ["host.list", "host.show", "host.check", "host.catalog.list",
                                                  "settings.usage", "settings.usage.live", "settings.usage.interval",
                                                  "provider.evidence", "profile.show.extras", "profile.display-name", "profile.launch-args",
                                                  "provider.uninstall"]

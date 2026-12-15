@@ -7,6 +7,7 @@ struct DesktopAppsPage: View {
     @ObservedObject var store: AppStore
     let snapshot: Snapshot
     @State private var binding: BindTarget?
+    @State private var gate: UnverifiedGateRequest?
 
     var body: some View {
         Form {
@@ -17,7 +18,7 @@ struct DesktopAppsPage: View {
             } header: {
                 Text("Applications")
             } footer: {
-                Text(DesktopAppBindingCopy.applicationsFooter(isFixture: store.isFixture))
+                Text(DesktopAppBindingCopy.applicationsFooter(closed: claudeClosed))
                     .font(.footnote)
                     .foregroundStyle(SettingsTypography.supportingInk)
             }
@@ -43,16 +44,28 @@ struct DesktopAppsPage: View {
         }
         .themedFormStyle()
         .bindSheet($binding, store: store)
+        .unverifiedGate($gate, store: store)
         .settingsAnimation(value: snapshot.profiles)
     }
+
+    private func closed(_ provider: Provider) -> Bool {
+        SetupBinding.desktopBindingClosed(provider: provider, isFixture: store.isFixture, unverified: store.unverifiedLaunch)
+    }
+    private var claudeClosed: Bool { closed(.claude) }
 
     private func appRow(_ provider: Provider) -> some View {
         let bindings = snapshot.profiles.filter { $0.provider == provider }.compactMap(\.desktopBinding)
         let binding = bindings.first { $0.state == .ok } ?? bindings.first
         return LabeledContent {
-            Button("Choose…") { self.binding = BindTarget(provider: provider, kind: .app) }
-                .accessibilityLabel("Choose \(provider.desktopApp)")
-                .disabledReason(DesktopAppBindingCopy.bindDisabledReason(isFixture: store.isFixture, provider: provider, busy: store.busy))
+            Button("Choose…") {
+                if closed(provider) {
+                    store.gated($gate) { self.binding = BindTarget(provider: provider, kind: .app) }
+                } else {
+                    self.binding = BindTarget(provider: provider, kind: .app)
+                }
+            }
+            .accessibilityLabel("Choose \(provider.desktopApp)")
+            .disabledReason(store.busy ? "Wait for the current operation to finish." : nil)
         } label: {
             HStack(spacing: SettingsSpacing.control) {
                 DesktopAppIcon(provider: provider)
@@ -72,14 +85,14 @@ struct DesktopAppsPage: View {
                             .truncationMode(.middle)
                             .help(path)
                     } else {
-                        Text(DesktopAppBindingCopy.absentPathText(isFixture: store.isFixture, provider: provider, state: binding?.state))
+                        Text(DesktopAppBindingCopy.absentPathText(closed: closed(provider), state: binding?.state))
                             .font(SettingsTypography.supporting)
                             .foregroundStyle(SettingsTypography.supportingInk)
                     }
-                    if provider == .claude {
-                        Text(store.isFixture ? "Launch closed · Qualification pending" : "Binding and launch closed · Qualification pending")
+                    if !store.isFixture && !store.unverifiedLaunch {
+                        Text("Opening asks once to confirm that isolation isn't verified yet.")
                             .font(SettingsTypography.supporting)
-                            .foregroundStyle(SettingsTypography.warningInk)
+                            .foregroundStyle(SettingsTypography.supportingInk)
                     }
                 }
             }
@@ -91,7 +104,7 @@ struct DesktopAppsPage: View {
         return LabeledContent {
             HStack(spacing: SettingsSpacing.control) {
                 if profile.desktopEnabled {
-                    Button("Open") { store.perform(.open(profileID: profile.id, surface: .desktop)) }
+                    Button("Open") { store.gated($gate) { store.perform(.open(profileID: profile.id, surface: .desktop)) } }
                         .controlSize(.small)
                         .accessibilityLabel("Open \(profile.provider.desktopApp) for \(profile.name)")
                         .disabledReason(reason)
@@ -126,8 +139,6 @@ struct DesktopAppsPage: View {
     private func openDisabledReason(_ profile: Profile) -> String? {
         if profile.recoverable { return "Finish deleting this profile from its profile page." }
         if !profile.desktopEnabled { return "Enable the desktop app for this profile first." }
-        // The CLI keeps Claude desktop dispatch closed; binding metadata cannot unlock it.
-        if profile.provider == .claude { return "Qualification pending — launch closed." }
         if store.isFixture { return "Sample data — no apps will open." }
         guard let binding = profile.desktopBinding else { return "Refresh to load app binding metadata." }
         if binding.state == .unbound { return "Choose the installed app before opening." }
@@ -137,31 +148,17 @@ struct DesktopAppsPage: View {
     }
 }
 
-/// Live Claude.app binding stays closed. Sample Claude and live ChatGPT keep Bind guidance.
+/// Claude.app can be chosen once the user confirms that isolation isn't verified yet (D66b).
 private enum DesktopAppBindingCopy {
-    static let claudeClosedReason = "Claude.app binding is closed while qualification is pending."
+    static let claudeClosedReason = "Choosing Claude.app asks once to confirm that isolation isn't verified yet."
 
-    static func claudeBindingClosed(isFixture: Bool, provider: Provider) -> Bool {
-        !isFixture && provider == .claude
+    static func applicationsFooter(closed: Bool) -> String {
+        let notes = "The app choice is shared by a provider's profiles; each profile opens it with its own data folder."
+        return "App not installed? Install it, then choose it here. \(closed ? claudeClosedReason + " " : "")\(notes)"
     }
 
-    static func applicationsFooter(isFixture: Bool) -> String {
-        let notes = "Bindings are shared by provider; recorded versions are notes, not qualification."
-        if claudeBindingClosed(isFixture: isFixture, provider: .claude) {
-            return "ChatGPT not installed? Install it, then choose it here. \(claudeClosedReason) \(notes)"
-        }
-        return "App not installed? Install it, then choose it here. \(notes)"
-    }
-
-    static func absentPathText(isFixture: Bool, provider: Provider, state: DesktopBinding.State?) -> String {
-        if claudeBindingClosed(isFixture: isFixture, provider: provider) {
-            return claudeClosedReason
-        }
+    static func absentPathText(closed: Bool, state: DesktopBinding.State?) -> String {
+        if closed { return claudeClosedReason }
         return state == .invalid ? "Choose the installed app again." : "Choose the installed app."
-    }
-
-    static func bindDisabledReason(isFixture: Bool, provider: Provider, busy: Bool) -> String? {
-        if busy { return "Wait for the current operation to finish." }
-        return claudeBindingClosed(isFixture: isFixture, provider: provider) ? claudeClosedReason : nil
     }
 }

@@ -122,6 +122,7 @@ struct OnboardingView: View {
             profileName = nil
         }
         .task(id: scanKey) { await loadDetection() }
+        .terminalSetupPrompt(store: store, active: !addingProfile)
         .sheet(isPresented: $addingProfile) {
             AddProfileSheet(store: store) { name in
                 profileName = name

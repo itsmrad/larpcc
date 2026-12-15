@@ -43,7 +43,7 @@ struct AddProfileSheet: View {
         let new = trimmed(name)
         error = nil
         store.perform(.addProfile(name: new, provider: provider)) { failure in
-            if let failure { error = failure } else { dismiss(); onAdded(new) }
+            if let failure { error = failure } else { dismiss(); onAdded(new); store.profileCreated(new) }
         }
     }
 }

@@ -61,7 +61,9 @@ public actor ProcessLarpClient: LarpClient {
     private func request(_ path: [String], revision: String? = nil, mutation: Bool = false,
                          command: String? = nil,
                          progress: (@Sendable (InstallProgress) -> Void)? = nil) async throws -> CLIEnvelope {
-        try await recording((["cc"] + path.prefix(2)).joined(separator: " ")) {
+        // Diagnostics name the command words only: the discriminator when given (never a profile name).
+        let words: [String] = command.map { ["cc"] + $0.split(separator: ".").map(String.init) } ?? (["cc"] + path.prefix(2))
+        return try await recording(words.joined(separator: " ")) {
             try await send(path, revision: revision, mutation: mutation, command: command, progress: progress)
         }
     }
@@ -152,7 +154,7 @@ public actor ProcessLarpClient: LarpClient {
             verified = true
         }
         let p = try await request(["profile", "list"])
-        guard case let .profiles(profiles) = p.data, let revision = p.revision else { throw ClientError.invalidResponse }
+        guard case let .profiles(profiles, unverifiedLaunch) = p.data, let revision = p.revision else { throw ClientError.invalidResponse }
         let providers = try await request(["provider", "list"], revision: revision)
         guard providers.revision == revision else { throw ClientError.conflict }
         guard case let .bindings(bindings) = providers.data else { throw ClientError.invalidResponse }
@@ -193,13 +195,14 @@ public actor ProcessLarpClient: LarpClient {
         var state = Snapshot(revision: revision, profiles: profiles.map {
             Profile(id: $0.id, name: $0.name, provider: Provider(rawValue: $0.provider)!, cliEnabled: $0.surfaces.cli.enabled,
                     desktopEnabled: $0.surfaces.desktop.enabled,
-                    needsAttention: $0.state != "active" || $0.surfaces.cli.state != "ok" || $0.surfaces.desktop.state != "ok" || $0.desktop_binding.state != "ok" || $0.aliases.contains { $0.state != "ok" }, aliases: $0.aliases.map(\.name), displayFolder: $0.surfaces.cli.path,
+                    needsAttention: Self.needsAttention($0), aliases: $0.aliases.map(\.name), displayFolder: $0.surfaces.cli.path,
                     desktopBinding: DesktopBinding(state: DesktopBinding.State(rawValue: $0.desktop_binding.state) ?? .invalid, displayPath: $0.desktop_binding.path,
                                                    detectedVersion: $0.desktop_binding.detected_version, recordedVersion: $0.desktop_binding.recorded_version),
-                    recoverable: $0.state == "deleting")
+                    recoverable: $0.state == "deleting",
+                    desktopNeedsAttention: $0.surfaces.desktop.state != "ok" || $0.desktop_binding.state != "ok")
         }, servers: catalog(mcp), skills: catalog(skill), syncNewServers: metadata.sync_all,
            dataFolder: profiles.first.flatMap { Self.dataFolder(cliPath: $0.surfaces.cli.path, id: $0.id) },
-           externalProfiles: externals)
+           externalProfiles: externals, unverifiedLaunch: unverifiedLaunch)
         for entry in bindings {
             guard let provider = Provider(rawValue: entry.provider) else { throw ClientError.invalidResponse }
             if entry.surface == "cli", entry.binding.state == "ok" {
@@ -225,6 +228,22 @@ public actor ProcessLarpClient: LarpClient {
         guard generation == token else { throw ClientError.conflict }
         detection = (revision, result)
         return result
+    }
+
+    /// The profile as a whole needs attention. Desktop app state (an unbound or not yet
+    /// qualified app) shows only on the desktop row, never here.
+    static func needsAttention(_ p: WireProfile) -> Bool {
+        p.state != "active" || p.surfaces.cli.state != "ok" || p.aliases.contains { $0.state != "ok" }
+    }
+
+    /// `status NAME --json` (`status.account`) with both preconditions from the displayed snapshot.
+    public func signInState(profileID: String, revision: String?) async throws -> SignInState {
+        guard let revision, let state = displayed, state.revision == revision,
+              let profile = state.profiles.first(where: { $0.id == profileID }) else { throw ClientError.staleSelection }
+        let result = try await request(["status", profile.name, "--expected-profile-id", profileID], revision: revision,
+                                       command: "status.account")
+        guard case let .account(status) = result.data, status.profile.id == profileID else { throw ClientError.invalidResponse }
+        return SignInState(wire: status.account.state)
     }
 
     /// What could be imported from the user's existing setup (read only).
@@ -364,6 +383,10 @@ public actor ProcessLarpClient: LarpClient {
             guard !ids.isEmpty, ids.count <= 256, Set(ids).count == ids.count,
                   ids.allSatisfy({ ImportIDs.isValid($0, kind: kind) }) else { throw ClientError.invalidInput }
             return [kind == .skill ? "skills" : "mcp", "import"] + ids
+        case let .setUnverifiedLaunch(on):
+            return ["settings", "unverified-launch"] + (on ? ["on", "--yes"] : ["off"])
+        case .shellSetup:
+            return ["shell-setup", "zsh", "--apply", "--yes"]
         case let .addAlias(alias, id, desktop, shadow):
             guard LarpNames.isValidAlias(alias, shadow: shadow) else { throw ClientError.invalidName }
             return ["alias", "add", alias, try name(id)] + (desktop ? ["--desktop"] : []) + (shadow ? ["--shadow"] : [])
@@ -410,8 +433,11 @@ public actor ProcessLarpClient: LarpClient {
         displayed = nil // One user intent consumes one snapshot; never retry after a conflict.
         let installing: Bool
         if case .installProvider = action { installing = true } else { installing = false }
-        let result = try await request(installing ? args + ["--progress"] : args, revision: revision, mutation: true,
-                                       progress: installing ? progress : nil)
+        let shell: Bool
+        if case .shellSetup = action { shell = true } else { shell = false }
+        // `shell-setup` edits ~/.zshrc, not the registry: no revision precondition.
+        let result = try await request(installing ? args + ["--progress"] : args, revision: shell ? nil : revision, mutation: true,
+                                       command: shell ? "shell-setup" : nil, progress: installing ? progress : nil)
         guard token == generation else { throw ClientError.staleSelection }
         if case let .receipt(r) = result.data {
             // The receipt must describe the profile that was asked to open.
@@ -422,6 +448,10 @@ public actor ProcessLarpClient: LarpClient {
         if case let .managedInstall(receipt) = result.data {
             guard case let .installProvider(provider) = action, receipt.install.provider == provider else { throw ClientError.invalidResponse }
             return receipt.message
+        }
+        if case let .shellSetup(setup) = result.data {
+            guard shell else { throw ClientError.invalidResponse }
+            return setup.outcome == "unchanged" ? "Your terminal already knows LarpCC's commands." : "LarpCC's commands are added to your terminal."
         }
         if case let .importResult(imports) = result.data {
             guard case let .importItems(kind, _) = action else { throw ClientError.invalidResponse }

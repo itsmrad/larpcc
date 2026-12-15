@@ -1,0 +1,109 @@
+import XCTest
+@testable import LarpModel
+
+/// Unverified sign-in and launch (D66/D67): Terminal scripts, sign-in state, profile status.
+final class LaunchTests: XCTestCase {
+    func testTerminalCommandsAreFixedAndNamed() throws {
+        XCTAssertEqual(try TerminalCommand.run.arguments(profile: "claude-work"), ["cc", "run", "claude-work"])
+        XCTAssertEqual(try TerminalCommand.login.arguments(profile: "claude-work"), ["cc", "login", "claude-work", "--yes"])
+        XCTAssertEqual(try TerminalCommand.logout.arguments(profile: "codex-45"), ["cc", "logout", "codex-45", "--yes"])
+        for name in ["claude", "--yes", "a b", "x;rm", ""] {
+            XCTAssertThrowsError(try TerminalCommand.login.arguments(profile: name), name)
+        }
+    }
+
+    func testScriptQuotesEveryWordAndDeletesItself() {
+        XCTAssertEqual(TerminalScript.quote("it's"), #"'it'\''s'"#)
+        let line = TerminalScript.commandLine(larp: "/Apps/Larp CC.app/Contents/Helpers/larp", arguments: ["cc", "run", "claude-work"])
+        XCTAssertEqual(line, "'/Apps/Larp CC.app/Contents/Helpers/larp' 'cc' 'run' 'claude-work'")
+        let script = TerminalScript.contents(larp: "/x/larp", arguments: ["cc", "login", "codex-45", "--yes"])
+        XCTAssertTrue(script.hasPrefix("#!/bin/sh\n"))
+        XCTAssertTrue(script.contains("rm -f -- \"$0\"\n"))
+        XCTAssertTrue(script.contains("exec '/x/larp' 'cc' 'login' 'codex-45' '--yes'\n"))
+    }
+
+    func testScriptFileIsPrivateAndRefusesASharedOrLinkedFolder() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+
+        let folder = base.appendingPathComponent("private")
+        let url = try TerminalScript.write(larp: "/x/larp", arguments: ["cc", "run", "claude-work"], in: folder)
+        XCTAssertEqual(url.pathExtension, "command")
+        let file = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual((file[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        let dir = try FileManager.default.attributesOfItem(atPath: folder.path)
+        XCTAssertEqual((dir[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8),
+                       TerminalScript.contents(larp: "/x/larp", arguments: ["cc", "run", "claude-work"]))
+
+        let shared = base.appendingPathComponent("shared")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: shared.path)
+        XCTAssertThrowsError(try TerminalScript.write(larp: "/x/larp", arguments: ["cc"], in: shared))
+
+        let link = base.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        XCTAssertThrowsError(try TerminalScript.write(larp: "/x/larp", arguments: ["cc"], in: link))
+        XCTAssertThrowsError(try TerminalScript.write(larp: "relative/larp", arguments: ["cc"], in: folder))
+    }
+
+    func testDesktopStateNeverMarksTheWholeProfile() throws {
+        let example = try XCTUnwrap(ProcessBridgeTests.examples().first {
+            $0["command"] as? String == "profile.list" && $0["ok"] as? Bool == true
+        })
+        let data = try XCTUnwrap(example["data"] as? [String: Any])
+        var profile = try XCTUnwrap((data["profiles"] as? [[String: Any]])?.first)
+        func decode() throws -> WireProfile {
+            try JSONDecoder().decode(WireProfile.self, from: JSONSerialization.data(withJSONObject: profile))
+        }
+        var binding = try XCTUnwrap(profile["desktop_binding"] as? [String: Any])
+        binding["state"] = "unbound"
+        profile["desktop_binding"] = binding
+        var surfaces = try XCTUnwrap(profile["surfaces"] as? [String: Any])
+        var desktop = try XCTUnwrap(surfaces["desktop"] as? [String: Any])
+        desktop["state"] = "missing"
+        surfaces["desktop"] = desktop
+        profile["surfaces"] = surfaces
+        XCTAssertFalse(ProcessLarpClient.needsAttention(try decode()), "Desktop app state stays on the desktop row")
+
+        var cli = try XCTUnwrap(surfaces["cli"] as? [String: Any])
+        cli["state"] = "missing"
+        surfaces["cli"] = cli
+        profile["surfaces"] = surfaces
+        XCTAssertTrue(ProcessLarpClient.needsAttention(try decode()))
+    }
+
+    func testAccountStatusDecodesToSignInState() throws {
+        let rows = try ProcessBridgeTests.examples().filter { $0["command"] as? String == "status.account" && $0["ok"] as? Bool == true }
+        XCTAssertFalse(rows.isEmpty)
+        var states: [SignInState] = []
+        for row in rows {
+            guard case let .account(status)? = try CLIContract.decode(ProcessBridgeTests.bytes(row), exit: 0).data else { return XCTFail() }
+            states.append(SignInState(wire: status.account.state))
+        }
+        XCTAssertTrue(states.contains(.signedIn))
+        XCTAssertTrue(states.contains(.notVerified))
+        XCTAssertEqual(SignInState(wire: "signed_out"), .signedOut)
+        XCTAssertEqual(SignInState(wire: "unavailable"), .unknown)
+    }
+
+    func testOptInAndShellSetupArgumentsAndSampleFlow() async throws {
+        let client = FixtureLarpClient()
+        let snapshot = try await client.snapshot()
+        XCTAssertEqual(try ProcessLarpClient.arguments(.setUnverifiedLaunch(true), snapshot: snapshot),
+                       ["settings", "unverified-launch", "on", "--yes"])
+        XCTAssertEqual(try ProcessLarpClient.arguments(.shellSetup, snapshot: snapshot), ["shell-setup", "zsh", "--apply", "--yes"])
+        XCTAssertEqual(LarpAction.shellSetup.commandWords, "cc shell-setup")
+
+        let before = try await client.signInState(profileID: "1", revision: snapshot.revision)
+        XCTAssertEqual(before, .notVerified)
+        _ = try await client.perform(.setUnverifiedLaunch(true))
+        let on = try await client.snapshot()
+        XCTAssertTrue(on.unverifiedLaunch)
+        let personal = try await client.signInState(profileID: "1", revision: on.revision)
+        let work = try await client.signInState(profileID: "2", revision: on.revision)
+        XCTAssertEqual(personal, .signedIn)
+        XCTAssertEqual(work, .signedOut)
+    }
+}
