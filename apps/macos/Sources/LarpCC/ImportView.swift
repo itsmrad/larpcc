@@ -20,6 +20,8 @@ struct ImportView: View {
     @State private var results: [String] = []
     /// Servers imported without their secret values, with the variables the user must add.
     @State private var followUps: [ImportScan.Item] = []
+    /// The registry revision the scans were read at; imports require it to still be current.
+    @State private var scanRevision: String?
     @Environment(\.theme) private var theme
 
     private var what: String {
@@ -188,12 +190,15 @@ struct ImportView: View {
 
     // MARK: Actions
 
-    private func scan() async {
+    /// Scans every kind at the current revision. `keeping` keeps those ticks that are still
+    /// importable (after a failure or a change), instead of ticking every new item again.
+    private func scan(keeping kept: [CatalogKind: Set<String>]? = nil) async {
         error = nil
         phase = .scanning
-        guard let revision = store.snapshot?.revision else {
+        guard let snapshot = store.snapshot else {
             error = "Refresh, then try again."; phase = .consent; return
         }
+        let revision = snapshot.revision
         var found: [CatalogKind: ImportScan] = [:]
         for kind in kinds {
             do {
@@ -209,30 +214,65 @@ struct ImportView: View {
             }
         }
         scans = found
+        scanRevision = revision
         selected = found.mapValues(\.defaultSelection)
+        if let kept {
+            for (kind, ids) in kept { selected[kind] = (selected[kind] ?? []).intersection(ids) }
+        }
         phase = .ready
     }
+
+    /// Imports in batches of at most 256 IDs (larp's limit), one kind after the other.
+    private static let batchSize = 256
 
     private func importSelected() {
         error = nil
         results = []
         followUps = []
+        // The list must match the registry it was read from; otherwise read it again first.
+        guard store.snapshot?.revision == scanRevision else {
+            Task {
+                await scan(keeping: selected)
+                error = "Your setup changed, so LarpCC read the list again. Check it, then choose Import."
+            }
+            return
+        }
+        var batches: [(CatalogKind, [String])] = []
+        for kind in kinds {
+            let ids = (scans[kind]?.items ?? []).map(\.id).filter { selected[kind]?.contains($0) == true }
+            stride(from: 0, to: ids.count, by: Self.batchSize).forEach {
+                batches.append((kind, Array(ids[$0..<min($0 + Self.batchSize, ids.count)])))
+            }
+        }
         phase = .importing
-        importNext(kinds.filter { !(selected[$0] ?? []).isEmpty })
+        importNext(batches)
     }
 
-    /// One import per kind, in order; each waits for the previous one to finish.
-    private func importNext(_ remaining: [CatalogKind]) {
-        guard let kind = remaining.first else {
+    /// One batch at a time; each waits for the previous one to finish. After the first batch
+    /// the store's refreshed snapshot carries the revision that import returned.
+    private func importNext(_ remaining: [(CatalogKind, [String])]) {
+        guard let batch = remaining.first else {
             phase = .done
             onImported()
             return
         }
-        let ids = (scans[kind]?.items ?? []).map(\.id).filter { selected[kind]?.contains($0) == true }
+        let (kind, ids) = batch
         store.perform(.importItems(kind: kind, ids: ids)) { failure in
             if let failure {
-                error = failure
+                // Stop and failures both end here (Stop reports an unknown outcome).
                 phase = results.isEmpty ? .ready : .done
+                error = failure
+                guard store.snapshot != nil else { return } // Stopped: LarpCC refreshes first.
+                // Read the list again so it shows what did get imported; keep the user's ticks.
+                let kept = selected
+                Task { @MainActor in
+                    // Wait until the store has finished this change and read the registry again.
+                    for _ in 0..<100 where store.busy { try? await Task.sleep(nanoseconds: 100_000_000) }
+                    guard !store.busy, store.snapshot != nil else { return }
+                    await scan(keeping: kept)
+                    error = failure
+                    if !results.isEmpty { phase = .done }
+                }
                 return
             }
             results.append(store.message ?? "Imported.")
@@ -240,7 +280,7 @@ struct ImportView: View {
                 followUps += (scans[kind]?.items ?? []).filter { ids.contains($0.id) && $0.needsSecret }
             }
             // The store finishes this change before the next one can start.
-            DispatchQueue.main.async { importNext(Array(remaining.dropFirst())) }
+            Task { @MainActor in importNext(Array(remaining.dropFirst())) }
         }
     }
 }

@@ -42,6 +42,17 @@ final class ChoicesTests: XCTestCase {
         XCTAssertNil(tools[0].unavailableReason)
         XCTAssertEqual(InstallChoices.plainReason("something new"), "LarpCC can't confirm this copy is safe to use.")
 
+        // LarpCC's own copies have their own row: detected rows at those paths are dropped.
+        let managedPath = "/fixture/root/managed/claude/2.1.345/claude"
+        let withManaged = detection([exe(.claude, managedPath, kind: "unknown", bound: true),
+                                     exe(.claude, "/opt/homebrew/bin/claude")])
+        let versions = ManagedVersions(provider: .claude, versions: [
+            .init(version: "2.1.345", qualified: false, installed: true, bound: true, path: managedPath)
+        ])
+        XCTAssertEqual(InstallChoices.tools(withManaged, provider: .claude, managedPaths: versions.paths).map(\.path),
+                       ["/opt/homebrew/bin/claude"])
+        XCTAssertEqual(InstallChoices.tools(withManaged, provider: .claude).count, 2)
+
         let unusable = InstallChoices.tools(detection([exe(.claude, "/x/claude", bindable: false, reason: "does not exist")]), provider: .claude)
         XCTAssertFalse(unusable.contains(where: \.recommended), "Nothing unusable is ever recommended")
 
@@ -140,6 +151,13 @@ final class ChoicesTests: XCTestCase {
         let snapshot = try await FixtureLarpClient().snapshot()
         XCTAssertEqual(try ProcessLarpClient.arguments(.installProvider(provider: .codex), snapshot: snapshot),
                        ["provider", "install", "codex", "--replace", "--yes"])
+        // Reusing a kept copy names its version, so larp never picks (and downloads) another one.
+        XCTAssertEqual(try ProcessLarpClient.arguments(.installProvider(provider: .claude, version: "2.1.345"), snapshot: snapshot),
+                       ["provider", "install", "claude", "--version", "2.1.345", "--replace", "--yes"])
+        for version in ["latest", "--yes", "1.2", "01.2.3 ", ""] {
+            XCTAssertThrowsError(try ProcessLarpClient.arguments(.installProvider(provider: .claude, version: version),
+                                                                 snapshot: snapshot), version)
+        }
         XCTAssertEqual(try ProcessLarpClient.arguments(.importItems(kind: .skill, ids: ["agents:pdf", "claude:~0a1b2c3d4e5f"]),
                                                        snapshot: snapshot),
                        ["skills", "import", "agents:pdf", "claude:~0a1b2c3d4e5f"])

@@ -6,7 +6,7 @@ into LarpCC's own data folder, verifies it, then binds it. The CLI is complete
 on its own. The app drives the same commands in the background.
 
 This is LarpCC's first network download. Nothing is downloaded without
-explicit consent (`--yes`; the app asks first).
+explicit consent (`--yes`; the app asks before every install, including reusing a kept copy with `--version`).
 
 ## Commands
 
