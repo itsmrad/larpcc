@@ -15,7 +15,8 @@ fn unsafe_path(path: &Path, reason: &str) -> Error {
     }
 }
 
-/// The exact block. The bin path must be safe inside double quotes.
+/// The exact block. The bin path must be safe inside double quotes and must not
+/// contain `:`, which would split PATH into extra entries.
 pub(super) fn block(root: &Path) -> Result<String, Error> {
     let bin = root.join("bin");
     let text = bin
@@ -23,10 +24,26 @@ pub(super) fn block(root: &Path) -> Result<String, Error> {
         .filter(|text| {
             !text
                 .bytes()
-                .any(|b| matches!(b, b'"' | b'\\' | b'$' | b'`') || b < 0x20 || b == 0x7f)
+                .any(|b| matches!(b, b'"' | b'\\' | b'$' | b'`' | b':') || b < 0x20 || b == 0x7f)
         })
-        .ok_or_else(|| unsafe_path(&bin, "cannot be quoted safely in a shell profile"))?;
+        .ok_or_else(|| unsafe_path(&bin, "cannot be added to PATH safely"))?;
     Ok(format!("{BEGIN}\nexport PATH=\"{text}:$PATH\"\n{END}\n"))
+}
+
+/// The data folder must exist and be private with trusted ancestry, and `bin`, when
+/// present, must be a private directory; otherwise PATH could name a folder others control.
+pub(super) fn check_root(root: &Path) -> Result<(), Error> {
+    use crate::platform::{ObjectKind, anchor, inspect};
+    let refuse = |error: Error| match error {
+        Error::Unsafe { .. } => error,
+        _ => unsafe_path(root, "is not a private LarpCC data folder"),
+    };
+    anchor(&root.join("bin")).map_err(refuse)?;
+    inspect(root, ObjectKind::Directory)
+        .map_err(refuse)?
+        .ok_or_else(|| unsafe_path(root, "does not exist"))?;
+    inspect(&root.join("bin"), ObjectKind::Directory).map_err(refuse)?;
+    Ok(())
 }
 
 /// zsh reads `$ZDOTDIR/.zshrc`, or `~/.zshrc` when ZDOTDIR is unset.
@@ -90,7 +107,8 @@ pub(super) fn apply(rc: &Path, block: &str) -> Result<(&'static str, Option<Path
     let target = match std::fs::symlink_metadata(rc) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(io("inspect", rc, e)),
-        // A symlinked rc (dotfile managers) is followed once, then checked like a file.
+        // A symlinked rc (dotfile managers): the whole chain is resolved, then the final
+        // target and its folder are checked like a plain rc file.
         Ok(meta) if meta.file_type().is_symlink() => Some(
             std::fs::canonicalize(rc)
                 .map_err(|_| unsafe_path(rc, "is a symlink whose target cannot be resolved"))?,
@@ -191,9 +209,15 @@ pub(super) fn apply(rc: &Path, block: &str) -> Result<(&'static str, Option<Path
     } else {
         "\n"
     };
-    writer
+    if let Err(e) = writer
         .write_all(format!("{separator}{block}").as_bytes())
         .and_then(|()| writer.sync_all())
-        .map_err(|e| io("write", &file_path, e))?;
+    {
+        // Undo a partial append; the backup still holds the original for recovery.
+        let _ = writer
+            .set_len(before.len())
+            .and_then(|()| writer.sync_all());
+        return Err(io("write", &file_path, e));
+    }
     Ok(("applied", Some(backup)))
 }

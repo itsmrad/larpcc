@@ -86,6 +86,7 @@ fn plan(mode: &str, root: &Path) -> crate::launch::LaunchPlan {
             ("LARPCC_WINDOWS_CASE".into(), mode.into()),
             ("LARPCC_WINDOWS_ROOT".into(), root.as_os_str().into()),
         ],
+        env_remove: Vec::new(),
         identity: FileIdentity::Windows {
             volume: 0,
             id: [0; 16],

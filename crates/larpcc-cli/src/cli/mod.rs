@@ -783,6 +783,17 @@ pub(crate) fn run_with_rows(rows: &[StatusRow], run_rows: &[admission::ArtifactR
         );
     }
     if let CcAction::ShellSetup { apply, yes, .. } = &command {
+        if cli.expected_revision.is_some()
+            || cli.expected_profile_id.is_some()
+            || cli.expected_host_revision.is_some()
+        {
+            return json_or_usage(
+                cli.json,
+                "shell-setup",
+                "usage",
+                "shell-setup does not accept preconditions.",
+            );
+        }
         return shell_setup_output(cli.json, *apply, *yes);
     }
     if cli.expected_profile_id.is_some() || cli.expected_host_revision.is_some() {
@@ -1134,6 +1145,7 @@ fn shell_setup_output(json: bool, apply: bool, yes: bool) -> ExitCode {
     }
     let result = Registry::locate().and_then(|registry| {
         let block = shell_setup::block(registry.root())?;
+        shell_setup::check_root(registry.root())?;
         let rc = shell_setup::rc_path()?;
         if !apply {
             return Ok(shell_setup::data(&rc, &block, "printed", None));

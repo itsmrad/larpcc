@@ -580,7 +580,9 @@ returns `settings.unverified-launch`. The data is the common mutation receipt
 `changed` is false when the value was already set. `on` without `--yes` is
 `usage` (exit 2). `--expected-revision` applies, and `--host` is refused.
 
-**`profile list --json`** data gains `unverified_launch` (boolean). Older producers, including older remote receivers, omit it; treat that as false.
+**`profile list --json`** data gains `unverified_launch: true` while the opt-in
+is on. It is absent while off, so older remote clients keep their exact shape;
+treat absent as false. The opt-in is Unix only.
 
 **`status NAME --json`** (`status.account`): `account` gains `unverified`
 (boolean). With the opt-in on and no qualification row, `state` is

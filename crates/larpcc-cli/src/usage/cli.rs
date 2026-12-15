@@ -39,8 +39,8 @@ pub(crate) enum SettingsCommand {
         #[command(subcommand)]
         command: Option<UsageSetting>,
     },
-    /// Allow run, sign-in and the desktop app before LarpCC has verified isolation
-    /// for this provider version. Read it back with `profile list --json`.
+    /// Allow run, sign-in, status and LIVE usage before LarpCC has verified isolation
+    /// for this provider version. `profile list --json` shows it while it is on.
     UnverifiedLaunch {
         state: Switch,
         /// Acknowledge that isolation for this version is not verified yet

@@ -28,6 +28,7 @@ pub fn plan(
         argv: args,
         cwd: None,
         env_delta: vec![(variable.into(), t.state_dir.as_os_str().to_owned())],
+        env_remove: Vec::new(),
         identity: t.identity.clone(),
     })
 }
@@ -112,7 +113,13 @@ pub fn execute(plan: &LaunchPlan) -> Result<u32, Error> {
     }
     #[cfg(unix)]
     {
-        crate::platform::execve(&plan.executable, &plan.argv0, &plan.argv, &plan.env_delta)
+        crate::platform::execve(
+            &plan.executable,
+            &plan.argv0,
+            &plan.argv,
+            &plan.env_delta,
+            &plan.env_remove,
+        )
     }
 }
 

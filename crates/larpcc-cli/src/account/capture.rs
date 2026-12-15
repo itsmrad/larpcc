@@ -210,6 +210,9 @@ mod os {
             .creation_flags(CREATE_NO_WINDOW)
             .args(&plan.argv)
             .envs(plan.env_delta.iter().cloned());
+        for name in &plan.env_remove {
+            command.env_remove(name);
+        }
         if let Some(cwd) = &plan.cwd {
             command.current_dir(cwd);
         }
