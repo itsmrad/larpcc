@@ -50,48 +50,7 @@ struct ProfilePage: View {
 
             UsageSection(store: store, profile: profile)
 
-            Section("Configuration") {
-                Toggle("Command line", isOn: surfaceBinding(.cli))
-                LabeledContent {
-                    TextField("Terminal command", text: $commandName, prompt: Text("No command"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .font(SettingsTypography.body.monospaced())
-                        .frame(width: 180)
-                        .focused($commandFocused)
-                        .onSubmit { store.setTerminalCommand(commandName, for: profile) }
-                        .disabled(store.busy || profile.recoverable)
-                } label: {
-                    Text("Terminal command")
-                    Text(commandName.isEmpty
-                         ? "Empty means no command. Type a name and press Return to add one."
-                         : "Type \(commandName) in a terminal to open \(profile.provider.toolName) in this profile. Press Return to save a change.")
-                        .foregroundStyle(SettingsTypography.supportingInk)
-                }
-                LabeledContent {
-                    Button("Change…") {
-                        if bindingNeedsOptIn {
-                            store.gated($gate) { binding = BindTarget(provider: profile.provider, kind: .app) }
-                        } else {
-                            binding = BindTarget(provider: profile.provider, kind: .app)
-                        }
-                    }
-                    .accessibilityLabel("Choose \(profile.provider.desktopApp)")
-                    .disabledReason(store.busy ? "Wait for the current operation to finish." : nil)
-                } label: {
-                    HStack(spacing: SettingsSpacing.tight) {
-                        if profile.desktopEnabled && profile.desktopNeedsAttention {
-                            Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-                                .accessibilityLabel("Needs attention")
-                        }
-                        Text("Desktop app")
-                    }
-                    Text(bindingDetail)
-                        .truncationMode(.middle)
-                        .foregroundStyle(SettingsTypography.supportingInk)
-                }
-                ValueRow("Folder", value: profile.folder, selectable: true)
-            }
+            configurationSection
 
             catalogSection("MCP Servers", items: snapshot.servers, kind: .mcp,
                            empty: "Add a server in MCP Servers to enable it for this profile.")
@@ -157,6 +116,51 @@ struct ProfilePage: View {
             Text(store.isFixture
                  ? "This removes the sample profile and its sample assignments from memory. No folder or alias on disk is removed."
                  : "Quit this profile’s command-line and desktop sessions first. Larp permanently deletes the managed folder and its aliases. You may remain signed in, and Keychain items and remote grants may remain.")
+        }
+    }
+
+    private var configurationSection: some View {
+        Section("Configuration") {
+            Toggle("Command line", isOn: surfaceBinding(.cli))
+            LabeledContent {
+                TextField("Terminal command", text: $commandName, prompt: Text("No command"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(SettingsTypography.body.monospaced())
+                    .frame(width: 180)
+                    .focused($commandFocused)
+                    .onSubmit { store.setTerminalCommand(commandName, for: profile) }
+                    .disabled(store.busy || profile.recoverable)
+            } label: {
+                Text("Terminal command")
+                Text(commandName.isEmpty
+                     ? "Empty means no command. Type a name and press Return to add one."
+                     : "Type \(commandName) in a terminal to open \(profile.provider.toolName) in this profile. Press Return to save a change.")
+                    .foregroundStyle(SettingsTypography.supportingInk)
+            }
+            LabeledContent {
+                Button("Change…") {
+                    if bindingNeedsOptIn {
+                        store.gated($gate) { binding = BindTarget(provider: profile.provider, kind: .app) }
+                    } else {
+                        binding = BindTarget(provider: profile.provider, kind: .app)
+                    }
+                }
+                .accessibilityLabel("Choose \(profile.provider.desktopApp)")
+                .disabledReason(store.busy ? "Wait for the current operation to finish." : nil)
+            } label: {
+                HStack(spacing: SettingsSpacing.tight) {
+                    if profile.desktopEnabled && profile.desktopNeedsAttention {
+                        Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                            .accessibilityLabel("Needs attention")
+                    }
+                    Text("Desktop app")
+                }
+                Text(bindingDetail)
+                    .truncationMode(.middle)
+                    .foregroundStyle(SettingsTypography.supportingInk)
+            }
+            ValueRow("Folder", value: profile.folder, selectable: true)
         }
     }
 
@@ -233,6 +237,11 @@ struct ProfilePage: View {
         let state = signIn
         return LabeledContent {
             HStack(spacing: SettingsSpacing.inline) {
+                Button { Task { await loadSignIn() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .help("Check sign-in again")
+                    .accessibilityLabel("Check sign-in again")
+                    .disabled(store.busy)
                 if state == .signedIn {
                     Button("Log Out…") { store.gated($gate) { confirmingLogout = true } }
                         .disabledReason(terminalUnavailableReason)
