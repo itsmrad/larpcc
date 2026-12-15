@@ -135,9 +135,19 @@ pub(super) fn apply(rc: &Path, block: &str) -> Result<(&'static str, Option<Path
             .custom_flags(libc::O_NOFOLLOW)
             .open(rc)
             .map_err(|e| io("create", rc, e))?;
-        file.write_all(block.as_bytes())
+        if let Err(e) = file
+            .write_all(block.as_bytes())
             .and_then(|()| file.sync_all())
-            .map_err(|e| io("write", rc, e))?;
+        {
+            // Remove the file this call created, and only if it is still that file.
+            let ours = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+            if let (Ok(held), Ok(now)) = (file.metadata(), std::fs::symlink_metadata(rc))
+                && ours(&held) == ours(&now)
+            {
+                let _ = std::fs::remove_file(rc);
+            }
+            return Err(io("write", rc, e));
+        }
         return Ok(("applied", None));
     };
     let check = |file: &std::fs::File| -> Result<std::fs::Metadata, Error> {
@@ -209,14 +219,22 @@ pub(super) fn apply(rc: &Path, block: &str) -> Result<(&'static str, Option<Path
     } else {
         "\n"
     };
+    let appended = format!("{separator}{block}");
     if let Err(e) = writer
-        .write_all(format!("{separator}{block}").as_bytes())
+        .write_all(appended.as_bytes())
         .and_then(|()| writer.sync_all())
     {
-        // Undo a partial append; the backup still holds the original for recovery.
-        let _ = writer
-            .set_len(before.len())
-            .and_then(|()| writer.sync_all());
+        // Undo a partial append only if the file holds nothing beyond our own bytes;
+        // if someone else appended meanwhile, leave it. The backup holds the original.
+        let limit = before.len() + appended.len() as u64;
+        if writer
+            .metadata()
+            .is_ok_and(|now| (before.len()..=limit).contains(&now.len()))
+        {
+            let _ = writer
+                .set_len(before.len())
+                .and_then(|()| writer.sync_all());
+        }
         return Err(io("write", &file_path, e));
     }
     Ok(("applied", Some(backup)))

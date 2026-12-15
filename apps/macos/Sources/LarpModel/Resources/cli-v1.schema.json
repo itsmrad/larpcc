@@ -511,7 +511,7 @@
             },
             "unverified": {
               "type": "boolean",
-              "description": "Stage 29: true when the state came from the unverified plan (exit code only)."
+              "description": "Stage 29: true when the state came from the unverified plan (state from the exit code; email and plan, if any, from the official client)."
             }
           },
           "required": [
@@ -540,7 +540,7 @@
             },
             "unverified": {
               "type": "boolean",
-              "description": "Stage 29: true when the state came from the unverified plan (exit code only)."
+              "description": "Stage 29: true when the state came from the unverified plan (state from the exit code; email and plan, if any, from the official client)."
             }
           },
           "required": [
@@ -676,6 +676,10 @@
         },
         "native_auth": {
           "const": "not_observed"
+        },
+        "unverified": {
+          "const": true,
+          "description": "Stage 29b: present (true) only for Claude.app, which opens only under the unverified-launch opt-in. Absent for ChatGPT.app."
         }
       },
       "required": [
@@ -2763,8 +2767,8 @@
               }
             },
             "unverified_launch": {
-              "type": "boolean",
-              "description": "Stage 29 opt-in (Unix): run, sign-in, status and LIVE usage without a qualification row. Present only while it is on; treat absent as false."
+              "const": true,
+              "description": "Stage 29 opt-in (Unix): run, sign-in, status, LIVE usage and Claude.app desktop open (macOS) without a qualification row. Present only while it is on; treat absent as false."
             }
           },
           "required": [

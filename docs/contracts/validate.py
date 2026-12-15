@@ -655,6 +655,14 @@ for mutate in (
 invalid = copy.deepcopy(legacy_status)
 invalid['data']['account'] = copy.deepcopy(signed_in['data']['account'])
 schema_negatives.append(invalid)
+# Stage 29: profile.list carries unverified_launch only while it is on.
+listed = copy.deepcopy(next(v for v in fixtures if v.get('command') == 'profile.list' and v.get('ok')))
+listed['data']['unverified_launch'] = True
+assert matches(listed, SCHEMA)
+for value in (False, None, 'true'):
+    invalid = copy.deepcopy(listed)
+    invalid['data']['unverified_launch'] = value
+    schema_negatives.append(invalid)
 for invalid in schema_negatives:
     assert not matches(invalid, SCHEMA)
     negative_checks += 1

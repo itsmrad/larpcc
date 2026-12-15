@@ -4,6 +4,7 @@ mod catalog_cli;
 mod host_cli;
 pub(crate) mod mcp_frame;
 mod protocol;
+pub(crate) use protocol::unique_json;
 pub(crate) mod skill_frame;
 mod transport;
 

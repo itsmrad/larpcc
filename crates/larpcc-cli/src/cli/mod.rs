@@ -91,7 +91,7 @@ enum CcAction {
         #[command(subcommand)]
         command: usage_cli::SettingsCommand,
     },
-    /// Bind or open a verified desktop app (ChatGPT on macOS; Claude closed)
+    /// Bind or open a desktop app on macOS (ChatGPT; Claude under unverified launch)
     #[command(arg_required_else_help = true, disable_help_subcommand = true)]
     App {
         #[command(subcommand)]

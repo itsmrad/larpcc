@@ -2,7 +2,7 @@ use super::{Extra, FIVE_HOUR, MAX_WINDOW, Observation, ResetCredits, WEEKLY, Win
 use crate::{
     launch::{LaunchPlan, admission},
     platform,
-    registry::{Error, Profile, Provider, Registry},
+    registry::{Error, Profile, ProfileName, Provider, Registry},
 };
 use serde_json::{Value, json};
 use std::{
@@ -47,6 +47,7 @@ pub(crate) fn read(
     let response = probe(
         &plan,
         profile.provider,
+        Request::RateLimits,
         deadline.min(Instant::now() + TIMEOUT),
         || {
             admission::revalidate_guard(registry.root(), id, &guard)?;
@@ -85,12 +86,90 @@ fn credits(count: Option<u32>) -> ResetCredits {
     }
 }
 
+/// A Codex account's raw email and its known plan, when the app-server reports one.
+pub(crate) type CodexAccount = (Option<String>, Option<&'static str>);
+
+/// Stage 29 (user request): the Codex account's email and plan, read from the official
+/// app-server under the unverified plan with stage 11's session bounds and only with its
+/// LIVE consent (enabled and acknowledged). Only the `chatgpt` account's `email` and
+/// `planType` are returned; callers bound them. `account/read` is sent with
+/// `refreshToken: false`. `Ok(None)` means unavailable; a changed admission, a busy
+/// profile or a signal propagate.
+pub(crate) fn codex_account(
+    registry: &Registry,
+    name: &ProfileName,
+    profile_id: &str,
+) -> Result<Option<CodexAccount>, Error> {
+    if !registry.live_acknowledged() {
+        return Ok(None);
+    }
+    let changed = |error| match error {
+        Error::AdmissionChanged | Error::QualificationPending => Error::Conflict,
+        error => error,
+    };
+    let admitted = admission::admit(
+        registry,
+        admission::Operation::Usage,
+        name,
+        vec![],
+        admission::usage_rows(),
+        &platform::usage_env_keys(),
+    )
+    .map_err(changed)?;
+    let target = &admitted.snapshot.target.profile;
+    if target.provider != Provider::Codex || target.id.to_string() != profile_id {
+        return Err(Error::Conflict);
+    }
+    // A reviewed Usage row is not this unverified exception.
+    if !admitted.unverified {
+        return Ok(None);
+    }
+    let id = target.id;
+    let guard = admission::acquire_auth_guard(registry.root(), id).map_err(changed)?;
+    let mut plan = admitted.plan.clone();
+    plan.cwd = Some(admitted.root.clone());
+    let Ok(reply) = probe(
+        &plan,
+        Provider::Codex,
+        Request::Account,
+        Instant::now() + TIMEOUT,
+        || {
+            admission::revalidate_guard(registry.root(), id, &guard).map_err(changed)?;
+            admission::revalidate(&admitted).map_err(changed)
+        },
+    )?
+    else {
+        return Ok(None);
+    };
+    let account = &reply["account"];
+    if account["type"] != "chatgpt" {
+        return Ok(Some((None, None)));
+    }
+    Ok(Some((
+        account["email"].as_str().map(str::to_owned),
+        account["planType"]
+            .as_str()
+            .and_then(super::codex::live_plan),
+    )))
+}
+
+#[derive(Clone, Copy)]
+enum Request {
+    RateLimits,
+    Account,
+}
+
 fn probe(
     plan: &LaunchPlan,
     provider: Provider,
+    request: Request,
     deadline: Instant,
     revalidate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<Result<Value, &'static str>, Error> {
+    // Claude has no account request here; refuse before anything is spawned.
+    if matches!((provider, request), (Provider::Claude, Request::Account)) {
+        return Ok(Err(UNAVAILABLE));
+    }
     let Ok((mut command, signals)) = platform::usage_command(plan) else {
         return Ok(Err(UNAVAILABLE));
     };
@@ -123,7 +202,14 @@ fn probe(
                 }}))?;
                 wire.reply(provider, 1)?.as_object().ok_or(UNAVAILABLE)?;
                 wire.send(json!({"method": "initialized"}))?;
-                wire.send(json!({"id": 2, "method": "account/rateLimits/read", "params": null}))?;
+                wire.send(match request {
+                    Request::RateLimits => {
+                        json!({"id": 2, "method": "account/rateLimits/read", "params": null})
+                    }
+                    Request::Account => {
+                        json!({"id": 2, "method": "account/read", "params": {"refreshToken": false}})
+                    }
+                })?;
             }
             Provider::Claude => {
                 wire.send(json!({"type":"control_request","request_id":"1",

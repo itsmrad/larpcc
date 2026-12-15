@@ -39,8 +39,8 @@ pub(crate) enum SettingsCommand {
         #[command(subcommand)]
         command: Option<UsageSetting>,
     },
-    /// Allow run, sign-in, status and LIVE usage before LarpCC has verified isolation
-    /// for this provider version. `profile list --json` shows it while it is on.
+    /// Allow run, sign-in, status, LIVE usage and the Claude desktop app before LarpCC
+    /// has verified isolation. `profile list --json` shows it while it is on.
     UnverifiedLaunch {
         state: Switch,
         /// Acknowledge that isolation for this version is not verified yet
@@ -310,7 +310,9 @@ pub(crate) fn human(command: &str, data: &Value) -> String {
         });
         if on {
             text.push_str(crate::launch::admission::UNVERIFIED_NOTICE);
-            text.push('\n');
+            text.push_str(
+                "\nIt covers run, sign-in, status, LIVE usage and, on macOS, the Claude desktop app.\n",
+            );
         }
     } else if data["changed"] == true {
         text.push_str("Usage settings saved.\n");

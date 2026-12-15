@@ -25,15 +25,41 @@ pub(super) struct Data {
     pub aliases: Vec<super::model::Alias>,
     #[serde(default)]
     pub desktop_bindings: Vec<super::model::DesktopBinding>,
+    /// ChatGPT.app's cached signature verdict (stage 09).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_signature_cache: Option<crate::desktop::SignatureCache>,
+    /// Claude.app's own slot (stage 29b), so the two apps never evict each other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_desktop_signature_cache: Option<crate::desktop::SignatureCache>,
     /// Adopted provider default homes (v5). Managed-profile code never iterates them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_profiles: Vec<super::model::ExternalProfile>,
     /// Stage 29 opt-in (Unix): admit run, sign-in, status and LIVE usage without a
-    /// qualification row. Desktop admission is unchanged.
+    /// qualification row, and Claude.app desktop dispatch on macOS (stage 29b).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unverified_launch: bool,
+}
+impl Data {
+    /// Each provider's app has its own verdict slot; the other slot is never consulted.
+    pub(super) fn signature_cache(
+        &mut self,
+        provider: super::Provider,
+    ) -> &mut Option<crate::desktop::SignatureCache> {
+        match provider {
+            super::Provider::Codex => &mut self.desktop_signature_cache,
+            super::Provider::Claude => &mut self.claude_desktop_signature_cache,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn cached_signature(
+        &self,
+        provider: super::Provider,
+    ) -> Option<&crate::desktop::SignatureCache> {
+        match provider {
+            super::Provider::Codex => self.desktop_signature_cache.as_ref(),
+            super::Provider::Claude => self.claude_desktop_signature_cache.as_ref(),
+        }
+    }
 }
 impl Default for Data {
     fn default() -> Self {
@@ -46,6 +72,7 @@ impl Default for Data {
             aliases: Vec::new(),
             desktop_bindings: Vec::new(),
             desktop_signature_cache: None,
+            claude_desktop_signature_cache: None,
             external_profiles: Vec::new(),
             unverified_launch: false,
         }
@@ -88,10 +115,13 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
     }
     let data: Data =
         serde_json::from_slice(bytes).map_err(|_| corrupt("invalid registry encoding".into()))?;
-    if data
-        .desktop_signature_cache
-        .as_ref()
-        .is_some_and(|cache| !cache.is_valid())
+    if [
+        &data.desktop_signature_cache,
+        &data.claude_desktop_signature_cache,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|cache| !cache.is_valid())
     {
         return Err(corrupt("invalid desktop signature cache".into()));
     }

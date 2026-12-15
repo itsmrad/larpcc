@@ -1081,7 +1081,28 @@ mod tests {
         use std::os::unix::net::UnixListener;
         let (_temp, registry, mut row) = fixture();
         let socket_path = registry.root().join("profiles/1/cli/endpoint");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        // sockaddr_un holds about 100 bytes (104 on macOS), and a per-user macOS temp
+        // parent is longer. Bind through a short private symlink to the same folder.
+        let _short;
+        let listener = if socket_path.as_os_str().len() < 100 {
+            UnixListener::bind(&socket_path).unwrap()
+        } else {
+            use std::os::unix::fs::PermissionsExt;
+            _short = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap();
+            let link = _short.path().join("l");
+            std::os::unix::fs::symlink(socket_path.parent().unwrap(), &link).unwrap();
+            let short = link.join("endpoint");
+            if short.as_os_str().len() >= 100 {
+                eprintln!(
+                    "SKIPPED: native_socket_is_refused_without_connecting_or_treating_it_as_absent: no folder short enough for a Unix socket path on this machine"
+                );
+                return;
+            }
+            UnixListener::bind(&short).unwrap()
+        };
         listener.set_nonblocking(true).unwrap();
         for kind in [ObjectKind::File, ObjectKind::Directory] {
             row.paths = match kind {

@@ -6,7 +6,7 @@ Commands:
   host         Manage SSH hosts and machine catalogs
   usage        Read LOCAL usage for one or all active profiles
   settings     Read or change usage and unverified-launch settings
-  app          Bind or open a verified desktop app (ChatGPT on macOS; Claude closed)
+  app          Bind or open a desktop app on macOS (ChatGPT; Claude under unverified launch)
   skills       Manage explicit skill packages and per-profile sharing
   mcp          Manage reference-only MCP definitions and per-profile switches
   provider     Manage native provider bindings

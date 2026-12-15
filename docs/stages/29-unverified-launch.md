@@ -1,7 +1,8 @@
 # Stage 29 — unverified launch (D66, D66b, D67, D68)
 
-Users can sign in, launch, read LIVE usage and type a profile's own terminal
-command before LarpCC has qualification rows. All of this sits behind one
+Users can sign in, launch, read LIVE usage, type a profile's own terminal
+command and (since stage 29b, on macOS) open Claude.app per profile before LarpCC
+has qualification rows. All of this sits behind one
 persisted opt-in that says isolation for this version is not verified yet.
 The user does every sign-in; agents never sign in.
 
@@ -22,7 +23,9 @@ larp cc shell-setup zsh --apply --yes [--json]
   `--expected-revision` rule applies. `--host` is refused.
 - `profile list --json` reports `data.unverified_launch: true` while the opt-in is
   on. The field is absent while it is off, so older remote clients (0.1.1) keep
-  their exact shape.
+  their exact shape. While the opt-in is on, a 0.1.1 remote client rejects the
+  `profile.list` reply as malformed (its validator allows no extra field);
+  update the client, or turn the opt-in off on that host.
 - The opt-in is Unix only (macOS and Linux). On Windows every operation stays
   `qualification_pending` until Windows launch is tested.
 - With the opt-in on, these existing commands work without a qualification
@@ -80,7 +83,11 @@ removed, stderr shows one notice naming them, never their values:
 `Not passing ANTHROPIC_API_KEY to this profile; profiles use their own sign-in.`
 JSON mode prints no notice. LIVE usage already passes only stage 11's fixed
 environment allowlist, so these variables never reach it either. Reviewed rows
-are unchanged.
+are unchanged. Cloud and gateway routes are deliberately not stripped: Bedrock
+and Vertex selection, base URLs and custom headers (for example
+`CLAUDE_CODE_USE_BEDROCK`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`)
+still pass through, because they choose an endpoint the user set up on purpose
+rather than one shared account.
 
 ### Notices
 
@@ -139,11 +146,40 @@ grant.
 - the auth guard;
 - revalidation after the child is reaped.
 
-The unverified plan's parser reads only the exit code. Captured output is dropped
-unread, so no email, plan or token can be shown or stored, and no credential file
-is ever opened. In the result, `email`, `plan` and `provider_version` are null,
-and `account.unverified` is true. With the opt-in off, the state is
-`not_qualified`, as before.
+The exit code decides the state: 0 is `signed_in`, 1 is `signed_out`, anything
+else is `unknown`. `provider_version` stays null and `account.unverified` is
+true. With the opt-in off, the state is `not_qualified`, as before.
+
+Email and plan (JSON mode only) come from the official client and pass the stage
+14 bounds (email: one `@`, printable ASCII, 64 and 253 byte parts; plan: 1 to 64
+printable ASCII bytes, no outer spaces). This overrides stage 14's "invalid
+output means `unknown`": here invalid or unexpected output only makes `email`
+and `plan` null, and the state still comes from the exit code. LarpCC never opens
+a credential or auth file, never reads a keychain, and never prints or logs these
+values: human `status` says only `Signed in`.
+
+- **Claude Code:** `claude auth status` prints JSON by default. Only the
+  top-level strings `email` and `subscriptionType` are taken, and an explicit
+  `loggedIn: false` means `signed_out`. Every other field (organisation, auth
+  method and the rest) is dropped unread. Non-JSON output, or JSON with a
+  duplicate key at any depth, leaves both null.
+  The key names are not confirmed by `--help` (the official binary ships
+  compiled code); they are the documented output shape and stay unverified
+  until the Mac sign-in check.
+- **Codex:** `codex login status` reports only the login method. After a
+  signed-in exit, and only with the stage 11 LIVE consent (`settings usage live
+  on --acknowledge-risk`: enabled and acknowledged), LarpCC opens one stage 11
+  app-server session for the same profile (same admission, guard, 10 s
+  deadline, 1 MiB reply cap, null stderr, killed process group).
+  `account/read` is sent with `refreshToken: false`. Without that consent both
+  stay null and no app-server starts; the app's one-time unlock turns LIVE on
+  (D73). A changed admission, a busy profile or a signal fails `status` as
+  usual; an unavailable app-server only leaves both null. The `account/read`
+  method and its `email`, `planType` and `requiresOpenaiAuth` fields appear in
+  the official 0.177.4 binary's strings. Only a `chatgpt` account's `email` and
+  `planType` are taken; the plan must be one of stage 11's known Codex plans. An
+  API-key account, a null account, an error or a timeout leave both null. No
+  session starts for `signed_out` or `unknown`, or in human mode.
 
 ## LIVE usage (D68)
 
@@ -199,24 +235,113 @@ login-shell value through.
   and the link is left in place.
 - **Changes between checks:** if the file's identity or size changes between
   the checks and the append, the result is `conflict`.
-- **Write errors:** a failed append is truncated back to the original length.
-  The backup still holds the original file; to recover by hand, copy
+- **Write errors:** a new rc file that cannot be written is removed (only if it
+  is still the file this call created). A failed append is truncated back to the
+  original length only if the file holds nothing beyond LarpCC's own bytes; if
+  someone else appended meanwhile, it is left alone. In every case the backup
+  holds the original file; to recover by hand, copy
   `.zshrc.larpcc-backup-<unix seconds>` back over the rc file.
 
 Windows gives `unsupported`. Only zsh is supported for now.
 
 ## Desktop (D66b)
 
-The opt-in does not change desktop admission. Opening ChatGPT.app is unchanged;
-it is already enabled by D34. Under this stage,
+Opening ChatGPT.app is unchanged; it is already enabled by D34.
 `profile surface NAME desktop on` is a plain registry switch that the app calls
 before `app open`.
 
-Claude.app stays closed (`qualification_pending`) in this change. Its signing
-requirement, executable name and `--user-data-dir` behaviour have not been
-confirmed against the official app. The macOS-only desktop code also cannot be
-compiled on the AWS builder without installing a macOS Rust target. Claude.app
-desktop needs a Mac-side follow-up.
+### Claude.app (stage 29b)
+
+With the opt-in on, `app bind claude /Applications/Claude.app` and
+`app open NAME` for a Claude profile use the stage 09 open path unchanged. With
+the opt-in off, both stay `qualification_pending`, refused before the auth guard,
+validation or any registry write. Turning the opt-in off changes the revision, so
+an open in flight refuses with `AdmissionChanged`.
+
+The stock identity was read statically from a notarized install (macOS 27,
+arm64; no launch). It is fixed in `desktop::app_identity`:
+
+| Field | Claude.app | ChatGPT.app (stage 09) |
+|---|---|---|
+| Path | `/Applications/Claude.app` | `/Applications/ChatGPT.app` |
+| Executable | `Contents/MacOS/Claude` | `Contents/MacOS/ChatGPT` |
+| `CFBundleIdentifier` | `com.anthropic.claudefordesktop` | `com.openai.codex` |
+| Team | `Q6L2SF6YDW` | `2DC432GLL2` |
+| Reviewed | no (unverified) | yes (D34) |
+
+The requirement has the same shape as ChatGPT's (Developer ID, anchor apple
+generic), with the identifier and team above:
+`identifier "com.anthropic.claudefordesktop" and anchor apple generic and
+certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate
+leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] =
+"Q6L2SF6YDW"`. It is used for the static check (strict, all architectures,
+nested code) and for the running process. The observed bundle was version
+18.35363.2, Electron 45.6.1, arm64 only. Nothing detects Electron by framework
+name (ChatGPT.app ships a differently named framework).
+
+Everything else is stage 09 as it stands:
+
+- the cached signature verdict and its exact key, and a full check on bind;
+- the retained executable and `Info.plist` identity and stamps, with rechecks
+  before and after each step;
+- `/usr/bin/open -n -a /Applications/Claude.app --env CLAUDE_CONFIG_DIR=<profile cli dir>
+  --args --user-data-dir=<profile desktop dir>`, with every inherited
+  `CLAUDE*`, `ANTHROPIC_*`, `CODEX_*` and `OPENAI_*` variable removed;
+- the running-code signature, PID and start-time checks before a focus.
+
+One thing differs (D75). The Mac launch check of 18.35363.2 showed that
+Claude.app takes no `SingletonLock` on a normal start (only its "Reset app data"
+path does), so a second open launched a second copy on the same folder. For
+Claude.app only, the running profile instance is found from process arguments.
+This amends stage 09's "no process argv is read" rule for Claude.app alone;
+ChatGPT.app keeps the `SingletonLock` association.
+
+- LarpCC lists the processes with its own effective uid (`proc_listpids`).
+- Only a process whose executable path (`proc_pidpath`) is exactly
+  `/Applications/Claude.app/Contents/MacOS/Claude` has its arguments read, with
+  `KERN_PROCARGS2` into a buffer bounded by `kern.argmax` (at most 4 MiB). At most
+  256 arguments and 32 KiB of argument text are parsed; the environment that
+  follows them is never parsed, and the buffer is cleared afterwards. No other
+  process's arguments are read.
+- A match is exactly one `--user-data-dir=<profile desktop dir>` before any
+  `--`. The start time is read before and after the arguments, and the path again
+  after them, so a process that changed while being read is refused.
+- Exactly one match: the stage 09 running-code signature, PID, start-time and
+  PSN checks run, then the instance is focused by PSN.
+- No match: launch.
+- More than one match, a second `--user-data-dir`, the two-word form, a denied
+  or truncated read, or a change while reading: `busy`, "Claude.app for this
+  profile is in an unclear state; quit it and try again." A second copy is never
+  launched.
+- Profile delete uses the same detection for a Claude profile and refuses
+  (`busy`) while an instance runs or the state is unclear.
+
+The same check showed that Claude.app honours `--user-data-dir`: the profile
+instance's data (cookies, local storage, `config.json`) went to the profile's
+desktop folder, and the user's own `~/Library/Application Support/Claude` was
+untouched. Logs are not isolated: every instance, including the user's own,
+writes to the shared `~/Library/Logs/Claude` (`main.log`, `claude.ai-web.log`,
+`mcp.log`, `ssh.log`).
+
+No Claude.app version is tested, so every open prints the stage 09 untested-
+version warning and the unverified notice. The `app.open` receipt gains
+`unverified: true`. Whether `CLAUDE_CONFIG_DIR` reaches Claude.app is not
+verified.
+
+The macOS-only code is not compiled on the Linux builder; the Mac builder
+compiles and tests it on aarch64-apple-darwin. Fixture tests cover the identity
+table, the path and executable checks, the opt-in gate and the receipts. The
+argument matcher, the `KERN_PROCARGS2` parser and their bounds run on every
+builder against an invented process table (none, one and two matches; denied,
+truncated, malformed and changed-while-read cases; other executables never have
+their arguments read). The native process table and the running-code checks run
+only in the macOS dispatch code, and the Mac launch check covers them.
+
+Each app has its own signature-cache slot in `registry.json`
+(`desktop_signature_cache` for ChatGPT.app, `claude_desktop_signature_cache`
+for Claude.app), so opening one never evicts the other's verdict. Like
+`unverified_launch`, older builds reject the new field: once
+`claude_desktop_signature_cache` exists, they report the registry as `corrupt`.
 
 ## Tests
 
@@ -243,11 +368,34 @@ only (the synthetic-launch fake bound for both providers) and a fixture `HOME`.
   - status exit 0, 1 and 7 mapped to `signed_in`, `signed_out` and `unknown`;
   - the human status notice;
   - `json_native_io`.
+- **Email and plan:** fake clients only. Claude JSON fills email and plan, and
+  `loggedIn: false` gives `signed_out`. Codex `account/read` (exact frame,
+  `refreshToken: false`) fills them for a `chatgpt` account, only with LIVE on
+  and acknowledged; with it off no app-server starts. A duplicate Claude key
+  gives nulls. An API-key account,
+  hostile values, a null account and a missing reply all give nulls. Human output
+  never shows the email, and no app-server starts after a signed-out exit or with
+  the opt-in off. The unit test covers the Claude allowlist and bounds.
 - **Opt-in toggles:** turning the opt-in off closes again.
 - **Aliases:** alias dispatch is closed with the opt-in off, then forwards every
   argument once it is on.
 - **LIVE usage:** LIVE consent and mode follow the opt-in, and a LIVE read
   through the unverified plan reports `unverified: true`.
+- **Claude.app desktop (29b, `desktop_contract` and registry unit tests):**
+  - the identity table and requirement text;
+  - the opt-in gate for open and bind, with no registry write while off;
+  - the in-flight revision change after the opt-in is turned off;
+  - the receipt's `unverified` flag (present only for Claude.app);
+  - per-provider signature cache slots;
+  - D75 instance detection (`desktop::instances` unit tests): none, one and two
+    matches, other executables never read, the two-word and repeated
+    `--user-data-dir` forms, denied, truncated, limit and changed-while-read
+    cases, and the bounded `KERN_PROCARGS2` parser stopping before the
+    environment;
+  - replacing the Claude executable or the desktop folder refuses before
+    effects;
+  - the synthetic launch and focus vector, with `CLAUDE_CONFIG_DIR` and the
+    exact `--user-data-dir`.
 - **Admission (unit):** turning the opt-in off mid-admission gives
   `AdmissionChanged`; a reviewed row with a digest mismatch stays
   `ArtifactInvalid` with the opt-in on.

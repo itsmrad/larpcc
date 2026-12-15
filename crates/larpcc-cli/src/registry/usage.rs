@@ -419,6 +419,13 @@ impl Registry {
         self.read_usage(name, force_local, false, read_clock)
     }
 
+    /// Stage 29: the stage 11 LIVE consent (enabled and acknowledged) that every
+    /// app-server session needs. Unreadable settings mean no consent.
+    #[cfg(unix)]
+    pub(crate) fn live_acknowledged(&self) -> bool {
+        load(self.root()).is_ok_and(|settings| settings.live.acknowledged())
+    }
+
     pub(crate) fn read_usage(
         &self,
         name: Option<&ProfileName>,

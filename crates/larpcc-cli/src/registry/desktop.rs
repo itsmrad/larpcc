@@ -18,6 +18,9 @@ fn directory(path: PathBuf) -> Result<CheckedDirectory, Error> {
         ancestry,
     })
 }
+fn desktop_admissible(provider: Provider, unverified_launch: bool) -> bool {
+    desktop::app_identity(provider).verified || unverified_launch
+}
 fn binding_changed(
     old: Option<&DesktopBinding>,
     new: &DesktopBinding,
@@ -67,7 +70,9 @@ impl Registry {
                 pin.check(self.root(), &data)
                     .map_err(|_| Error::AdmissionChanged)?;
             }
-            if p.provider != Provider::Codex {
+            // Stage 29 (D66b): Claude.app opens only under the unverified-launch opt-in.
+            // The revision check below refuses if the opt-in changes meanwhile.
+            if !desktop_admissible(p.provider, data.unverified_launch) {
                 return Err(Error::QualificationPending);
             }
             (p.id, data.revision)
@@ -102,9 +107,11 @@ impl Registry {
             })?;
         let provider = p.provider;
         let recorded_version = b.recorded_version.clone();
-        let (app, cache) = validate(provider, &b.path, data.desktop_signature_cache.as_ref())?;
-        if cache != data.desktop_signature_cache {
-            data.desktop_signature_cache = cache;
+        let path = b.path.clone();
+        let slot = data.signature_cache(provider);
+        let (app, cache) = validate(provider, &path, slot.as_ref())?;
+        if cache != *slot {
+            *slot = cache;
             let bytes = store::serialize(&data)?;
             app.recheck()?;
             store::persist(self.root(), &bytes, &mut false, &mut false)?;
@@ -171,6 +178,9 @@ impl Registry {
         {
             return Err(Error::InvalidVersionLabel);
         }
+        if !desktop_admissible(provider, data.unverified_launch) {
+            return Err(Error::QualificationPending);
+        }
         let (checked, cache) = desktop::validate_binding(provider, &path, None, true)?;
         let binding = DesktopBinding {
             provider,
@@ -182,14 +192,14 @@ impl Registry {
             .iter()
             .position(|b| b.provider == provider);
         if !binding_changed(old.map(|i| &data.desktop_bindings[i]), &binding, replace)? {
-            data.desktop_signature_cache = cache;
+            *data.signature_cache(provider) = cache;
             let bytes = store::serialize(&data)?;
             checked.recheck()?;
             store::persist(self.root(), &bytes, &mut false, &mut false)?;
             self.observed.set(Some(data.revision));
             return Ok(false);
         }
-        data.desktop_signature_cache = cache;
+        *data.signature_cache(provider) = cache;
         if let Some(i) = old {
             data.desktop_bindings[i] = binding;
         } else {
@@ -211,7 +221,11 @@ impl Registry {
         let (snapshot, app, _guard) = self.desktop_target(name)?;
         let target = desktop::ValidatedDesktopTarget::from_checked(snapshot, app)?;
         if let desktop::Activity::Unknown(_) = desktop::activity_for(&target) {
-            return Err(Error::AdmissionChanged);
+            // D75: Claude.app is found by process arguments; unclear never launches a copy.
+            return Err(match target.snapshot().provider {
+                Provider::Claude => Error::DesktopUnclear,
+                Provider::Codex => Error::AdmissionChanged,
+            });
         }
         desktop::open_target(
             &target,
@@ -222,6 +236,11 @@ impl Registry {
                 }
             },
         )
+        .inspect(|receipt| {
+            if receipt.unverified && !json {
+                eprintln!("{}", crate::launch::admission::UNVERIFIED_NOTICE);
+            }
+        })
     }
 }
 

@@ -531,6 +531,14 @@ fn quiet(root: &Path, data: &store::Data, profile: &Profile, partial: bool) -> R
             object,
             ancestry,
         };
+        // D75: Claude.app takes no SingletonLock; its instances are found by arguments.
+        if profile.provider == super::Provider::Claude {
+            return if desktop::claude_instance_present(&desktop)? {
+                Err(Error::AuthBusy)
+            } else {
+                Ok(())
+            };
+        }
         if !desktop::deletion_lock_present(&desktop)? {
             return Ok(());
         }
@@ -542,7 +550,7 @@ fn quiet(root: &Path, data: &store::Data, profile: &Profile, partial: bool) -> R
         let (app, _) = desktop::validate_binding(
             profile.provider,
             &application.path,
-            data.desktop_signature_cache.as_ref(),
+            data.cached_signature(profile.provider),
             false,
         )
         .map_err(|_| Error::AuthBusy)?;

@@ -51,7 +51,8 @@ operations. Ordinary `app open` is enabled only for unmodified
 `/Applications/ChatGPT.app` with strict, all-architecture signature validation against identifier
 `com.openai.codex`, Apple generic anchor, Developer ID certificate constraints,
 and team `2DC432GLL2`. Native Claude binding/open remains closed because its
-signing identity is unverified. The observed ChatGPT version is `26.1111.21308`
+signing identity is unverified, except stage 29b under the unverified-launch
+opt-in ([stage 29](29-unverified-launch.md#claudeapp-stage-29b)). The observed ChatGPT version is `26.1111.21308`
 (build `27194`). Other or unavailable versions produce a fixed warning and may
 launch after the same identity/snapshot checks. Version labels never grant
 identity, account, or isolation qualification. Security.framework reads static
@@ -71,6 +72,9 @@ and running-code identity, process birth no later than lock timestamps, and
 process-instance identity retained/rechecked through activation. Process names or
 PID strings alone are insufficient. This replaces the earlier exact-argv check;
 no process argv or environment is read, and doctor does not perform this check.
+Stage 29b amends this for Claude.app only, which takes no `SingletonLock`: its
+running profile instance is found from bounded process arguments (D75,
+[stage 29](29-unverified-launch.md#claudeapp-stage-29b)).
 A missing lock or confirmed dead PID is Inactive; active verified association is
 KnownActive; malformed/foreign-host/denied/truncated/changed/unverifiable data is
 Unknown and refuses open/delete. A stale symlink is not removed by Larp. Delete
