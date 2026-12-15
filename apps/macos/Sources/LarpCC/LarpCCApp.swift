@@ -750,6 +750,7 @@ final class AppStore: ObservableObject {
     /// Commands already repaired (or tried) this launch, as "profileID/name".
     private var autoRepairTried: Set<String> = []
     private var repairQueue: [(profileID: String, name: String)] = []
+    private var repairTask: Task<Void, Never>?
     /// Outdated commands whose automatic repair failed; their rows show with a fix button.
     @Published private(set) var autoRepairFailed: Set<String> = []
     /// Commands the repair removed but couldn't add back: name → (profile, needs the user's OK
@@ -770,8 +771,14 @@ final class AppStore: ObservableObject {
             }
         }
         guard !repairQueue.isEmpty else { return }
-        // After the change or read that found it has finished.
-        Task { @MainActor [weak self] in self?.runNextRepair() }
+        // A change can take two steps (remove, then add), and a repair starting between them makes
+        // the second fail. Waiting after the latest change lets its next step start first.
+        repairTask?.cancel()
+        repairTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.runNextRepair()
+        }
     }
 
     private func runNextRepair() {

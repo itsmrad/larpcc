@@ -48,9 +48,46 @@ final class AppStoreCommandTests: XCTestCase {
         XCTAssertEqual(store.snapshot?.profiles.first { $0.id == "2" }?.aliases.contains("work-agent"), true)
     }
 
+    /// After an app update every command is outdated at once; no repair may interrupt another.
+    func testSeveralOutdatedCommandsAreAllRepaired() async {
+        let store = AppStore(client: AllOutdatedClient())
+        await store.refresh(admitting: "/fixture/larp")
+        XCTAssertEqual(store.snapshot?.profiles.filter { !$0.issues.isEmpty }.count, 3)
+        await wait("all repaired") {
+            !store.busy && store.snapshot?.profiles.allSatisfy { $0.issues.isEmpty } == true
+        }
+        XCTAssertTrue(store.commandsToRestore.isEmpty, "No command is left removed")
+        XCTAssertTrue(store.autoRepairFailed.isEmpty)
+        let commands = Set(store.snapshot?.profiles.flatMap(\.aliases) ?? [])
+        XCTAssertTrue(commands.isSuperset(of: ["claude-personal", "work-agent", "studio"]), "\(commands)")
+    }
+
     func testOutdatedIssueTextNeverAsksToTypeACommand() {
         let issue = ProfileIssue.commandOutdated("work-agent")
         XCTAssertNotNil(issue.fixTitle)
         XCTAssertFalse(issue.text.contains("larp"))
     }
+}
+
+/// Sample data where each profile's first command is outdated until it is set up again.
+private actor AllOutdatedClient: LarpClient {
+    private let base = FixtureLarpClient()
+    private var outdated: Set<String> = ["claude-personal", "work-agent", "studio"]
+
+    func snapshot() async throws -> Snapshot {
+        var value = try await base.snapshot()
+        for i in value.profiles.indices {
+            value.profiles[i].issues = value.profiles[i].aliases.filter(outdated.contains).map { .commandOutdated($0) }
+        }
+        return value
+    }
+    func perform(_ action: LarpAction) async throws -> String {
+        let result = try await base.perform(action)
+        if case let .addAlias(name, _, _, _) = action { outdated.remove(name) }
+        return result
+    }
+    func detectProviders(revision: String?) async throws -> ProviderDetection { try await base.detectProviders(revision: revision) }
+    func usage(source: UsageSource) async throws -> [String: UsageReport] { [:] }
+    func rescanOnNextSnapshot() async {}
+    func lastFailure() async -> LarpFailure? { nil }
 }
