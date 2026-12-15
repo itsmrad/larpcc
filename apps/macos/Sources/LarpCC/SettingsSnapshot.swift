@@ -9,10 +9,13 @@ import LarpModel
 /// `--settings-snapshot-method=cache` skips screencapture. The method used goes to stderr.
 /// `--sample-profile-ids` prints the sample profile IDs (one per line) and exits.
 /// `--window-resize-check` resizes the Settings window taller, shorter and diagonally, logs what
-/// the window allowed, and exits 0 only when every size sticks.
+/// the window allowed, and exits 0 only when every size sticks and the window never offers full
+/// screen: when first shown, with a sheet open and after the sheet closes.
 /// Debug builds only; sample data only. It never runs larp or reads the user's data.
 enum SettingsSnapshot {
     private static let prefix = "--settings-snapshot="
+    /// The sample store behind the window, so the resize check can open a real sheet.
+    @MainActor static weak var store: AppStore?
 
     static func runIfRequested() {
         if CommandLine.arguments.contains("--sample-profile-ids") {
@@ -25,6 +28,8 @@ enum SettingsSnapshot {
             return
         }
         if CommandLine.arguments.contains("--window-resize-check") {
+            // Run from a terminal, AppKit offers full screen only to a regular app, as the bundled one is.
+            NSApplication.shared.setActivationPolicy(.regular)
             Task { @MainActor in exit(await checkResize() ? 0 : 1) }
             return
         }
@@ -52,10 +57,15 @@ enum SettingsSnapshot {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
         let start = window.frame.size
-        // A window that can go full screen is tiled by tiling window managers, which then pin its height.
-        let fullScreenNone = window.collectionBehavior.contains(.fullScreenNone)
-            && !window.collectionBehavior.contains(.fullScreenPrimary)
-        log("resize: fullScreenNone=\(fullScreenNone) resizable=\(window.styleMask.contains(.resizable)) frame=\(start) min=\(window.minSize) "
+        var noFullScreen = offersNoFullScreen(window, "first shown")
+        store?.sheet = .onboarding
+        let opened = await waitForSheet(on: window, open: true)
+        noFullScreen = offersNoFullScreen(window, "sheet open") && noFullScreen
+        store?.sheet = nil
+        let closed = await waitForSheet(on: window, open: false)
+        noFullScreen = offersNoFullScreen(window, "sheet closed") && noFullScreen
+        if !opened || !closed { log("resize: the setup sheet didn't open and close"); return false }
+        log("resize: resizable=\(window.styleMask.contains(.resizable)) frame=\(start) min=\(window.minSize) "
             + "max=\(window.maxSize) contentMin=\(window.contentMinSize) contentMax=\(window.contentMaxSize) "
             + "screen=\(visible.size)")
         // Stay between the window's minimum and the screen, which can be small on CI runners.
@@ -81,7 +91,7 @@ enum SettingsSnapshot {
         // The minimum comes from the content; a long message must never raise it past this.
         let sensibleMinimum = minimum.height <= 600 && minimum.width <= 760
         if !sensibleMinimum { log("resize: minimum \(minimum) is too large") }
-        var passed = fullScreenNone && sensibleMinimum && window.styleMask.contains(.resizable)
+        var passed = noFullScreen && sensibleMinimum && window.styleMask.contains(.resizable)
         for (name, size) in targets {
             let allowed = window.delegate?.windowWillResize?(window, to: size) ?? size
             var frame = window.frame
@@ -96,6 +106,25 @@ enum SettingsSnapshot {
             passed = passed && ok
         }
         return passed
+    }
+
+    /// Reads the live title bar button, not just the window's setting: tiling window managers tile
+    /// a window whose full screen button is enabled and then pin its height.
+    @MainActor private static func offersNoFullScreen(_ window: NSWindow, _ moment: String) -> Bool {
+        let button = window.standardWindowButton(.zoomButton)
+        let fullScreenButton = button?.cell?.accessibilitySubrole() == .fullScreenButton && button?.isEnabled == true
+        let behavior = window.collectionBehavior
+        let ok = !fullScreenButton && behavior.contains(.fullScreenNone) && !behavior.contains(.fullScreenPrimary)
+        log("resize: \(moment): fullScreenButton=\(fullScreenButton) collectionBehavior=\(behavior.rawValue) \(ok ? "ok" : "FAIL")")
+        return ok
+    }
+
+    @MainActor private static func waitForSheet(on window: NSWindow, open: Bool) async -> Bool {
+        for _ in 0..<50 where (window.attachedSheet != nil) != open {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        return (window.attachedSheet != nil) == open
     }
 
     @MainActor private static func capture(to path: String) async -> Bool {
