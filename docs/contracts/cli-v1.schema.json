@@ -626,7 +626,9 @@
             "live_disabled",
             "statusline_exists",
             "statusline_unverifiable",
-            "external_profile"
+            "external_profile",
+            "not_owned",
+            "unsafe_home"
           ]
         },
         "message": {
@@ -1781,7 +1783,26 @@
         "account": {
           "const": "unknown"
         },
+        "refusal": {
+          "anyOf": [
+            {
+              "enum": [
+                "relative_env",
+                "data_root_overlap",
+                "home_dir",
+                "shared_home",
+                "not_owned"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "adopted": {
+          "type": "boolean"
+        },
+        "drifted": {
           "type": "boolean"
         },
         "profile": {
@@ -1817,7 +1838,9 @@
         "owner_matches",
         "config_present",
         "account",
+        "refusal",
         "adopted",
+        "drifted",
         "profile"
       ],
       "additionalProperties": false
@@ -1867,7 +1890,12 @@
                 "enum": [
                   "not_present",
                   "already_adopted",
-                  "name_taken"
+                  "name_taken",
+                  "relative_env",
+                  "data_root_overlap",
+                  "home_dir",
+                  "shared_home",
+                  "not_owned"
                 ]
               }
             },

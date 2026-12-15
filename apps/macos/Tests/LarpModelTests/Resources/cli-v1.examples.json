@@ -650,7 +650,7 @@
       "skipped": [
         {
           "provider": "codex",
-          "reason": "not_present"
+          "reason": "not_owned"
         }
       ]
     }
@@ -1965,7 +1965,9 @@
           "owner_matches": true,
           "config_present": true,
           "account": "unknown",
+          "refusal": null,
           "adopted": true,
+          "drifted": false,
           "profile": {
             "id": "3",
             "name": "claude-default"
@@ -1979,7 +1981,9 @@
           "owner_matches": null,
           "config_present": null,
           "account": "unknown",
+          "refusal": null,
           "adopted": false,
+          "drifted": false,
           "profile": null
         }
       ]

@@ -229,6 +229,12 @@ pub(super) fn parse(path: &Path, bytes: &[u8]) -> Result<Data, Error> {
         if external.id.get() == 0
             || external.id.get() >= data.next_id
             || external.name.as_str() == "larp"
+            || !external.home.path.is_absolute()
+            || external
+                .home
+                .path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
             || !names.insert(&external.name)
             || !providers.insert(external.provider)
             || data.profiles.iter().any(|p| p.id == external.id)
@@ -257,7 +263,7 @@ fn name_taken(data: &Data, name: &ProfileName) -> bool {
 }
 pub(super) enum External {
     /// Requests are (provider, name); `strict` turns skips into errors.
-    Adopt(Vec<(Provider, ProfileName)>, bool),
+    Adopt(Vec<super::model::AdoptRequest>, bool),
     Rename(ProfileName, ProfileName),
     Forget(ProfileName),
 }
@@ -293,7 +299,14 @@ pub(super) fn external(
     };
     match op {
         External::Adopt(requests, strict) => {
-            for (provider, name) in requests {
+            for request in requests {
+                let super::model::AdoptRequest {
+                    provider,
+                    name,
+                    path,
+                    dev,
+                    ino,
+                } = request;
                 let reason = if data
                     .external_profiles
                     .iter()
@@ -305,7 +318,12 @@ pub(super) fn external(
                 } else {
                     let id = ProfileId::new(data.next_id);
                     data.next_id = data.next_id.checked_add(1).ok_or(Error::Exhausted)?;
-                    let record = super::model::ExternalProfile { id, name, provider };
+                    let record = super::model::ExternalProfile {
+                        id,
+                        name,
+                        provider,
+                        home: super::model::ExternalHome { path, dev, ino },
+                    };
                     data.external_profiles.push(record.clone());
                     outcome.profiles.push(record);
                     continue;
