@@ -362,6 +362,11 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(message)
+                    if store.diagnostics != nil {
+                        Button("Copy Diagnostics") { store.copyDiagnostics() }
+                            .controlSize(.small)
+                            .help("Copy fixed details about what failed, to share when asking for help")
+                    }
                     SettingsIconButton(title: "Dismiss message", symbol: "xmark", help: "Dismiss message") {
                         store.message = nil
                     }

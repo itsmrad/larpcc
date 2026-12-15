@@ -325,6 +325,9 @@ public actor ProcessLarpClient: LarpClient {
         case let .bindProvider(provider, path, replace):
             guard MCPInput.isAbsolutePath(path) else { throw ClientError.invalidInput }
             return ["provider", "bind", provider.rawValue, path] + (replace ? ["--replace"] : [])
+        case let .installProvider(provider):
+            // Downloads and checks the official release, then binds it (stage 27 contract).
+            return ["provider", "install", provider.rawValue]
         case let .addAlias(alias, id, desktop, shadow):
             guard LarpNames.isValidAlias(alias, shadow: shadow) else { throw ClientError.invalidName }
             return ["alias", "add", alias, try name(id)] + (desktop ? ["--desktop"] : []) + (shadow ? ["--shadow"] : [])

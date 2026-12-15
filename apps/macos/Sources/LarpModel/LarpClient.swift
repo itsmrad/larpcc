@@ -165,6 +165,8 @@ public enum LarpAction: Sendable {
     case open(profileID: String, surface: Surface)
     case bindApp(provider: Provider, path: String, version: String?, replace: Bool)
     case bindProvider(provider: Provider, path: String, replace: Bool)
+    /// `provider install <provider>`: LarpCC downloads, checks and keeps its own copy, then uses it.
+    case installProvider(provider: Provider)
     case addAlias(name: String, profileID: String, desktop: Bool = false, shadow: Bool = false)
     case removeAlias(name: String)
     case addServer(name: String, transport: MCPTransport)
@@ -387,6 +389,8 @@ public struct LarpFailure: Sendable, Equatable {
 public actor FixtureLarpClient: LarpClient {
     private var state: Snapshot
     private var providerPaths: [Provider: String] = [:]
+    private var managedCopies: Set<Provider> = []
+    private static func managedPath(_ provider: Provider) -> String { "/fixture/LarpCC/tools/\(provider.rawValue)/bin/\(provider.rawValue)" }
     private static let claudeApp = DesktopBinding(state: .ok, displayPath: "/Applications/Claude.app", detectedVersion: nil, recordedVersion: nil)
     private static let chatGPTApp = DesktopBinding(state: .unbound, displayPath: nil, detectedVersion: nil, recordedVersion: nil)
     public init() {
@@ -418,13 +422,19 @@ public actor FixtureLarpClient: LarpClient {
 
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard revision == state.revision else { throw ClientError.conflict }
+        var executables: [ProviderDetection.Executable] = [
+            sampleExecutable(.claude, "/opt/homebrew/bin/claude", kind: "homebrew", reason: nil),
+            sampleExecutable(.codex, "/usr/local/bin/codex", kind: "npm", reason: nil),
+            sampleExecutable(.codex, "/fixture/shared/bin/codex", kind: "unknown", reason: "is writable by group or other users")
+        ]
+        for provider in Provider.allCases where managedCopies.contains(provider) {
+            executables.append(sampleExecutable(provider, Self.managedPath(provider), kind: InstallChoices.managedKind,
+                                                reason: nil, qualified: true))
+        }
+        executables.sort { $0.bound && !$1.bound }
         return ProviderDetection(
             skipped: [.init()],
-            executables: [
-                sampleExecutable(.claude, "/opt/homebrew/bin/claude", kind: "homebrew", reason: nil),
-                sampleExecutable(.codex, "/usr/local/bin/codex", kind: "npm", reason: nil),
-                sampleExecutable(.codex, "/fixture/shared/bin/codex", kind: "unknown", reason: "writable directory")
-            ].sorted { $0.bound && !$1.bound },
+            executables: executables,
             desktop_apps: [
                 .init(provider: .claude, path: "/Applications/Claude.app", resolved_path: "/Applications/Claude.app",
                       bundle_id: nil, version: nil, code_requirement: "unavailable"),
@@ -443,11 +453,12 @@ public actor FixtureLarpClient: LarpClient {
     }
 
     private func sampleExecutable(_ provider: Provider, _ path: String, kind: String,
-                                  reason: String?) -> ProviderDetection.Executable {
+                                  reason: String?, qualified: Bool = false) -> ProviderDetection.Executable {
         .init(provider: provider, path: path, resolved_path: path,
-              identity: .init(kind: "unix", dev: "1", ino: "1"), size: "1024", install_kind: kind,
-              bindable: reason == nil, bind_reason: reason, qualified: false, bound: providerPaths[provider] == path,
-              sha256: nil, cdhash: nil, version: "unapproved", version_diagnostic: "version_unapproved")
+              identity: .init(kind: "unix", dev: "1", ino: String(path.count)), size: "1024", install_kind: kind,
+              bindable: reason == nil, bind_reason: reason, qualified: qualified, bound: providerPaths[provider] == path,
+              sha256: nil, cdhash: nil, version: qualified ? "1.0.0" : "unapproved",
+              version_diagnostic: qualified ? "version_detected" : "version_unapproved")
     }
 
     public func perform(_ action: LarpAction) async throws -> String {
@@ -525,6 +536,12 @@ public actor FixtureLarpClient: LarpClient {
             if providerPaths[provider] != nil, !replace { throw ClientError.alreadyBound }
             providerPaths[provider] = path
             state.boundProviders.insert(provider)
+        case let .installProvider(provider):
+            // Sample only: nothing is downloaded. The new copy is listed and used at once.
+            managedCopies.insert(provider)
+            providerPaths[provider] = Self.managedPath(provider)
+            state.boundProviders.insert(provider)
+            return "Sample: a fresh \(provider.title) copy is ready. Nothing was downloaded."
         case let .open(id, _):
             _ = try index(id)
             throw ClientError.qualificationPending
@@ -599,5 +616,39 @@ extension LarpAction {
              let .open(id, _), let .addAlias(_, id, _, _), let .setCatalog(_, _, id, _): return id
         default: return nil
         }
+    }
+}
+
+extension LarpAction {
+    /// The larp command words this action runs, for diagnostics (never its arguments or paths).
+    public var commandWords: String {
+        let words: String
+        switch self {
+        case .addProfile: words = "profile add"
+        case .renameProfile: words = "profile rename"
+        case .setSurface: words = "profile surface"
+        case .delete: words = "profile delete"
+        case .forget: words = "profile forget"
+        case .recover: words = "profile recover"
+        case .migrate: words = "profile migrate"
+        case .adopt: words = "profile adopt"
+        case .open: words = "app open"
+        case .bindApp: words = "app bind"
+        case .bindProvider: words = "provider bind"
+        case .installProvider: words = "provider install"
+        case .addAlias: words = "alias add"
+        case .removeAlias: words = "alias remove"
+        case .addServer: words = "mcp add"
+        case .removeServer: words = "mcp remove"
+        case let .setServerForAll(_, enabled): words = enabled ? "mcp enable" : "mcp disable"
+        case .setSyncNewServers: words = "mcp sync-all"
+        case .syncServers: words = "mcp sync"
+        case .addSkill: words = "skills add"
+        case .removeSkill: words = "skills remove"
+        case .syncSkills: words = "skills sync"
+        case let .setCatalog(kind, _, _, enabled):
+            words = (kind == .mcp ? "mcp " : "skills ") + (enabled ? "enable" : "disable")
+        }
+        return "cc " + words
     }
 }

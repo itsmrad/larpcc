@@ -35,6 +35,7 @@ struct LarpCCApp: App {
     var body: some Scene {
         Window("LarpCC", id: "settings") {
             settingsContent
+                .environment(\.appStore, store)
                 .themed()
                 .onAppear { fitWindowOnScreen() }
                 .background { UsageWindowVisibility(store: store, usageView: .settings) }
@@ -468,6 +469,11 @@ final class AppStore: ObservableObject {
             } catch {
                 guard generation == token else { return }
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
+                // Every failed action can be copied as fixed diagnostics (command words only).
+                let recorded = await client.lastFailure()
+                let failure = recorded?.command == action.commandWords ? recorded!
+                    : LarpFailure(command: action.commandWords, status: nil, code: nil, error: LarpFailure.errorClass(error))
+                diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
                 if let completion { completion(text) } else { message = text }
                 mutating = false
                 let value = try? await client.snapshot()
@@ -476,6 +482,7 @@ final class AppStore: ObservableObject {
             }
             guard generation == token, !Task.isCancelled else { return }
             mutating = false
+            diagnostics = nil
             // The change succeeded; a failed follow-up read is reported on its own.
             do {
                 let value = try await client.snapshot()
