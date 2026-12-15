@@ -7,7 +7,7 @@
 //! the command path, allowlisted arguments and reference names.
 use super::{Error, Registry};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 pub(crate) const SUPPORTED: bool = cfg!(unix);
 pub(crate) const UNSUPPORTED_MESSAGE: &str = "Importing is supported on macOS and Linux.";
@@ -104,8 +104,19 @@ impl Request {
     }
 }
 
+/// What a scan or import returns.
+#[derive(Debug)]
+pub(crate) struct Outcome {
+    /// The JSON `data`.
+    pub(crate) data: Value,
+    /// Each skill item's folder for human hints, by item ID: the source path
+    /// plus the raw folder name when that is printable ASCII, else the source
+    /// path. Never part of the JSON.
+    pub(crate) paths: BTreeMap<String, String>,
+}
+
 /// Scan or import. Unsupported platforms refuse before any read.
-pub(crate) fn run(registry: &Registry, request: &Request) -> Result<Value, Error> {
+pub(crate) fn run(registry: &Registry, request: &Request) -> Result<Outcome, Error> {
     #[cfg(unix)]
     {
         unix::run(registry, request)
@@ -117,8 +128,14 @@ pub(crate) fn run(registry: &Registry, request: &Request) -> Result<Value, Error
     }
 }
 
+/// Single-quotes a path for a shell command (`'` becomes `'\''`).
+fn quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
 /// The fix shown under a refused source or skill, for reasons the user can fix.
 fn reason_hint(reason: &str, path: &str) -> Option<String> {
+    let path = quote(path);
     Some(match reason {
         "writable_by_others" => format!(
             "Other users can write to it. Fix the permissions, then scan again: chmod -R go-w {path} (and any group-writable parent folder)"
@@ -134,8 +151,9 @@ fn reason_hint(reason: &str, path: &str) -> Option<String> {
     })
 }
 
-/// Human rendering of the same metadata as JSON.
-pub(crate) fn human(data: &Value) -> String {
+/// Human rendering of the same metadata as JSON, with fix hints that use
+/// `paths` (see [`Outcome`]).
+pub(crate) fn human(data: &Value, paths: &BTreeMap<String, String>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let text = |v: &Value| v.as_str().unwrap_or("-").to_owned();
@@ -157,15 +175,17 @@ pub(crate) fn human(data: &Value) -> String {
                 let _ = writeln!(out, "  {}", hint.unwrap_or_default());
             }
         }
-        let path_of = |source: &Value, name: &Value| {
-            let base = sources
-                .iter()
-                .find(|s| s["id"] == *source)
-                .map_or_else(|| "-".to_owned(), |s| text(&s["path"]));
-            match name.as_str() {
-                Some(name) => format!("{base}/{name}"),
-                None => base,
-            }
+        let path_of = |item: &Value| {
+            let source = || {
+                sources
+                    .iter()
+                    .find(|s| s["id"] == item["source"])
+                    .map_or_else(|| "-".to_owned(), |s| text(&s["path"]))
+            };
+            item["id"]
+                .as_str()
+                .and_then(|id| paths.get(id).cloned())
+                .unwrap_or_else(source)
         };
         let items = data["items"].as_array().cloned().unwrap_or_default();
         if items.is_empty() {
@@ -182,7 +202,7 @@ pub(crate) fn human(data: &Value) -> String {
             }
             let _ = writeln!(out, "{line}");
             if i.get("files").is_some() {
-                let path = path_of(&i["source"], &i["name"]);
+                let path = path_of(&i);
                 let hint = match (i["reason"].as_str(), i["hidden_entry"].as_str()) {
                     (Some("hidden_entry"), Some(name)) => Some(format!(
                         "It contains a hidden file or folder ({name}), which Larp CC doesn't import. Remove it, or import the skill by hand."
@@ -215,7 +235,7 @@ pub(crate) fn human(data: &Value) -> String {
 
 #[cfg(unix)]
 mod unix {
-    use super::{Kind, Request};
+    use super::{Kind, Outcome, Request};
     use crate::provider::default_home::unix::locate_all;
     use crate::registry::{Error, ProfileName, Provider, Registry, mcp, skills, store};
     use crate::share::{
@@ -292,6 +312,8 @@ mod unix {
         state: &'static str,
         reason: Option<&'static str>,
         payload: Payload,
+        /// Skill folder for human hints (see `Outcome::paths`).
+        display: Option<String>,
     }
 
     struct Scan {
@@ -390,6 +412,12 @@ mod unix {
     /// dot and credential-shaped entries are never opened or entered, and the
     /// import's skipped `.DS_Store` and `.git` entries are ignored.
     fn package_cause(dir: &Path) -> (&'static str, Option<String>) {
+        package_cause_within(dir, 2 * pkg::MAX_FILES + 2)
+    }
+
+    /// `package_cause` with `left` listed entries in all; once they are spent
+    /// the walk stops, and `acl` is not tried.
+    fn package_cause_within(dir: &Path, mut left: usize) -> (&'static str, Option<String>) {
         // SAFETY: geteuid takes no arguments and has no memory safety preconditions.
         let me = unsafe { libc::geteuid() };
         let mut paths = Vec::new();
@@ -397,7 +425,7 @@ mod unix {
         let mut cause = None;
         let mut hidden: Option<String> = None;
         while let Some((path, depth)) = stack.pop() {
-            if paths.len() > 2 * pkg::MAX_FILES {
+            if left == 0 {
                 break;
             }
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -417,11 +445,13 @@ mod unix {
             }
             if meta.is_dir() && !meta.file_type().is_symlink() && depth < pkg::MAX_DEPTH {
                 for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+                    if left == 0 {
+                        break;
+                    }
+                    left -= 1;
                     let raw = entry.file_name().to_string_lossy().into_owned();
                     let lower = raw.to_ascii_lowercase();
-                    if entry.metadata().is_ok_and(|m| pkg::import_noise(&raw, &m))
-                        || credential_name(&lower)
-                    {
+                    if pkg::import_noise(&raw, || entry.metadata()) || credential_name(&lower) {
                         continue;
                     }
                     if !raw.starts_with('.') {
@@ -446,7 +476,9 @@ mod unix {
             (Some(1), _) => ("not_owned", None),
             (Some(_), _) => ("writable_by_others", None),
             (None, Some(name)) => ("hidden_entry", Some(name)),
-            (None, None) if paths.iter().any(|p| crate::platform::acl_refused(p)) => ("acl", None),
+            (None, None) if left > 0 && paths.iter().any(|p| crate::platform::acl_refused(p)) => {
+                ("acl", None)
+            }
             (None, None) => ("unsafe_path", None),
         }
     }
@@ -561,12 +593,12 @@ mod unix {
             };
             found.push((raw, name, reason, payload));
         }
-        collect(id, index, found, items);
+        collect(id, index, found, Some(&dir), items);
         source(dir, "ok", None)
     }
 
     /// Adds scanned entries, turning lowercase name collisions into opaque
-    /// `collision` items.
+    /// `collision` items. `base` is the skills folder, for hint paths.
     fn collect(
         id: &str,
         index: usize,
@@ -576,6 +608,7 @@ mod unix {
             Option<&'static str>,
             Payload,
         )>,
+        base: Option<&Path>,
         items: &mut Vec<Item>,
     ) {
         let mut counts = BTreeMap::new();
@@ -585,6 +618,17 @@ mod unix {
             }
         }
         for (raw, name, reason, payload) in found {
+            let display = base.map(|base| {
+                let shown = raw
+                    .to_str()
+                    .filter(|r| r.bytes().all(|b| b.is_ascii_graphic() || b == b' '));
+                match shown {
+                    Some(raw) => base.join(raw),
+                    None => base.to_path_buf(),
+                }
+                .to_string_lossy()
+                .into_owned()
+            });
             let collides = name.as_ref().is_some_and(|n| counts[n] > 1);
             let (item_id, name, reason, payload) = match name {
                 Some(name) if !collides => (format!("{id}:{name}"), Some(name), reason, payload),
@@ -617,6 +661,7 @@ mod unix {
                 },
                 reason,
                 payload,
+                display,
             });
         }
     }
@@ -1023,7 +1068,7 @@ mod unix {
             found.push((std::ffi::OsString::from(key), name, reason, payload));
         }
         let start = items.len();
-        collect(id, index, found, items);
+        collect(id, index, found, None, items);
         // Opaque (unusable-name or colliding) items report no transport or references.
         for item in &mut items[start..] {
             if item.name.is_none() {
@@ -1240,15 +1285,23 @@ mod unix {
         }
     }
 
-    pub(super) fn run(registry: &Registry, request: &Request) -> Result<Value, Error> {
+    pub(super) fn run(registry: &Registry, request: &Request) -> Result<Outcome, Error> {
         run_with(registry, request, &crate::provider::default_home::unix::env)
     }
 
-    fn run_with(registry: &Registry, request: &Request, env: Env) -> Result<Value, Error> {
+    fn run_with(registry: &Registry, request: &Request, env: Env) -> Result<Outcome, Error> {
         let scan = scan(registry, request, env)?;
         registry.observed.set(Some(scan.revision));
         if request.scan {
-            return Ok(scan_json(request.kind, &scan));
+            let paths = scan
+                .items
+                .iter()
+                .filter_map(|i| Some((i.id.clone(), i.display.clone()?)))
+                .collect();
+            return Ok(Outcome {
+                data: scan_json(request.kind, &scan),
+                paths,
+            });
         }
         // Check every selected ID before the first write.
         let mut chosen: Vec<&Item> = Vec::new();
@@ -1331,7 +1384,10 @@ mod unix {
                 unchanged.push(json!({"id":item.id,"name":name}));
             }
         }
-        Ok(json!({"imported":imported,"unchanged":unchanged}))
+        Ok(Outcome {
+            data: json!({"imported":imported,"unchanged":unchanged}),
+            paths: BTreeMap::new(),
+        })
     }
 
     /// An I/O failure after a journal was published needs explicit recovery.
@@ -1404,6 +1460,37 @@ mod unix {
         }
 
         #[test]
+        fn stage26_package_cause_budget_counts_every_entry() {
+            use std::os::unix::fs::PermissionsExt;
+            let t = temp();
+            let skill = t.path().join("skill");
+            dir(&skill);
+            dir(&skill.join("a"));
+            file(&skill.join("a/loose.md"), b"x");
+            fs::set_permissions(skill.join("a/loose.md"), fs::Permissions::from_mode(0o664))
+                .unwrap();
+            // Listing the skill spends the only entry; `a` is never examined.
+            assert_eq!(package_cause_within(&skill, 1), ("unsafe_path", None));
+            assert_eq!(package_cause_within(&skill, 2).0, "unsafe_path");
+            assert_eq!(package_cause_within(&skill, 3).0, "writable_by_others");
+            assert_eq!(package_cause(&skill).0, "writable_by_others");
+        }
+
+        #[test]
+        fn stage26_fix_commands_quote_paths() {
+            assert_eq!(super::super::quote("/a b/it's"), r"'/a b/it'\''s'");
+            let hint = super::super::reason_hint("not_owned", "/Users/a b/it's").unwrap();
+            assert!(
+                hint.ends_with(r#"sudo chown -R "$(id -un)" '/Users/a b/it'\''s'"#),
+                "{hint}"
+            );
+            for reason in ["writable_by_others", "acl"] {
+                let hint = super::super::reason_hint(reason, "/x y").unwrap();
+                assert!(hint.contains(" '/x y'"), "{hint}");
+            }
+        }
+
+        #[test]
         fn stage26_url_shape() {
             for (url, shaped) in [
                 ("https://h.example/mcp", true),
@@ -1453,7 +1540,7 @@ mod unix {
             ] {
                 let env = claude_env(t.path(), claude);
                 let registry = Registry::at(t.path().join("root")).unwrap();
-                let scan = run_with(&registry, &request, &env).unwrap();
+                let scan = run_with(&registry, &request, &env).unwrap().data;
                 assert_eq!(scan["sources"][0]["path"], path.to_str().unwrap());
                 assert_eq!(scan["sources"][0]["state"], "ok");
                 let ids: Vec<_> = scan["items"]
@@ -1568,8 +1655,9 @@ mod unix {
                 ids: vec![],
                 projects: vec![],
             };
-            let scan =
-                run_with(&Registry::at(t.path().join("root")).unwrap(), &rescan, &env).unwrap();
+            let scan = run_with(&Registry::at(t.path().join("root")).unwrap(), &rescan, &env)
+                .unwrap()
+                .data;
             let state = |id: &str| {
                 scan["items"]
                     .as_array()

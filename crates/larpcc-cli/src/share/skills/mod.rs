@@ -55,11 +55,19 @@ enum Mode {
     Import,
 }
 
-/// What an import skips inside a skill, without reading or following it:
-/// Finder's `.DS_Store` files and `.git` folders or links (`lstat` only).
-pub(crate) fn import_noise(name: &str, meta: &fs::Metadata) -> bool {
-    (name == ".DS_Store" && meta.is_file())
-        || (name == ".git" && (meta.is_dir() || meta.file_type().is_symlink()))
+/// What an import skips inside a skill, never opening, entering or following
+/// it: Finder's `.DS_Store` regular files and `.git` folders, regular files
+/// (submodule or worktree pointers) or links. The name is checked first;
+/// `meta` (no-follow) is called only for those two names.
+pub(crate) fn import_noise(
+    name: &str,
+    meta: impl FnOnce() -> std::io::Result<fs::Metadata>,
+) -> bool {
+    match name {
+        ".DS_Store" => meta().is_ok_and(|m| m.is_file()),
+        ".git" => meta().is_ok_and(|m| m.is_dir() || m.is_file() || m.file_type().is_symlink()),
+        _ => false,
+    }
 }
 
 fn io_error(error: std::io::Error) -> Error {
@@ -270,7 +278,7 @@ impl Package {
             let entry = entry.map_err(io_error)?;
             let name = entry.file_name().into_string().map_err(|_| Error::Unsafe)?;
             // `DirEntry::metadata` does not follow symlinks.
-            if mode == Mode::Import && import_noise(&name, &entry.metadata().map_err(io_error)?) {
+            if mode == Mode::Import && import_noise(&name, || entry.metadata()) {
                 self.skipped += 1;
                 continue;
             }
