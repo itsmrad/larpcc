@@ -338,10 +338,6 @@ pub(super) fn external(
             if to.as_str() == "larp" {
                 return Err(Error::Conflict);
             }
-            if from == to {
-                outcome.profiles.push(data.external_profiles[index].clone());
-                return Ok(Some(outcome));
-            }
             if name_taken(&data, &to) {
                 return Err(Error::NameTaken { name: to });
             }

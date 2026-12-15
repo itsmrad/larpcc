@@ -12,7 +12,8 @@ final class ProcessBridgeTests: XCTestCase {
     func testEveryFrozenExampleAndErrorVariant() throws {
         let prospectiveCommands: Set<String> = ["status.account", "host.list", "host.show", "host.check", "host.catalog.list",
                                                  "settings.usage", "settings.usage.live", "settings.usage.interval",
-                                                 "provider.evidence", "profile.show.extras", "profile.display-name", "profile.launch-args"]
+                                                 "provider.evidence", "profile.show.extras", "profile.display-name", "profile.launch-args",
+                                                 "profile.adopt"]
         var checkedProspective: Set<String> = []
         for (index, e) in try Self.examples().enumerated() {
             if e["ok"] as? Bool == true, let command = e["command"] as? String,

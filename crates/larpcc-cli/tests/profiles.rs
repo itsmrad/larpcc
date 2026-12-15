@@ -149,7 +149,7 @@ fn registry_fixtures_preserved_on_failure() {
                         assert_eq!(
                             err,
                             format!(
-                                "error: registry {} uses schema version 5; this Larp CC supports version 4\nhint: upgrade Larp CC; the file was not modified\n",
+                                "error: registry {} uses schema version 6; this Larp CC supports version 5\nhint: upgrade Larp CC; the file was not modified\n",
                                 f.root.join("registry.json").display()
                             )
                         );
