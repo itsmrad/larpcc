@@ -505,7 +505,8 @@ final class AppStore: ObservableObject {
             let result: String
             do {
                 result = try await client.perform(action, progress: { [weak self] event in
-                    Task { @MainActor in
+                    // Re-capture weakly: the outer weak `self` is a var, which a Task shouldn't capture.
+                    Task { @MainActor [weak self] in
                         guard let self, self.generation == token, self.mutating else { return }
                         self.installProgress = event
                     }
