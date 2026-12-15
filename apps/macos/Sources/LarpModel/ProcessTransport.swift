@@ -19,7 +19,7 @@ public struct SelectedLarp: Sendable {
     public var path: String { url.path }
     public init(url: URL) throws {
         guard url.isFileURL, url.path.hasPrefix("/"), url.lastPathComponent == "larp",
-              url.standardizedFileURL == url, Self.isCanonical(url) else { throw ClientError.invalidExecutable }
+              Self.isCanonical(url) else { throw ClientError.invalidExecutable }
         self.url = url
         identity = try FileIdentity(url)
     }
@@ -41,9 +41,10 @@ public struct SelectedLarp: Sendable {
         do { return try SelectedLarp(url: larp) } catch { throw ClientError.embeddedLarpInvalid }
     }
 
-    /// No symlinks on the way, apart from the system's `/var` → `/private/var` and the like.
+    /// No symlinks, `.` or `..` on the way. Foundation's standardizing and symlink resolution
+    /// drop a leading `/private`, so a path the system already gives as `/var/…` passes too.
     static func isCanonical(_ url: URL) -> Bool {
-        realPath(url) == url.path || url.resolvingSymlinksInPath() == url
+        realPath(url) == url.path || (url.standardizedFileURL == url && url.resolvingSymlinksInPath() == url)
     }
 
     /// The canonical path with every symlink resolved. Unlike `resolvingSymlinksInPath()`, it
