@@ -13,7 +13,9 @@ final class ProcessBridgeTests: XCTestCase {
         let prospectiveCommands: Set<String> = ["host.list", "host.show", "host.check", "host.catalog.list",
                                                  "settings.usage",
                                                  "provider.evidence", "profile.show.extras", "profile.display-name", "profile.launch-args",
-                                                 "provider.uninstall"]
+                                                 "provider.uninstall",
+                                                 // Stage 29 shapes, decoded by the stage 29 app (#81).
+                                                 "settings.unverified-launch", "shell-setup"]
         var checkedProspective: Set<String> = []
         for (index, e) in try Self.examples().enumerated() {
             if e["ok"] as? Bool == true, let command = e["command"] as? String,

@@ -109,7 +109,9 @@ def import_semantic(value):
             assert item['name'] is not None or item['state'] == 'unsupported'
             if 'sha256' in item:
                 unsupported = item['state'] == 'unsupported'
-                assert all((item[k] is None) == unsupported for k in ('sha256', 'files', 'bytes'))
+                assert all((item[k] is None) == unsupported
+                           for k in ('sha256', 'files', 'bytes', 'skipped_entries'))
+                assert (item['hidden_entry'] is not None) == (item['reason'] == 'hidden_entry')
             else:
                 assert item['needs_setup'] == bool(item['setup'])
                 assert set(item['setup']) <= set(item['env_refs'])

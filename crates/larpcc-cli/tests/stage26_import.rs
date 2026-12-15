@@ -559,3 +559,260 @@ fn stage26_adopted_home_drift_and_unreadable_configs() {
     );
     assert_eq!(common::envelope(&remote)["error"]["code"], "unsupported");
 }
+
+#[test]
+fn stage26_duplicates_limits_permissions_and_urls() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = prepared();
+    // Same name, different content in two sources: picking both is refused.
+    skill(&claude(&f).join("skills/notes"), "claude notes\n");
+    skill(&agents(&f).join("notes"), "agents notes\n");
+    let dup = larp(
+        &f,
+        &["cc", "skills", "import", "claude:notes", "agents:notes"],
+        1,
+    );
+    assert_eq!(dup["error"]["code"], "import_duplicate");
+    assert_eq!(
+        larp(&f, &["cc", "skills", "list"], 0)["data"]["skills"],
+        serde_json::json!([])
+    );
+
+    // More than 256 entries refuses the whole source.
+    for n in 0..257 {
+        mkdirs(&codex(&f).join(format!("skills/s{n:03}")));
+    }
+    let many = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(many["data"]["sources"][1]["state"], "refused");
+    assert_eq!(many["data"]["sources"][1]["reason"], "too_many");
+    assert!(
+        !many["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["source"] == "codex")
+    );
+
+    // A group-writable config is refused with a permissions reason and a fix.
+    let config = codex(&f).join("config.toml");
+    fs::write(
+        &config,
+        b"[mcp_servers.x]\nurl = \"https://x.example.invalid/mcp\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o620)).unwrap();
+    let writable = larp(&f, &["cc", "mcp", "import", "--scan"], 0);
+    assert_eq!(
+        writable["data"]["sources"][1]["reason"],
+        "writable_by_others"
+    );
+    let human = common::exec(
+        f.command_for(&f.install_larp(), &["cc", "mcp", "import", "--scan"]),
+        0,
+    );
+    assert!(common::stdout(&human).contains(&format!("chmod -R go-w {}", config.display())));
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A wrong URL path is `url`; `/w/app/` and `/w/app` are one project.
+    let project = f.temp.path().join("app-project");
+    create_directory(&project);
+    let servers = serde_json::json!({"mcpServers": {
+        "versioned": {"type": "http", "url": "https://host.example.invalid/v1/mcp"}}});
+    create_file(&project.join(".mcp.json"), servers.to_string().as_bytes());
+    let plain = project.to_str().unwrap().to_owned();
+    let slashed = format!("{plain}/");
+    let a = larp(
+        &f,
+        &["cc", "mcp", "import", "--scan", "--project", &plain],
+        0,
+    );
+    let b = larp(
+        &f,
+        &["cc", "mcp", "import", "--scan", "--project", &slashed],
+        0,
+    );
+    assert_eq!(a["data"]["sources"][2]["id"], b["data"]["sources"][2]["id"]);
+    let id = format!(
+        "{}:versioned",
+        a["data"]["sources"][2]["id"].as_str().unwrap()
+    );
+    assert_eq!(by_id(&a, &id)["reason"], "url");
+    let twice = larp(
+        &f,
+        &[
+            "cc",
+            "mcp",
+            "import",
+            "--scan",
+            "--project",
+            &plain,
+            "--project",
+            &slashed,
+        ],
+        2,
+    );
+    assert_eq!(twice["error"]["code"], "usage");
+}
+
+#[test]
+fn stage26_skill_items_name_the_permission_problem() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = prepared();
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // A umask 002 copy: group-writable folders and files inside the package.
+    let loose = agents(&f).join("loose");
+    skill(&loose, "loose\n");
+    mkdirs(&loose.join("docs"));
+    create_file(&loose.join("docs/guide.md"), b"guide\n");
+    for (path, m) in [
+        (loose.clone(), 0o775),
+        (loose.join("docs"), 0o775),
+        (loose.join("SKILL.md"), 0o664),
+        (loose.join("docs/guide.md"), 0o664),
+    ] {
+        mode(&path, m);
+    }
+    // Only a file deep inside is group-writable.
+    let deep = agents(&f).join("deep");
+    skill(&deep, "deep\n");
+    mkdirs(&deep.join("a/b"));
+    create_file(&deep.join("a/b/c.md"), b"c\n");
+    mode(&deep.join("a/b/c.md"), 0o664);
+    // A symlink inside the package, next to a group-writable file: the link wins.
+    let linked = agents(&f).join("linked");
+    skill(&linked, "linked\n");
+    std::os::unix::fs::symlink(f.temp.path().join("elsewhere"), linked.join("ref")).unwrap();
+    mode(&linked.join("SKILL.md"), 0o664);
+    // A dot entry other than `.DS_Store` or `.git` is named.
+    let dotted = agents(&f).join("dotted");
+    skill(&dotted, "dotted\n");
+    create_file(&dotted.join(".hidden"), b"x\n");
+
+    let scan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(scan["data"]["sources"][2]["state"], "ok");
+    for (id, reason) in [
+        ("agents:loose", "writable_by_others"),
+        ("agents:deep", "writable_by_others"),
+        ("agents:linked", "symlink"),
+        ("agents:dotted", "hidden_entry"),
+    ] {
+        assert_eq!(by_id(&scan, id)["state"], "unsupported", "{id}");
+        assert_eq!(by_id(&scan, id)["reason"], reason, "{id}");
+    }
+    let human = common::stdout(&common::exec(
+        f.command_for(&f.install_larp(), &["cc", "skills", "import", "--scan"]),
+        0,
+    ))
+    .to_owned();
+    assert!(
+        human.contains(&format!("chmod -R go-w {}", loose.display())),
+        "{human}"
+    );
+    assert!(
+        human.contains(&format!("chmod -R go-w {}", deep.display())),
+        "{human}"
+    );
+    assert!(human.contains("is a symbolic link"), "{human}");
+
+    // After the suggested fix the skill is importable.
+    let fixed = std::process::Command::new("chmod")
+        .args(["-R", "go-w"])
+        .arg(&loose)
+        .status()
+        .unwrap();
+    assert!(fixed.success());
+    let rescan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(by_id(&rescan, "agents:loose")["state"], "new");
+    assert_eq!(by_id(&rescan, "agents:loose")["reason"], Value::Null);
+}
+
+#[test]
+fn stage26_import_skips_ds_store_and_git() {
+    let f = prepared();
+    // `.DS_Store` files and a `.git` folder are skipped, at the top and nested.
+    // FIFOs inside `.git` would refuse the package if it were entered.
+    let repo = agents(&f).join("repo");
+    skill(&repo, "repo\n");
+    create_file(&repo.join(".DS_Store"), b"DSSTORE-SENTINEL");
+    mkdirs(&repo.join(".git/objects"));
+    create_file(&repo.join(".git/config"), b"GIT-SENTINEL");
+    fifo(&repo.join(".git/HEAD"));
+    fifo(&repo.join(".git/objects/pack"));
+    mkdirs(&repo.join("docs"));
+    create_file(&repo.join("docs/guide.md"), b"guide\n");
+    create_file(&repo.join("docs/.DS_Store"), b"DSSTORE-SENTINEL");
+    // A `.git` symlink is skipped, never followed (its target is a FIFO).
+    let outside = f.temp.path().join("outside-git");
+    fifo(&outside);
+    let linked = agents(&f).join("linked-git");
+    skill(&linked, "linked\n");
+    std::os::unix::fs::symlink(&outside, linked.join(".git")).unwrap();
+    // Any other dot entry is `hidden_entry`, named in JSON and human output.
+    let env = agents(&f).join("with-env");
+    skill(&env, "env\n");
+    mkdirs(&env.join("conf"));
+    create_file(&env.join("conf/.env"), b"ENV-SENTINEL=1");
+
+    let scan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    let repo_item = by_id(&scan, "agents:repo");
+    assert_eq!(repo_item["state"], "new", "{scan}");
+    assert_eq!(repo_item["files"], 2);
+    assert_eq!(repo_item["skipped_entries"], 3);
+    assert_eq!(repo_item["hidden_entry"], Value::Null);
+    let linked_item = by_id(&scan, "agents:linked-git");
+    assert_eq!(linked_item["state"], "new", "{scan}");
+    assert_eq!(linked_item["skipped_entries"], 1);
+    let env_item = by_id(&scan, "agents:with-env");
+    assert_eq!(env_item["state"], "unsupported");
+    assert_eq!(env_item["reason"], "hidden_entry");
+    assert_eq!(env_item["hidden_entry"], "conf/.env");
+    assert_eq!(env_item["skipped_entries"], Value::Null);
+    let human = common::stdout(&common::exec(
+        f.command_for(&f.install_larp(), &["cc", "skills", "import", "--scan"]),
+        0,
+    ));
+    assert!(
+        human.contains("It contains a hidden file or folder (conf/.env), which Larp CC doesn't import. Remove it, or import the skill by hand."),
+        "{human}"
+    );
+
+    let imported = larp(
+        &f,
+        &[
+            "cc",
+            "skills",
+            "import",
+            "agents:repo",
+            "agents:linked-git",
+            "--expected-revision",
+            "0",
+        ],
+        0,
+    );
+    assert_eq!(imported["data"]["imported"].as_array().unwrap().len(), 2);
+    let stored = root_bytes(&f);
+    assert!(contains(&stored, "guide\n"));
+    for sentinel in ["DSSTORE-SENTINEL", "GIT-SENTINEL", "ENV-SENTINEL"] {
+        assert!(!contains(&stored, sentinel), "{sentinel} copied");
+    }
+    let rescan = larp(&f, &["cc", "skills", "import", "--scan"], 0);
+    assert_eq!(by_id(&rescan, "agents:repo")["state"], "imported");
+    assert_eq!(by_id(&rescan, "agents:linked-git")["state"], "imported");
+
+    // Plain `skills add` keeps refusing every dot entry.
+    let add = larp(
+        &f,
+        &[
+            "cc",
+            "skills",
+            "add",
+            repo.to_str().unwrap(),
+            "--name",
+            "repo-added",
+        ],
+        1,
+    );
+    assert_eq!(add["ok"], false, "{add}");
+}
