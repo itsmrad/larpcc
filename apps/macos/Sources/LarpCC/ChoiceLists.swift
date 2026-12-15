@@ -114,7 +114,7 @@ struct ToolChoices: View {
             Button("Download and Use") { run(.installProvider(provider: provider)) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("LarpCC downloads the official \(provider.toolName) release from \(provider == .claude ? "Anthropic" : "OpenAI's GitHub page"), "
+            Text("LarpCC downloads the official \(provider.toolName) release from the \(provider.toolName) publisher, "
                  + "checks it against the published checksum, and keeps it in LarpCC's own folder. "
                  + "Your other installations and accounts aren't changed, and no sign-in details are sent.")
         }
