@@ -11,6 +11,9 @@ struct ProfilePage: View {
     @State private var confirmation: Confirmation?
     @State private var gate: UnverifiedGateRequest?
     @State private var signIn: SignInState?
+    /// Why the last check failed (the read itself, not the official client's answer).
+    @State private var signInError: String?
+    @State private var checking = false
     @State private var confirmingLogout = false
     /// The "Terminal command" field; starts as the profile's command (its first alias).
     @State private var commandName = ""
@@ -237,17 +240,29 @@ struct ProfilePage: View {
         let state = signIn
         return LabeledContent {
             HStack(spacing: SettingsSpacing.inline) {
-                Button { Task { await loadSignIn() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless)
-                    .help("Check sign-in again")
-                    .accessibilityLabel("Check sign-in again")
-                    .disabled(store.busy)
-                if state == .signedIn {
+                switch state {
+                case .signedIn?:
                     Button("Log Out…") { store.gated($gate) { confirmingLogout = true } }
                         .disabledReason(terminalUnavailableReason)
-                } else {
+                case .notVerified?:
+                    // Unlocking reads the state again (the page reloads when the opt-in changes).
+                    Button("Unlock Sign-in…") { store.gated($gate) {} }
+                        .disabledReason(store.isFixture ? nil : (store.busy ? "Wait for the current operation to finish." : nil))
+                case .unknown?, nil:
+                    Button("Check Again") { Task { await loadSignIn() } }
+                        .disabled(store.busy || checking)
                     Button("Log In…") { store.gated($gate) { store.openInTerminal(.login, profile: profile) } }
                         .disabledReason(terminalUnavailableReason)
+                case .signedOut?, .unavailable?:
+                    Button("Log In…") { store.gated($gate) { store.openInTerminal(.login, profile: profile) } }
+                        .disabledReason(state == .unavailable ? unavailableReason : terminalUnavailableReason)
+                }
+                if state == .signedIn || state == .signedOut {
+                    Button { Task { await loadSignIn() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless)
+                        .help("Check sign-in again")
+                        .accessibilityLabel("Check sign-in again")
+                        .disabled(store.busy || checking)
                 }
                 Button("Copy Command") { store.copyTerminalCommand(state == .signedIn ? .logout : .login, profile: profile) }
                     .help("Copy the command, to run it in a terminal yourself")
@@ -258,6 +273,7 @@ struct ProfilePage: View {
             HStack(spacing: SettingsSpacing.tight) {
                 StatusDot(color: signInColor(state))
                 Text(signInDetail(state))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .font(SettingsTypography.supporting)
             .foregroundStyle(SettingsTypography.supportingInk)
@@ -268,29 +284,46 @@ struct ProfilePage: View {
     private func signInColor(_ state: SignInState?) -> Color {
         switch state {
         case .signedIn?: return .green
-        case .signedOut?: return .secondary
+        case .signedOut?, .notVerified?, .unavailable?: return .secondary
         default: return .orange
         }
     }
 
+    private var unavailableReason: String {
+        profile.cliEnabled
+            ? "Choose the \(profile.provider.toolName) copy in General › Provider Tools first."
+            : "Turn on Command line first."
+    }
+
     private func signInDetail(_ state: SignInState?) -> String {
+        if checking && state == nil { return "Checking…" }
+        if let signInError { return signInError }
         guard let state else { return "Checking…" }
         switch state {
         case .signedIn: return "Signed in"
         case .signedOut: return "Not signed in. Log In opens Terminal; sign in there, then come back."
-        case .notVerified: return "Not checked yet. Log In asks once to confirm, then opens Terminal."
-        case .unknown: return "Unknown. Refresh to check again."
+        case .notVerified: return "Unlock sign-in to check. LarpCC asks you once to confirm that isolation isn't verified yet."
+        case .unavailable: return "Can't check yet. \(unavailableReason)"
+        case .unknown: return "Unknown: the sign-in check didn't give a clear answer. Check again, or log in."
         }
     }
 
     private func loadSignIn() async {
         guard let snapshot = store.snapshot, !store.busy else { return }
+        checking = true
+        defer { checking = false }
         do {
-            signIn = try await store.signInState(profileID: profile.id, revision: snapshot.revision)
+            let state = try await store.signInState(profileID: profile.id, revision: snapshot.revision)
+            guard !Task.isCancelled else { return }
+            signIn = state
+            signInError = nil
         } catch ClientError.staleSelection {
             // The snapshot moved; the next refresh reads again.
         } catch {
+            guard !Task.isCancelled else { return }
             signIn = .unknown
+            signInError = "Couldn't check: " + ((error as? ClientError)?.errorDescription ?? "the check failed.")
+                + " Check again in a moment."
         }
     }
 

@@ -775,3 +775,33 @@ extension LarpAction {
         return "cc " + words
     }
 }
+
+extension LarpAction {
+    /// Plain text after a change succeeds. Nothing here claims anything about sign-in.
+    public var doneText: String {
+        switch self {
+        case .addProfile: return "Profile created."
+        case .renameProfile: return "Profile renamed."
+        case .delete: return "Profile deleted."
+        case .forget: return "Profile removed from LarpCC. Its folder stays on disk."
+        case .recover: return "Finished deleting the profile."
+        case .migrate: return "Profile folders updated."
+        case .bindApp: return "Now using the chosen app."
+        case .bindProvider: return "Now using the chosen copy."
+        case .installProvider: return "The fresh copy is ready."
+        case .addAlias: return "Terminal command added."
+        case .removeAlias: return "Terminal command removed."
+        case .addServer: return "Server added."
+        case .removeServer: return "Server removed."
+        case .syncServers: return "Server files updated."
+        case .addSkill: return "Skill added."
+        case .removeSkill: return "Skill removed."
+        case .syncSkills: return "Skill links updated."
+        case let .setUnverifiedLaunch(on): return on ? "Sign-in and launching are unlocked." : "Sign-in and launching are locked again."
+        case .enableLiveUsage: return "Live usage is on."
+        case .adopt, .importItems, .shellSetup, .open: return "Done."
+        case .setSurface, .setServerForAll, .setSyncNewServers, .setCatalog, .setUsageMode: return "Saved."
+        }
+    }
+}
+

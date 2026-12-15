@@ -206,6 +206,17 @@ struct SettingsView: View {
                     .padding(.trailing, SettingsSpacing.tight)
                     .accessibilityElement(children: .contain)
                 }
+            } else if store.busy, query.isEmpty {
+                // The first read can take a moment; say so instead of showing no profiles.
+                Section("Profiles") {
+                    HStack(spacing: SettingsSpacing.inline) {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text("Loading profiles…")
+                            .font(SettingsTypography.supporting)
+                            .foregroundStyle(SettingsTypography.supportingInk)
+                    }
+                    .selectionDisabled()
+                }
             }
         }
         .listStyle(.sidebar)

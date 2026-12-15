@@ -9,6 +9,10 @@ public actor ProcessLarpClient: LarpClient {
     /// again only when the revision changes; a failed scan keeps the last existing accounts.
     private var detection: (revision: String, result: ProviderDetection)?
     private var rescan = false
+    /// The app defers the slow installation scan (one version probe per copy found) out of
+    /// the snapshot, so a launch or a change never waits for it; `runPendingDetection` runs it.
+    private let deferDetection: Bool
+    private var pendingDetection: String?
     private var failure: LarpFailure?
     private var lastStatus: Int32?
     private var lastCode: String?
@@ -32,7 +36,10 @@ public actor ProcessLarpClient: LarpClient {
         let bytes = Data(#"{"schema":1,"command":"version","ok":true,"revision":null,"data":{"version":"0.1.0"}}"#.utf8) + Data([10])
         _ = try CLIContract.decode(bytes, exit: 0)
     }
-    public init(selected: SelectedLarp) { transport = ProcessTransport(selected: selected) }
+    public init(selected: SelectedLarp) {
+        transport = ProcessTransport(selected: selected)
+        deferDetection = true
+    }
 
     /// The top-level help must be larp's, with its `cc` command. The first line is a description,
     /// so the usage line is matched wherever it is.
@@ -59,7 +66,10 @@ public actor ProcessLarpClient: LarpClient {
                   version == expected else { throw ClientError.embeddedLarpInvalid }
         }
     }
-    init(transport: any CLITransport) { self.transport = transport }
+    init(transport: any CLITransport, deferDetection: Bool = false) {
+        self.transport = transport
+        self.deferDetection = deferDetection
+    }
 
     /// `command` is the envelope discriminator when it isn't the first two words (e.g. `mcp.import.scan`).
     private func request(_ path: [String], revision: String? = nil, mutation: Bool = false,
@@ -171,8 +181,12 @@ public actor ProcessLarpClient: LarpClient {
         let skills = try await request(["skills", "list"], revision: revision)
         // Adopted default homes are listed only by `provider detect`.
         var externals = detection?.result.externalProfiles ?? []
-        if detection?.revision != revision || rescan {
+        if deferDetection, !rescan, detection?.revision != revision {
+            // Keep the last existing accounts for now; the scan runs after this snapshot is shown.
+            pendingDetection = revision
+        } else if detection?.revision != revision || rescan {
             rescan = false
+            pendingDetection = nil
             do {
                 let result = try await detect(revision: revision)
                 detection = (revision, result)
@@ -227,6 +241,17 @@ public actor ProcessLarpClient: LarpClient {
         displayed = state
         return state
     }
+    /// Runs the scan a deferred snapshot skipped. True when existing accounts changed, so the
+    /// caller reads the snapshot again (the scan is then cached for that revision).
+    public func runPendingDetection() async -> Bool {
+        guard let revision = pendingDetection, displayed?.revision == revision else { return false }
+        pendingDetection = nil
+        let before = detection?.result.externalProfiles ?? []
+        guard let result = try? await detect(revision: revision) else { return false }
+        if detection == nil || detection?.revision != revision { detection = (revision, result) }
+        return result.externalProfiles != before
+    }
+
     public func detectProviders(revision: String?) async throws -> ProviderDetection {
         guard let revision, displayed?.revision == revision else { throw ClientError.staleSelection }
         if let detection, detection.revision == revision { return detection.result }
@@ -481,7 +506,10 @@ public actor ProcessLarpClient: LarpClient {
             // The receipt must describe the profile that was asked to open.
             guard case let .open(requested, _) = action, r.profile_id == requested,
                   state.profiles.contains(where: { $0.id == requested && $0.provider.rawValue == r.provider }) else { throw ClientError.invalidResponse }
-            return "Larp reports local app \(r.outcome). Authentication, readiness and isolation were not observed."
+            let app = r.provider == "claude" ? "Claude.app" : "ChatGPT.app"
+            let opened = r.outcome == "focused" ? "\(app) for this profile was already open; LarpCC brought it to the front."
+                : "Opened \(app) with this profile's own data folder."
+            return r.unverified == true ? opened + " Isolation isn't verified yet; if another account appears, sign in again." : opened
         }
         if case let .managedInstall(receipt) = result.data { return try Self.installMessage(receipt, for: action) }
         if case let .shellSetup(setup) = result.data {
@@ -493,9 +521,9 @@ public actor ProcessLarpClient: LarpClient {
             return imports.message(kind: kind)
         }
         if case let .mutation(m) = result.data, !m.warnings.isEmpty {
-            return (["Larp updated local metadata."] + m.warnings.map { Self.warningText(code: $0.code, message: $0.message) }).joined(separator: " ")
+            return ([action.doneText] + m.warnings.map { Self.warningText(code: $0.code, message: $0.message) }).joined(separator: " ")
         }
         if case let .mutation(m) = result.data, !m.changed { return "Nothing to change." }
-        return "Larp updated local metadata. Authentication was not observed."
+        return action.doneText
     }
 }

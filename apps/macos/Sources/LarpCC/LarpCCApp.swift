@@ -652,6 +652,7 @@ final class AppStore: ObservableObject {
             // Local usage is data already on this Mac, so it follows every refresh.
             // Live usage is only read on request or on the user's chosen interval.
             if UsagePreferences.source == .local { refreshUsage() }
+            scheduleDeferredDetection()
         } catch {
             guard generation == token else { return }
             snapshot = nil
@@ -661,6 +662,21 @@ final class AppStore: ObservableObject {
             let failure = await client.lastFailure()
                 ?? LarpFailure(command: "snapshot", status: nil, code: nil, error: LarpFailure.errorClass(error))
             diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+        }
+    }
+
+    private var detectionTask: Task<Void, Never>?
+
+    /// The installation scan runs after a snapshot is on screen, never inside it: it probes every
+    /// copy it finds and can take a while. When it changes the existing accounts, one more quick
+    /// read shows them.
+    private func scheduleDeferredDetection() {
+        guard let process = client as? ProcessLarpClient else { return }
+        detectionTask?.cancel()
+        detectionTask = Task { [weak self] in
+            let changed = await process.runPendingDetection()
+            guard changed, !Task.isCancelled, let self, !self.busy else { return }
+            await self.refresh()
         }
     }
 
@@ -740,6 +756,7 @@ final class AppStore: ObservableObject {
                 let value = try await client.snapshot()
                 guard generation == token, !Task.isCancelled else { return }
                 message = result; snapshot = value
+                scheduleDeferredDetection()
             } catch {
                 guard generation == token else { return }
                 snapshot = nil

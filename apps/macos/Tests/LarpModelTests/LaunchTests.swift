@@ -115,6 +115,24 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(ProcessLarpClient.needsAttention(try decode()))
     }
 
+    func testSuccessTextNeverClaimsAnythingAboutSignIn() async throws {
+        let actions: [LarpAction] = [.addProfile(name: "claude-work", provider: .claude), .addAlias(name: "claude-work", profileID: "1"),
+                                     .setSurface(profileID: "1", surface: .desktop, enabled: true), .migrate, .setUnverifiedLaunch(true)]
+        for action in actions {
+            XCTAssertFalse(action.doneText.isEmpty)
+            XCTAssertFalse(action.doneText.localizedCaseInsensitiveContains("authentication"))
+            XCTAssertFalse(action.doneText.localizedCaseInsensitiveContains("metadata"))
+        }
+        XCTAssertEqual(LarpAction.addProfile(name: "claude-work", provider: .claude).doneText, "Profile created.")
+    }
+
+    func testDeferredScanRunsOnlyWhenAsked() async throws {
+        // Only the app defers the installation scan; reads and tests keep it in the snapshot.
+        let client = ProcessLarpClient(transport: NoTransport())
+        let ran = await client.runPendingDetection()
+        XCTAssertFalse(ran, "Nothing is pending before a deferred snapshot")
+    }
+
     func testAccountStatusDecodesToSignInState() throws {
         let rows = try ProcessBridgeTests.examples().filter { $0["command"] as? String == "status.account" && $0["ok"] as? Bool == true }
         XCTAssertFalse(rows.isEmpty)
@@ -126,7 +144,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(states.contains(.signedIn))
         XCTAssertTrue(states.contains(.notVerified))
         XCTAssertEqual(SignInState(wire: "signed_out"), .signedOut)
-        XCTAssertEqual(SignInState(wire: "unavailable"), .unknown)
+        XCTAssertEqual(SignInState(wire: "unavailable"), .unavailable)
+        XCTAssertEqual(SignInState(wire: "unknown"), .unknown)
     }
 
     func testOptInAndShellSetupArgumentsAndSampleFlow() async throws {
@@ -148,3 +167,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(work, .signedOut)
     }
 }
+
+/// A transport that is never expected to run.
+private struct NoTransport: CLITransport {
+    func run(_ arguments: [String], mutation: Bool) async throws -> ProcessOutput { throw ClientError.commandUnavailable }
+}
+

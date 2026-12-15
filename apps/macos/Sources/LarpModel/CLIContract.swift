@@ -212,7 +212,8 @@ struct Matrix: Decodable { let profiles: [Column]; let rows: [Row]; struct Row: 
 struct Diagnostic: Decodable { let code: String; let message: String }
 struct Status: Decodable { let profile: WireProfile?; let detected_versions: [Detection]; let native_auth: String; let native_rows: [String]; let diagnostics: [Diagnostic] }
 struct Mutation: Decodable { let changed: Bool; let profile_id: String?; let name: String?; let warnings: [Diagnostic] }
-struct Receipt: Decodable { let profile_id: String; let provider: String; let surface: String; let outcome: String; let native_auth: String }
+/// `unverified` (optional) marks an app opened before its isolation is verified (stage 29).
+struct Receipt: Decodable { let profile_id: String; let provider: String; let surface: String; let outcome: String; let native_auth: String; let unverified: Bool? }
 struct Adoption: Decodable {
     struct Adopted: Decodable { let id: String; let name: String; let provider: Provider; let home: String }
     struct Skipped: Decodable { let provider: Provider; let reason: String }

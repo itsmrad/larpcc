@@ -8,15 +8,20 @@ import Glibc
 /// A profile's sign-in state, from `status NAME --json` (`status.account`). Display only and
 /// never stored; email and plan are not shown here.
 public enum SignInState: Sendable, Equatable {
-    case signedIn, signedOut, unknown
+    case signedIn, signedOut
+    /// The official status command answered with something other than signed in or out.
+    case unknown
     /// The official client's status isn't admitted (unverified launch is off).
     case notVerified
+    /// The profile can't be checked yet: its command line is off or no copy is chosen.
+    case unavailable
 
     init(wire: String) {
         switch wire {
         case "signed_in": self = .signedIn
         case "signed_out": self = .signedOut
         case "not_qualified": self = .notVerified
+        case "unavailable": self = .unavailable
         default: self = .unknown
         }
     }
@@ -26,7 +31,8 @@ public enum SignInState: Sendable, Equatable {
         case .signedIn: return "Signed in"
         case .signedOut: return "Not signed in"
         case .unknown: return "Unknown"
-        case .notVerified: return "Not checked"
+        case .notVerified: return "Locked"
+        case .unavailable: return "Not available"
         }
     }
 }
