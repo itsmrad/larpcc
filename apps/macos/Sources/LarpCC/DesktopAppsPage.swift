@@ -50,8 +50,8 @@ struct DesktopAppsPage: View {
         let bindings = snapshot.profiles.filter { $0.provider == provider }.compactMap(\.desktopBinding)
         let binding = bindings.first { $0.state == .ok } ?? bindings.first
         return LabeledContent {
-            Button("Bind…") { self.binding = BindTarget(provider: provider, kind: .app) }
-                .accessibilityLabel("Bind \(provider.desktopApp)")
+            Button("Choose…") { self.binding = BindTarget(provider: provider, kind: .app) }
+                .accessibilityLabel("Choose \(provider.desktopApp)")
                 .disabledReason(DesktopAppBindingCopy.bindDisabledReason(isFixture: store.isFixture, provider: provider, busy: store.busy))
         } label: {
             HStack(spacing: SettingsSpacing.control) {
@@ -130,8 +130,8 @@ struct DesktopAppsPage: View {
         if profile.provider == .claude { return "Qualification pending — launch closed." }
         if store.isFixture { return "Sample data — no apps will open." }
         guard let binding = profile.desktopBinding else { return "Refresh to load app binding metadata." }
-        if binding.state == .unbound { return "Bind an installed app before opening." }
-        if binding.state == .invalid { return "App binding needs attention. Choose Bind again." }
+        if binding.state == .unbound { return "Choose the installed app before opening." }
+        if binding.state == .invalid { return "The app needs attention. Choose it again." }
         if store.busy { return "Wait for the current operation to finish." }
         return nil
     }
@@ -148,16 +148,16 @@ private enum DesktopAppBindingCopy {
     static func applicationsFooter(isFixture: Bool) -> String {
         let notes = "Bindings are shared by provider; recorded versions are notes, not qualification."
         if claudeBindingClosed(isFixture: isFixture, provider: .claude) {
-            return "ChatGPT not installed? Install it, then choose Bind. \(claudeClosedReason) \(notes)"
+            return "ChatGPT not installed? Install it, then choose it here. \(claudeClosedReason) \(notes)"
         }
-        return "App not installed? Install it, then choose Bind. \(notes)"
+        return "App not installed? Install it, then choose it here. \(notes)"
     }
 
     static func absentPathText(isFixture: Bool, provider: Provider, state: DesktopBinding.State?) -> String {
         if claudeBindingClosed(isFixture: isFixture, provider: provider) {
             return claudeClosedReason
         }
-        return state == .invalid ? "Choose the installed app again with Bind." : "Choose an installed app with Bind."
+        return state == .invalid ? "Choose the installed app again." : "Choose the installed app."
     }
 
     static func bindDisabledReason(isFixture: Bool, provider: Provider, busy: Bool) -> String? {

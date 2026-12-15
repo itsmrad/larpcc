@@ -113,8 +113,14 @@ struct WorkingStatus: View {
     var body: some View {
         if store.mutating {
             HStack(spacing: SettingsSpacing.inline) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(working)
+                if let fraction = store.installProgress?.fraction {
+                    ProgressView(value: fraction).frame(width: 80)
+                        .accessibilityLabel("Download progress")
+                        .accessibilityValue("\(Int(fraction * 100)) percent")
+                } else {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                }
+                Text(store.installProgress?.text ?? store.activity ?? working)
                     .font(SettingsTypography.supporting)
                     .foregroundStyle(SettingsTypography.supportingInk)
                     .lineLimit(2)
@@ -208,6 +214,6 @@ struct BindTarget: Identifiable {
 
 extension View {
     func bindSheet(_ target: Binding<BindTarget?>, store: AppStore) -> some View {
-        sheet(item: target) { BindSheet(store: store, provider: $0.provider, kind: $0.kind) }
+        sheet(item: target) { ChooseInstallSheet(store: store, provider: $0.provider, kind: $0.kind) }
     }
 }

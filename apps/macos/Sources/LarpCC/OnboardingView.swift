@@ -2,12 +2,13 @@ import SwiftUI
 import LarpModel
 
 enum OnboardingStep: String, CaseIterable {
-    case welcome, providers, desktop, profile, done
+    case welcome, providers, imports, desktop, profile, done
 
     var title: String {
         switch self {
         case .welcome: return "Welcome to LarpCC"
         case .providers: return "Command-line tools"
+        case .imports: return "Your skills and MCP servers"
         case .desktop: return "Desktop apps"
         case .profile: return "Create a profile"
         case .done: return "Setup complete"
@@ -35,7 +36,10 @@ struct OnboardingView: View {
     @State private var scanError: String?
     @State private var bindingError: String?
     @State private var retry = 0
-    @State private var binding: SetupBinding?
+    /// LarpCC's own copies per provider, and why a fresh copy can't be offered.
+    @State private var managed: [Provider: ManagedVersions] = [:]
+    @State private var managedUnavailable: [Provider: String] = [:]
+    @State private var imported = false
     @State private var addingProfile = false
     @State private var profileName: String?
     @State private var providerBindings: Set<Provider> = []
@@ -83,8 +87,9 @@ struct OnboardingView: View {
                 .settingsAnimation(value: step)
 
             if let bindingError {
-                supporting(bindingError).foregroundStyle(SettingsTypography.warningInk)
+                ErrorLabel(text: bindingError)
             }
+            WorkingStatus(store: store, working: "Working…", failed: bindingError != nil)
 
             Divider()
             HStack {
@@ -132,12 +137,6 @@ struct OnboardingView: View {
         } message: {
             Text(adoptMessageText)
         }
-        .sheet(item: $binding) { target in
-            SetupBindingSheet(store: store, target: target) {
-                if target.desktop { desktopBindings.insert(target.provider) }
-                else { providerBindings.insert(target.provider) }
-            }
-        }
     }
 
     @ViewBuilder private var content: some View {
@@ -146,6 +145,9 @@ struct OnboardingView: View {
             supporting("LarpCC organizes your Claude Code and Codex profiles. Next, it finds the installations on this Mac that you can connect.")
         case .providers, .desktop:
             detectionContent
+        case .imports:
+            supporting("Bring the skills and MCP servers you already use into LarpCC, so every profile can use them.")
+            ImportView(store: store, kinds: [.skill, .mcp], compact: true) { imported = true }
         case .profile:
             supporting("Profiles give each Claude Code or Codex setup a separate data folder. You can add a profile now or from Settings later.")
         case .done:
@@ -158,21 +160,12 @@ struct OnboardingView: View {
                 if tools.contains(provider) { Label("\(toolName(provider)) bound", systemImage: "checkmark.circle") }
                 if apps.contains(provider) { Label("\(provider.desktopApp) bound", systemImage: "checkmark.circle") }
             }
+            if imported { Label("Skills and MCP servers imported", systemImage: "checkmark.circle") }
             if let profileName { Label("Profile added: \(profileName)", systemImage: "checkmark.circle") }
         }
     }
 
     @ViewBuilder private var detectionContent: some View {
-        if step == .desktop {
-            ForEach(Provider.allCases, id: \.self) { provider in
-                if let binding = store.snapshot?.desktopBindings[provider], binding.state == .ok {
-                    HStack(spacing: SettingsSpacing.inline) {
-                        Label("\(provider.desktopApp) bound", systemImage: "checkmark.circle")
-                        if let path = binding.displayPath { pathLabel(path).foregroundStyle(SettingsTypography.supportingInk) }
-                    }
-                }
-            }
-        }
         if let scanError, loadedKey == scanKey {
             UnavailablePane(title: "Detection unavailable", symbol: "terminal",
                             message: scanError, retry: {
@@ -182,18 +175,11 @@ struct OnboardingView: View {
                 }
             }, copyDiagnostics: store.copyDiagnosticsAction)
             .frame(height: 170)
-            if step == .providers, store.snapshot != nil {
-                ForEach(Provider.allCases, id: \.self) { provider in
-                    Button("Choose \(toolName(provider)) executable…") {
-                        chooseProvider(provider)
-                    }
-                    .disabled(store.busy)
-                }
-            }
-        } else if let scan, loadedKey == scanKey {
+        } else if let scan {
+            // While a choice is being applied or the list refreshes, the last list stays in place.
             supporting(step == .providers
-                ? "Choose the tool larp should use for each provider."
-                : "Desktop bindings are shared by a provider’s profiles. Launch requires separate qualification.")
+                ? "Pick the copy each provider uses. LarpCC recommends the best one it found, or can download a fresh one."
+                : "Pick the app each provider's profiles open. Launching from LarpCC needs separate qualification.")
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsSpacing.inset) {
                     if step == .providers {
@@ -207,7 +193,7 @@ struct OnboardingView: View {
                 }
                 .padding(.trailing, SettingsSpacing.inline)
             }
-            .frame(height: step == .providers ? 345 : 225)
+            .frame(height: step == .providers ? 345 : 300)
             if scan.limited { supporting("The scan reached its limit. Some installations may be missing.") }
             if scan.skippedCount > 0 {
                 supporting("Skipped protected locations (\(scan.skippedCount)).")
@@ -282,36 +268,11 @@ struct OnboardingView: View {
     }
 
     private func providerRows(_ provider: Provider, in scan: ProviderDetection) -> some View {
-        let candidates = scan.executables.filter { $0.provider == provider }
-        return VStack(alignment: .leading, spacing: SettingsSpacing.inline) {
-            HStack {
-                Text(toolName(provider)).font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Choose another…") { chooseProvider(provider) }
-                    .accessibilityLabel("Choose another \(toolName(provider)) executable")
-                    .disabled(store.busy)
-            }
-            if candidates.isEmpty { supporting("No installation found") }
-            ForEach(candidates, id: \.path) { candidate in
-                HStack(alignment: .top, spacing: SettingsSpacing.control) {
-                    VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
-                        pathLabel(candidate.path)
-                        supporting("\(installKind(candidate.install_kind)) · Version: \(candidate.version ?? "Unavailable")")
-                        supporting("\(candidate.qualified ? "Qualified" : "Not qualified") · \(candidate.bound ? "Bound" : "Not bound")")
-                        if !candidate.bindable {
-                            supporting("Binding unavailable · \(candidate.bind_reason ?? "Trust check failed")")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if candidate.bindable && !candidate.bound {
-                        Button("Bind…") {
-                            binding = SetupBinding(provider: provider, path: candidate.path, desktop: false,
-                                                   revision: loadedKey?.revision)
-                        }
-                        .accessibilityLabel("Bind \(candidate.path)")
-                        .disabled(store.busy)
-                    }
-                }
+        VStack(alignment: .leading, spacing: SettingsSpacing.inline) {
+            Text(toolName(provider)).font(.headline).accessibilityAddTraits(.isHeader)
+            ToolChoices(store: store, provider: provider, scan: scan, managed: managed[provider],
+                        managedUnavailable: managedUnavailable[provider], error: $bindingError) {
+                providerBindings.insert(provider)
             }
         }
         .padding(SettingsSpacing.control)
@@ -319,51 +280,15 @@ struct OnboardingView: View {
     }
 
     @ViewBuilder private func desktopRows(_ scan: ProviderDetection) -> some View {
-        if scan.desktop_apps.isEmpty { supporting("No desktop apps found") }
-        ForEach(scan.desktop_apps, id: \.path) { app in
-            let closed = SetupBinding.desktopBindingClosed(provider: app.provider, isFixture: store.isFixture)
-            HStack(alignment: .top, spacing: SettingsSpacing.control) {
-                VStack(alignment: .leading, spacing: SettingsSpacing.tight) {
-                    Text(app.provider.desktopApp).font(SettingsTypography.heading)
-                    pathLabel(app.path)
-                    if let version = app.version { supporting("Version: \(version)") }
-                    supporting("Code requirement: \(app.code_requirement.capitalized)")
-                    if app.provider == .claude {
-                        supporting(closed ? "Binding and launch closed · Qualification pending"
-                                   : "Launch closed · Qualification pending")
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !closed {
-                    Button("Bind…") {
-                        binding = SetupBinding(provider: app.provider, path: app.path, desktop: true,
-                                               revision: loadedKey?.revision)
-                    }
-                    .accessibilityLabel("Bind \(app.provider.desktopApp) at \(app.path)")
-                    .disabled(store.busy)
+        ForEach(Provider.allCases, id: \.self) { provider in
+            VStack(alignment: .leading, spacing: SettingsSpacing.inline) {
+                Text(provider.desktopApp).font(.headline).accessibilityAddTraits(.isHeader)
+                AppChoices(store: store, provider: provider, scan: scan, error: $bindingError) {
+                    desktopBindings.insert(provider)
                 }
             }
             .padding(SettingsSpacing.control)
             .sectionBox(theme.tokens)
-        }
-    }
-
-    private func chooseProvider(_ provider: Provider) {
-        let revision = store.snapshot?.revision
-        guard let path = choosePath(title: "Choose \(toolName(provider)) executable") else { return }
-        guard MCPInput.isAbsolutePath(path) else {
-            bindingError = "Choose an executable with a valid absolute path."
-            return
-        }
-        bindingError = nil
-        binding = SetupBinding(provider: provider, path: path, desktop: false, revision: revision)
-    }
-
-    private func installKind(_ kind: String) -> String {
-        switch kind {
-        case "homebrew": return "Homebrew"
-        case "npm", "bun": return kind
-        default: return kind.capitalized
         }
     }
 
@@ -396,7 +321,8 @@ struct OnboardingView: View {
     private func advance() {
         switch step {
         case .welcome: step = .providers
-        case .providers: step = .desktop
+        case .providers: step = .imports
+        case .imports: step = .desktop
         case .desktop: step = .profile
         case .profile: addingProfile = true
         case .done: dismiss()
@@ -407,7 +333,8 @@ struct OnboardingView: View {
         switch step {
         case .welcome: dismiss()
         case .providers: step = .welcome
-        case .desktop: step = .providers
+        case .imports: step = .providers
+        case .desktop: step = .imports
         case .profile: step = .desktop
         case .done: step = .profile
         }
@@ -427,6 +354,19 @@ struct OnboardingView: View {
         do {
             let result = try await store.detectProviders(revision: key.revision)
             guard !Task.isCancelled, scanKey == key else { return }
+            if key.active, step == .providers {
+                for provider in Provider.allCases {
+                    do {
+                        managed[provider] = try await store.managedVersions(provider, revision: key.revision)
+                        managedUnavailable[provider] = nil
+                    } catch ClientError.unsupportedCommand {
+                        managedUnavailable[provider] = "This version of LarpCC can't download a fresh copy yet."
+                    } catch {
+                        managed[provider] = nil // Unknown: the download stays offered.
+                    }
+                }
+                guard !Task.isCancelled, scanKey == key else { return }
+            }
             loadedKey = key
             scan = result
         } catch {

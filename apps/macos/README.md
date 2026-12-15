@@ -67,7 +67,13 @@ decoding; the workflow checks its bytes against the merged source contract.
 
 ## Onboarding
 
-On first run, once the built-in `larp` has loaded local metadata, the setup wizard opens once and finds local Claude Code, Codex and desktop installations. Detection uses `larp cc provider detect --json`. Review each candidate and confirm any binding or replacement. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
+On first run, once the built-in `larp` has loaded local metadata, the setup wizard opens once and finds local Claude Code, Codex and desktop installations (`larp cc provider detect --json`). No step needs a file browser:
+
+- **Command-line tools** lists each provider's copies best first (usable, tested, in use, known version, how installed) with a **Recommended** badge; **Use This** runs `provider bind … --replace`. **Fresh copy managed by LarpCC** asks once, then runs `provider install P --replace --yes --progress` with live progress and Stop. `provider install P --list-versions` (no `--yes`, nothing contacted) shows copies already downloaded. **Choose another file…** is the advanced fallback.
+- **Your skills and MCP servers** asks before reading anything, then runs `skills import --scan` and `mcp import --scan` and lists every item: new ones ticked, the rest greyed with their reason (for example npx servers, not importable yet). **Import** sends the ticked IDs with `--expected-revision`. Servers marked `needs_setup` end with an "Add your secret" list of the variable names LarpCC didn't copy.
+- **Desktop apps** lists the detected apps the same way, with **Choose another app…** as the fallback.
+
+The same lists back Settings: General › Provider Tools and Desktop Apps open **Choose…**, and the Skills and MCP pages' **+** opens the import list, with "add one yourself" as the fallback. Every change shows what it is doing with a Stop button; a failure shows fixed text and **Copy Diagnostics**. Only `provider install --progress` may write to stderr, and only well-formed progress events (each line at most 256 bytes, 256 KiB in total); anything else fails the call. Creating a profile is optional. In General, **Run setup again** reopens the wizard.
 
 ## Themes
 

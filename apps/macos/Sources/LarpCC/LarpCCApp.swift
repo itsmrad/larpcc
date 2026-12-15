@@ -128,7 +128,7 @@ private struct NewProfileCommand: View {
 
 /// App-wide sheets, opened from the menu bar, toolbar or sidebar.
 enum AppSheet: String, Identifiable {
-    case addProfile, addServer, addSkill, onboarding
+    case addProfile, addServer, addSkill, importServers, importSkills, onboarding
     var id: String { rawValue }
 }
 
@@ -162,8 +162,44 @@ final class AppStore: ObservableObject {
             throw error
         }
     }
+    /// Reads larp's import scan for skills or MCP servers. Read only.
+    func importScan(_ kind: CatalogKind, revision: String?) async throws -> ImportScan {
+        try await read(kind == .skill ? "cc skills import" : "cc mcp import", revision: revision) {
+            try await $0.importScan(kind, revision: revision)
+        }
+    }
+
+    /// The copies LarpCC keeps for a provider. Read only; nothing is downloaded.
+    func managedVersions(_ provider: Provider, revision: String?) async throws -> ManagedVersions {
+        try await read("cc provider install", revision: revision) {
+            try await $0.managedVersions(provider, revision: revision)
+        }
+    }
+
+    /// Runs one read against the current snapshot and records fixed diagnostics if it fails.
+    private func read<T>(_ command: String, revision: String?,
+                         _ body: (any LarpClient) async throws -> T) async throws -> T {
+        guard let snapshot, snapshot.revision == revision else { throw ClientError.staleSelection }
+        let token = generation
+        do {
+            let value = try await body(client)
+            guard generation == token else { throw ClientError.conflict }
+            return value
+        } catch {
+            let recorded = await client.lastFailure()
+            let failure = recorded?.command == command ? recorded!
+                : LarpFailure(command: command, status: nil, code: nil, error: LarpFailure.errorClass(error))
+            diagnostics = Self.diagnosticsText(failure, larpVersion: larpVersion)
+            throw error
+        }
+    }
+
     @Published var snapshot: Snapshot?
     @Published var busy = false
+    /// What the running change is doing, in plain words, for progress rows.
+    @Published private(set) var activity: String?
+    /// The latest install progress event while a fresh copy downloads.
+    @Published private(set) var installProgress: InstallProgress?
     @Published var message: String?
     /// A profile the menu bar asked Settings to show.
     @Published var requestedProfileID: String?
@@ -386,6 +422,8 @@ final class AppStore: ObservableObject {
         usage = [:]; usageError = nil
         message = mutating ? ClientError.outcomeUnknown.errorDescription : "Cancelled. Refresh before choosing another action."
         mutating = false
+        activity = nil
+        installProgress = nil
     }
     /// Refresh retries the built-in larp's checks when they failed (e.g. a slow first launch).
     /// `rescan` (an explicit Refresh or Retry) also scans for installations again.
@@ -459,13 +497,19 @@ final class AppStore: ObservableObject {
         guard !busy, snapshot != nil else { completion?("Refresh before trying again."); return }
         busy = true
         mutating = true
+        activity = action.activityText
         generation += 1
         let token = generation
         operation = Task {
-            defer { if generation == token { busy = false; mutating = false } }
+            defer { if generation == token { busy = false; mutating = false; activity = nil; installProgress = nil } }
             let result: String
             do {
-                result = try await client.perform(action)
+                result = try await client.perform(action, progress: { [weak self] event in
+                    Task { @MainActor in
+                        guard let self, self.generation == token, self.mutating else { return }
+                        self.installProgress = event
+                    }
+                })
             } catch {
                 guard generation == token else { return }
                 let text = (error as? ClientError)?.errorDescription ?? "The action could not be completed. Refresh and try again."
@@ -546,5 +590,28 @@ enum LarpSelfCheck {
         private var stored: (Int32, String) = (1, "failed: no result")
         var value: (Int32, String) { lock.lock(); defer { lock.unlock() }; return stored }
         func set(_ value: (Int32, String)) { lock.lock(); stored = value; lock.unlock() }
+    }
+}
+
+extension Provider {
+    /// The command-line tool's name, e.g. "Claude Code".
+    var toolName: String { self == .claude ? "Claude Code" : "Codex" }
+}
+
+extension LarpAction {
+    /// What the app tells the user while this action runs.
+    var activityText: String {
+        switch self {
+        case let .installProvider(provider):
+            return "Downloading and checking \(provider.toolName)… This can take a few minutes."
+        case let .bindProvider(provider, _, _): return "Connecting \(provider.toolName)…"
+        case let .bindApp(provider, _, _, _): return "Connecting \(provider.desktopApp)…"
+        case let .importItems(kind, ids):
+            return "Importing \(ids.count) \(kind == .skill ? "skill" : "server")\(ids.count == 1 ? "" : "s")…"
+        case .adopt: return "Adding your existing account…"
+        case .delete: return "Deleting the profile…"
+        case .addProfile: return "Creating the profile…"
+        default: return "Saving…"
+        }
     }
 }
