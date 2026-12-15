@@ -35,8 +35,10 @@ extension CLITransport {
 enum ShellEnvironment {
     static func zdotdir() async -> String? {
         if let value = ProcessInfo.processInfo.environment["ZDOTDIR"] { return valid(value) }
+        // A zshenv may print to stderr; only stdout and the exit status matter here.
         guard let output = try? await ProcessRunner.run(url: URL(fileURLWithPath: "/bin/zsh"),
-                                                        arguments: ["-c", "print -r -- \"$ZDOTDIR\""], timeout: 3),
+                                                        arguments: ["-c", "print -r -- \"$ZDOTDIR\""], timeout: 3,
+                                                        discardStderr: true),
               output.status == 0, output.stdout.count <= 1025,
               let text = String(data: output.stdout, encoding: .utf8) else { return nil }
         return valid(text.hasSuffix("\n") ? String(text.dropLast()) : text)
@@ -141,12 +143,13 @@ enum ProcessRunner {
     static func run(url: URL, arguments: [String], timeout: TimeInterval? = 15,
                     recheck: @escaping @Sendable () throws -> Void = {},
                     progress: (@Sendable (InstallProgress) -> Void)? = nil,
-                    environment: [String: String] = [:]) async throws -> ProcessOutput {
+                    environment: [String: String] = [:],
+                    discardStderr: Bool = false) async throws -> ProcessOutput {
         let cancellation = CancellationFlag()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    do { continuation.resume(returning: try execute(url, arguments, timeout, cancellation, recheck, progress, environment)) }
+                    do { continuation.resume(returning: try execute(url, arguments, timeout, cancellation, recheck, progress, environment, discardStderr)) }
                     catch { continuation.resume(throwing: error) }
                 }
             }
@@ -155,7 +158,7 @@ enum ProcessRunner {
     private static func execute(_ url: URL, _ arguments: [String], _ timeout: TimeInterval?,
                                 _ cancellation: CancellationFlag, _ recheck: () throws -> Void,
                                 _ progress: (@Sendable (InstallProgress) -> Void)?,
-                                _ extra: [String: String] = [:]) throws -> ProcessOutput {
+                                _ extra: [String: String] = [:], _ discardStderr: Bool = false) throws -> ProcessOutput {
         var stream = InstallProgressStream()
         var progressFailure: Error?
         let child = Process(), out = Pipe(), err = Pipe()
@@ -214,7 +217,8 @@ enum ProcessRunner {
         if progress != nil {
             if let progressFailure { throw progressFailure }
             try stream.finish()
-        } else {
+        } else if !discardStderr {
+            // Only the ZDOTDIR lookup discards stderr (still capped above); larp may never write there.
             guard counts[1] == 0 else { throw ClientError.invalidResponse }
         }
         return ProcessOutput(stdout: output, status: child.terminationStatus)

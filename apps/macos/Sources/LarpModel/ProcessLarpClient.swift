@@ -483,9 +483,7 @@ public actor ProcessLarpClient: LarpClient {
         }
         if case let .shellSetup(setup) = result.data {
             guard shell else { throw ClientError.invalidResponse }
-            return setup.outcome == "unchanged"
-                ? "Your terminal already knows LarpCC's commands (\(setup.rc_path))."
-                : "LarpCC added its commands to \(setup.rc_path) and saved a backup."
+            return setup.message
         }
         if case let .importResult(imports) = result.data {
             guard case let .importItems(kind, _) = action else { throw ClientError.invalidResponse }

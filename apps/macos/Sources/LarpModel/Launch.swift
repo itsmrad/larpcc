@@ -38,6 +38,15 @@ struct ShellSetupResult: Decodable {
     let rc_path: String
     /// `printed`, `applied` or `unchanged`.
     let outcome: String
+    /// The backup larp made first; null when there was no startup file to back up.
+    let backup_path: String?
+
+    var message: String {
+        if outcome == "unchanged" { return "Your terminal already knows LarpCC's commands (\(rc_path))." }
+        return backup_path == nil
+            ? "LarpCC created \(rc_path) with its commands."
+            : "LarpCC added its commands to \(rc_path) and saved a backup."
+    }
 }
 
 /// `status.account` data; only what the app shows is decoded.

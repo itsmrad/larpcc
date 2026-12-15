@@ -62,6 +62,31 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(String(data: with.stdout, encoding: .utf8), "/Users/me/zdot|/usr/bin:/bin\n")
         let without = try await ProcessRunner.run(url: script, arguments: [])
         XCTAssertEqual(String(data: without.stdout, encoding: .utf8), "|/usr/bin:/bin\n")
+
+        // Stderr fails every larp call, but the ZDOTDIR lookup may ignore it.
+        let noisy = dir.appendingPathComponent("noisy")
+        try Data("#!/bin/sh\nprintf 'zshenv says hi\\n' >&2\nprintf '/Users/me/zdot\\n'\n".utf8).write(to: noisy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: noisy.path)
+        do { _ = try await ProcessRunner.run(url: noisy, arguments: []); XCTFail() } catch ClientError.invalidResponse {}
+        let kept = try await ProcessRunner.run(url: noisy, arguments: [], discardStderr: true)
+        XCTAssertEqual(String(data: kept.stdout, encoding: .utf8), "/Users/me/zdot\n")
+    }
+
+    func testShellSetupMessageMentionsABackupOnlyWhenOneWasMade() throws {
+        let rows = try ProcessBridgeTests.examples().filter { $0["command"] as? String == "shell-setup" && $0["ok"] as? Bool == true }
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            guard case let .shellSetup(setup)? = try CLIContract.decode(ProcessBridgeTests.bytes(row), exit: 0).data else { return XCTFail() }
+            XCTAssertTrue(setup.message.contains(setup.rc_path))
+        }
+        func result(_ outcome: String, backup: String?) throws -> ShellSetupResult {
+            let object: [String: Any] = ["shell": "zsh", "rc_path": "/Users/me/.zshrc", "outcome": outcome,
+                                         "block": "", "backup_path": backup ?? NSNull()]
+            return try JSONDecoder().decode(ShellSetupResult.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        XCTAssertEqual(try result("applied", backup: nil).message, "LarpCC created /Users/me/.zshrc with its commands.")
+        XCTAssertTrue(try result("applied", backup: "/Users/me/.zshrc.larpcc-backup-1").message.contains("saved a backup"))
+        XCTAssertFalse(try result("unchanged", backup: nil).message.contains("backup"))
     }
 
     func testDesktopStateNeverMarksTheWholeProfile() throws {
