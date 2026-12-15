@@ -123,8 +123,8 @@ pub(super) fn cancelled() -> bool {
     crate::remote::cancel::requested()
 }
 
-/// The least time between two in-flight progress reports. Bounds the progress stream
-/// (the app caps it) however long a slow download runs.
+/// The least time between two in-flight progress reports. Keeps the progress stream
+/// small however long a slow download runs; the app caps that stream (stage 28).
 pub(super) const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 /// `%{http_code}` is always exactly three digits.
